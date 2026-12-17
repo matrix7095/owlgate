@@ -4,7 +4,7 @@ Use this file when changing OwlGate itself. For an agent using OwlGate in anothe
 
 ## Project Scope
 
-OwlGate is a lightweight engineering review and decision tool for AI coding agents. Its purpose is to reduce routine human handoffs while protecting delivery quality and keeping changes within each project's scope. Today it runs through Orca and provides a CLI and a sidebar plugin.
+OwlGate is the decision gate between AI coding agents and the project owner. It lets routine work proceed, sends flawed work back with evidence, and brings only owner-level decisions to the owner. Its purpose is to reduce routine human handoffs while protecting delivery quality and keeping changes within each project's scope. Today it runs through Orca and provides a CLI and a sidebar plugin.
 
 ### Responsibilities
 

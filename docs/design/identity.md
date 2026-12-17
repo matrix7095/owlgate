@@ -1,6 +1,6 @@
 # OwlGate identity and writing guide
 
-OwlGate helps coding agents in Orca get a plan reviewed, check a commit before push and ask for a routine decision overnight. Show how this saves the owner a handoff or an interruption. Keep all three tasks recognizable across the CLI, plugin, repository and agent instructions.
+OwlGate is the decision gate between coding agents and the project owner. It helps coding agents in Orca get a plan reviewed, check a commit before push and ask for a routine decision overnight. Show how this saves the owner a handoff or an interruption. Keep all three tasks recognizable across the CLI, plugin, repository and agent instructions.
 
 ## Start with the decision
 

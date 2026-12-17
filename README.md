@@ -4,7 +4,7 @@
 
 **Review plans before coding. Check commits before push. Keep routine decisions moving overnight.**
 
-OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions. When your repository defines a [project scope](./docs/guide/agent-workflow.md#project-scope), reviews check changes against it and a change of direction comes back to you.
+OwlGate is the decision gate between your coding agents and you. It lets routine work proceed, sends flawed work back with evidence and brings owner-level decisions to you. It is a CLI and Orca plugin that gets second opinions from the agents you already run in Orca, including Claude Code, Codex and Antigravity. When your repository defines a [project scope](./docs/guide/agent-workflow.md#project-scope), reviews check changes against it.
 
 [Documentation](https://matrix7095.github.io/owlgate/) · [Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
 
@@ -45,7 +45,15 @@ For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlga
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.1.tar.gz
 ```
 
-Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
+**Give your agents the skill.** Neither npm nor the Orca plugin installs it. Run this once per machine and choose your agents when asked:
+
+```sh
+npx skills add matrix7095/owlgate --skill owlgate -g
+```
+
+Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval. After upgrading the CLI, run `npx skills update owlgate -g`.
+
+**Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
 
 ```bash
 # Once per repository

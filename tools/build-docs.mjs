@@ -83,7 +83,7 @@ for (const zh of [false,true]) {
     const nav = Object.entries(titles).map(([k,v])=>'<a href="'+file(k)+'"'+(k===key?' aria-current="page"':'')+'>'+v+'</a>').join('');
     const html = `<!doctype html><html lang="${tr('en','zh-CN')}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} · OwlGate</title><meta name="description" content="${title} · ${summary.replaceAll('"','&quot;')}">
+<title>${title} · OwlGate</title><meta name="description" content="${title} · ${summary.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replaceAll('"','&quot;')}">
 <link rel="canonical" href="${url+file(key)}"><link rel="alternate" hreflang="en" href="${url+file(key,false)}"><link rel="alternate" hreflang="zh-CN" href="${url+file(key,true)}">
 <link rel="icon" href="icon.png"><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="${file('index')}"><img src="icon.png" alt="">OwlGate</a>
