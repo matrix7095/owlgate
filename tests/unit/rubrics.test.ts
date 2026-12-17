@@ -78,7 +78,7 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
   it("ignores paths deterministically on non-diff plan/decide stages, skips advisory on Round 2+, and checks token budget", () => {
     const builtin = loadBuiltinRubrics();
     expect(builtin.warnings).toEqual([]);
-    expect(builtin.docs).toHaveLength(4);
+    expect(builtin.docs).toHaveLength(5);
 
     const adrDoc = validateRubricDocument(
       {
@@ -104,7 +104,7 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       stage: "plan",
       round: 1,
     }, glob);
-    expect(planRes.active.map((a) => a.doc.id)).toEqual(["owlgate/oracle-plan-sharpen", "repo/adr-discipline"]);
+    expect(planRes.active.map((a) => a.doc.id)).toEqual(["owlgate/oracle-plan-sharpen", "owlgate/responsibility-ledger", "repo/adr-discipline"]);
     expect(planRes.active.every((a) => !a.pathFilterApplied)).toBe(true);
 
     const round2Res = resolveEffectiveRubrics({

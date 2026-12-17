@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readProjectScope } from "./project-scope.js";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
@@ -126,9 +127,16 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   const hook = installPrePushHook(repoRoot), forgeRes = await resolveForge(repoRoot, ctx);
   const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
   if (!reqStatus.configured && reqStatus.manualSteps.length > 0) warnings.push(...reqStatus.manualSteps);
+  const scope = readProjectScope(repoRoot);
+  if (scope.status === "missing" || scope.status === "invalid") {
+    warnings.push(`No valid Project Scope on the default branch (${scope.sha.slice(0, 7)}). Ask your agent to draft it with you (owlgate skill: Onboard a project) and commit it with an OwlGate-Scope-Approved trailer quoting you.`);
+  } else if (scope.status === "unavailable") {
+    warnings.push("Cannot read the origin default branch, so the Project Scope is unchecked. Push or fetch the default branch first; for a new repository, draft the scope in the root AGENTS.md with your agent.");
+  }
   return okOutput("init", {
     repoRoot, defaultBranch, policyPath, policyCreated, prePushHook: hook, forgeKind: forgeRes.forge.kind,
     requiredStatusContext: OWLGATE_REVIEW_CONTEXT, requiredStatusConfigured: reqStatus.configured, manualSteps: reqStatus.manualSteps,
+    scope: scope.status === "present" ? { status: scope.status, path: scope.path, sha: scope.sha } : scope.status === "unavailable" ? { status: scope.status } : { status: scope.status, sha: scope.sha },
   }, warnings);
 }
 

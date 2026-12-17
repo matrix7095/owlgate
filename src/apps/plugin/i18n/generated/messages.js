@@ -387,6 +387,8 @@ const CATALOG = {
   rubrics_builtin_new_comments_title: ["Trim noisy comments", "清理多余注释"],
   rubrics_builtin_plan_sharpen_desc: ["Require minimal scope, real file citations, and concrete checks", "核对是否范围最小、依据真实代码且有明确验证"],
   rubrics_builtin_plan_sharpen_title: ["Keep plans lean & testable", "确保方案精简可测"],
+  rubrics_builtin_responsibility_ledger_desc: ["Count added or removed upkeep and check it against scope and existing tools", "核算新增或减少的长期职责，对照方向和现成方案"],
+  rubrics_builtin_responsibility_ledger_title: ["Keep upkeep within scope", "守住职责范围"],
   rubrics_created_notice: ["Created rubric template {id}", "已创建准则模板 {id}"],
   rubrics_empty_custom: ["No custom rubrics found in .owlgate/rubrics/ or ~/.config/owlgate/rubrics/; use + New rubric template to add one", "未在 .owlgate/rubrics/ 或 ~/.config/owlgate/rubrics/ 发现自定义准则；点「+ 新建准则模板」添加"],
   rubrics_enforcement_advisory: ["Advisory", "仅提醒"],

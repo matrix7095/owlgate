@@ -51,12 +51,13 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
     }
   });
 
-  it("loads all 4 built-in rubrics + dogfooding repo/adr-discipline within token budget without leaking skill trigger names", () => {
+  it("loads all 5 built-in rubrics + dogfooding repo/adr-discipline within token budget without leaking skill trigger names", () => {
     const builtin = loadBuiltinRubrics();
     expect(builtin.warnings).toEqual([]);
     expect(builtin.docs.map((d) => d.id).sort()).toEqual([
       "owlgate/oracle-decide-premortem",
       "owlgate/oracle-plan-sharpen",
+      "owlgate/responsibility-ledger",
       "owlgate/reviewer-lean-diff",
       "owlgate/reviewer-new-comments",
     ]);
@@ -129,8 +130,9 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       precheckSkippedIds: withAdrPrecheck.skippedIds,
       precheckSections: withAdrPrecheck.sections,
     }, glob);
-    expect(skippedReview.active).toHaveLength(0);
-    expect(skippedReview.totalTokens).toBe(0);
+    // The ledger has no precheck, so it stays active even on a tiny dependency-only diff.
+    expect(skippedReview.active.map((a) => a.doc.id)).toEqual(["owlgate/responsibility-ledger"]);
+    expect(skippedReview.totalTokens).toBe(skippedReview.active[0]!.doc.estimatedTokens);
     expect(skippedReview.skipped.some((s) => s.doc.id === "owlgate/reviewer-lean-diff" && s.skipReason === "precheck_no_hits")).toBe(true);
     expect(skippedReview.skipped.some((s) => s.doc.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
 
@@ -150,6 +152,6 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       precheckSkippedIds: withoutAdrPrecheck.skippedIds,
       precheckSections: withoutAdrPrecheck.sections,
     }, glob);
-    expect(activeAdrReview.active.map((a) => a.doc.id)).toEqual(["repo/adr-discipline"]);
+    expect(activeAdrReview.active.map((a) => a.doc.id)).toEqual(["owlgate/responsibility-ledger", "repo/adr-discipline"]);
   });
 });

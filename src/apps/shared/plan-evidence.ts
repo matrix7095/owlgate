@@ -16,7 +16,8 @@ type Ledger = Pick<StorePort, "getCase" | "getRound">;
 type Guard = { kind: "required"; policySha: string; baseSha: string; headSha: string; patterns: readonly string[] };
 export type PlanGate = Guard | { kind: "off" | "clear" | "owner" | "unknown" };
 export const PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review.";
-export const OWNER_REQUIRED = "A project scope or plan policy change needs owner review.";
+export const OWNER_REQUIRED = "A project scope or plan policy change needs owner review. After the owner agrees in the conversation, add an `OwlGate-Scope-Approved: <owner's words>` trailer to the latest commit that sets the scope.";
+const SCOPE_TRAILER = "OwlGate-Scope-Approved";
 export const PLAN_UNAVAILABLE = "Cannot verify the default-branch plan policy. Check the local default branch, fetched refs and repository policy.";
 
 function git(root: string, ...args: string[]): string {
@@ -66,30 +67,61 @@ function scopeAt(root: string, ref: string): string {
   return parts.map(s => s.body).join("\n");
 }
 
-export function trustedPlanRules(root: string, headSha = "HEAD") {
+const scopeLink = (scope: string) => /^\[[^\]\n]+\]\(([^\n]*)\)$/.exec(scope)?.[1]?.replace(/^\.\//, "");
+
+// The scope the gates judge: the inline section plus the file it links to, both read at the same ref.
+function effectiveScope(root: string, ref: string): string {
+  const scope = scopeAt(root, ref), linked = scopeLink(scope);
+  const safe = linked && /^[\p{L}\p{N}._/-]+\.md$/iu.test(linked) && !linked.split("/").some(part => !part || part === "." || part === "..");
+  return safe ? `${scope}\0${file(root, ref, linked) ?? ""}` : scope;
+}
+
+// Approval binds to content: some commit in range carries the trailer and already had the scope now at head.
+function scopeApproved(root: string, baseSha: string, headSha: string, headScope: string): boolean {
+  const raw = git(root, "log", `--format=%H%x00%(trailers:key=${SCOPE_TRAILER},valueonly,separator=%x1f)%x1e`, `${baseSha}..${headSha}`);
+  return raw.split("\x1e").some(record => {
+    const [sha, value] = record.replace(/^\s+/, "").split("\0");
+    return !!sha && !!value?.split("\x1f").some(v => v.trim()) && effectiveScope(root, sha) === headScope;
+  });
+}
+
+function trustedAuthority(root: string, headSha: string) {
   const policySha = authority(root);
   if (!policySha) {
     if (patternsAt(root, headSha).length || (headSha !== "HEAD" && patternsAt(root, "HEAD").length)) throw new Error(PLAN_UNAVAILABLE);
     return null;
   }
-  const patterns = patternsAt(root, policySha);
-  return patterns.length ? { policySha, patterns } : null;
+  return { policySha, patterns: patternsAt(root, policySha) };
+}
+
+export function trustedPlanRules(root: string, headSha = "HEAD") {
+  const rules = trustedAuthority(root, headSha);
+  return rules?.patterns.length ? rules : null;
 }
 
 export function inspectPlanGate(root: string, headSha: string): PlanGate {
   try {
-    const rules = trustedPlanRules(root, headSha);
+    const rules = trustedAuthority(root, headSha);
     if (!rules) return { kind: "off" };
     const { policySha, patterns } = rules;
+    if (!patterns.length) {
+      // Fast path for repos without plan rules: only AGENTS.md or a linked .md file can change the scope.
+      let changed: string[];
+      try { changed = git(root, "diff", "--no-renames", "--name-only", "-z", `${policySha}...${headSha}`).split("\0"); }
+      catch { return { kind: "off" }; } // no shared history: stay open as before
+      if (!changed.some(p => /\.md$/i.test(p))) return { kind: "off" };
+    }
     const baseSha = git(root, "merge-base", policySha, headSha).trim();
     const paths = git(root, "diff", "--no-renames", "--name-only", "-z", baseSha, headSha).split("\0").filter(Boolean);
-    if (paths.includes(POLICY_REL_PATH)) {
+    if (patterns.length && paths.includes(POLICY_REL_PATH)) {
       const next = patternsAt(root, headSha);
       if (patterns.some(p => !next.includes(p))) return { kind: "owner" };
     }
-    const scope = scopeAt(root, policySha);
-    const linked = /^\[[^\]\n]+\]\(([^\n]*)\)$/.exec(scope)?.[1]?.replace(/^\.\//, "");
-    if ((linked && paths.includes(linked)) || (paths.includes("AGENTS.md") && scopeAt(root, headSha) !== scopeAt(root, baseSha))) return { kind: "owner" };
+    const linked = scopeLink(scopeAt(root, policySha)), headScope = effectiveScope(root, headSha);
+    const scopeChanged = (linked && paths.includes(linked)) || (paths.includes("AGENTS.md") && scopeAt(root, headSha) !== scopeAt(root, baseSha)) ||
+      headScope !== effectiveScope(root, baseSha);
+    if (scopeChanged && !scopeApproved(root, baseSha, headSha, headScope)) return { kind: "owner" };
+    if (!patterns.length) return { kind: "off" };
     return needsPlan(paths, patterns, glob) ? { kind: "required", policySha, baseSha, headSha, patterns } : { kind: "clear" };
   } catch { return { kind: "unknown" }; }
 }

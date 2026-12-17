@@ -12,7 +12,7 @@
     },
     "result": {
       "type": "string",
-      "enum": ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"]
+      "enum": ["APPROVE", "REVISE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"]
     },
     "summary": {
       "type": ["string", "null"]
@@ -54,6 +54,25 @@
       "items": {
         "$ref": "#/definitions/OracleRuling"
       }
+    },
+    "ask_owner_reason": {
+      "type": ["string", "null"],
+      "enum": ["scope_change", "new_responsibility", "user_cost", "low_confidence", "red_line", null]
+    },
+    "recommendation": {
+      "type": ["string", "null"]
+    },
+    "owner_options": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/OracleOwnerOption"
+      }
+    },
+    "if_no_decision": {
+      "type": ["string", "null"]
+    },
+    "ledger": {
+      "type": ["string", "null"]
     }
   },
   "definitions": {
@@ -106,6 +125,28 @@
         },
         "rubric_id": {
           "type": ["string", "null"]
+        }
+      }
+    },
+    "OracleOwnerOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "tradeoffs", "reversible"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tradeoffs": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reversible": {
+          "type": "boolean"
         }
       }
     },

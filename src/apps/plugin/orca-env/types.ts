@@ -37,6 +37,7 @@ export const BUNDLED_CLI_OPTIONAL_FILES = [
   "prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md",
   "policy/rubrics/reviewer-lean-diff.md", "policy/rubrics/reviewer-new-comments.md",
   "policy/rubrics/oracle-plan-sharpen.md", "policy/rubrics/oracle-decide-premortem.md",
+  "policy/rubrics/responsibility-ledger.md",
 ] as const;
 export const HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i;
 export const HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i;

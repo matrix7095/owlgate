@@ -152,6 +152,7 @@ const BUILTIN_RUBRIC_COPY: Readonly<Record<string, readonly [(p: Record<string, 
   "owlgate/reviewer-new-comments": [m.rubrics_builtin_new_comments_title, m.rubrics_builtin_new_comments_desc],
   "owlgate/oracle-plan-sharpen": [m.rubrics_builtin_plan_sharpen_title, m.rubrics_builtin_plan_sharpen_desc],
   "owlgate/oracle-decide-premortem": [m.rubrics_builtin_decide_premortem_title, m.rubrics_builtin_decide_premortem_desc],
+  "owlgate/responsibility-ledger": [m.rubrics_builtin_responsibility_ledger_title, m.rubrics_builtin_responsibility_ledger_desc],
 };
 
 export function formatRubricDisplay(

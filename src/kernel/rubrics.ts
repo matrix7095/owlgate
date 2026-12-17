@@ -368,5 +368,7 @@ export function enforcePlanRubricSeverityCap(
   }));
   if (downgraded.length === 0) return { conclusion, downgraded };
   const hasBlocker = findings.some((f) => f.severity === "blocker");
-  return { conclusion: { ...conclusion, result: hasBlocker ? "REVISE" : "APPROVE", findings }, downgraded };
+  // An owner question keeps its result; only the binary plan verdict is recomputed.
+  const result = conclusion.result === "ASK_OWNER" ? conclusion.result : hasBlocker ? "REVISE" : "APPROVE";
+  return { conclusion: { ...conclusion, result, findings }, downgraded };
 }

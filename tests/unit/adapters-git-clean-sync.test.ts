@@ -117,9 +117,11 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(cloneDir, ["checkout", "feat/work"]);
     const hit = record(() => evaluateLocalReviewGate({ repoRoot: cloneDir, event: "push", v1DbPath: dbPath, env }));
     expect(hit.result.reason).toBe("head_reviewed");
-    expect(hit.calls).toHaveLength(2);
+    // The scope lock adds one diff; no scope file changed, so nothing else is read.
+    expect(hit.calls).toHaveLength(3);
     expect(hit.calls[0]).toContain("for-each-ref");
     expect(hit.calls[1]).toContain("ls-tree");
+    expect(hit.calls[2]).toContain("diff");
 
     const push = (stdinText: string) => record(() => handleCheckPush(parseCliArgs(["check-push", "--stdin"]), {
       cwd: cloneDir, v1DbPath: dbPath, env, stdinText,

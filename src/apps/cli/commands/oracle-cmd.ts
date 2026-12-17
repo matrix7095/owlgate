@@ -17,6 +17,7 @@ import {
   enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
+import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
@@ -545,7 +546,7 @@ export async function handleOracle(
       }
 
       const latestMs = latestPlan ? Date.parse(latestPlan.updatedAt) : Number.NaN;
-      const candReuse = latestPlan?.status === "revise" && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS ? latestPlan : null;
+      const candReuse = (latestPlan?.status === "revise" || latestPlan?.status === "human") && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS ? latestPlan : null;
       const reusableCase = candReuse && roStore && (existsSync(join(stateDir, "cases", candReuse.caseId, `round-${candReuse.round}`, "plan-snapshot.md")) ||
         roStore.listFindings(candReuse.caseId).some((f) => f.status === "open" && f.severity === "blocker")) ? candReuse : null;
       if (reusableCase && roStore && !authorNote && collectPriorPlanHashes(roStore, reusableCase).has(planHash)) {
@@ -597,8 +598,9 @@ export async function handleOracle(
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
       const conclusion = capped.conclusion, findings = conclusion.findings ?? [];
-      const softLanded = conclusion.result === "REVISE" && round >= planMaxRounds, approved = conclusion.result === "APPROVE" || softLanded;
-      const effectiveResult = approved ? "APPROVE" : "REVISE";
+      const askOwner = conclusion.result === "ASK_OWNER", ownerView = askOwner ? ownerQuestionView(conclusion) : null;
+      const softLanded = !askOwner && conclusion.result === "REVISE" && round >= planMaxRounds, approved = !askOwner && (conclusion.result === "APPROVE" || softLanded);
+      const effectiveResult = askOwner ? "ASK_OWNER" : approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
       const rubricDowngradeNotes = capped.downgraded.length > 0
         ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
@@ -616,19 +618,19 @@ export async function handleOracle(
           ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
         }),
       });
-      store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
-      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+      store.upsertCase({ ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : "revise", round, updatedAt: endIso });
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: askOwner ? "human" : "clear", round }).catch(() => {});
 
       const summary = nonEmptyString(conclusion.summary);
-      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
-      const nextHint = !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
+      const bodyText = ownerView ? formatOwnerQuestion(ownerView, summary) : formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
+      const nextHint = askOwner ? `\nNext: ask the owner, record the owner's choice and words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.` : !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const head = `${effectiveResult} (${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
-        exitCode: approved ? 0 : 1,
+        exitCode: askOwner ? 3 : approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
           summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
-          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...pickFields(pick),
+          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(ownerView ? { askOwner: ownerView } : {}), ...pickFields(pick),
         }).output,
         plainText: `${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };
@@ -763,7 +765,7 @@ export async function handleOracle(
       } else {
         store.upsertCase({ ...caseRec, status: "human", updatedAt: endIso });
       }
-      const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN";
+      const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN", decideOwner = decided ? null : ownerQuestionView(c);
       const escReason = staleAuthReason
         ?? (forcedEscalate
           ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
@@ -790,11 +792,12 @@ export async function handleOracle(
           ...(c.rollback_plan ? { rollback_plan: c.rollback_plan } : {}),
           ...(c.compensation ? { compensation: c.compensation } : {}),
           ...(escReason ? { reason: escReason } : {}),
+          ...(decideOwner ? { askOwner: decideOwner } : {}),
           ...pickFields(pick),
         }).output,
         plainText: decided
           ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${tag})\nrollback_plan: ${c.rollback_plan ?? c.compensation?.summary ?? ""}\ncommit_trailer: OwlGate-Decision: ${caseId}\n`
-          : `ESCALATE_HUMAN (${caseId}${tag})${escReason ? ` — ${escReason}` : ""}\n`,
+          : `ESCALATE_HUMAN (${caseId}${tag})${escReason ? ` — ${escReason}` : ""}\n${decideOwner ? `${formatOwnerQuestion(decideOwner, nonEmptyString(c.summary) ?? null)}\n` : ""}`,
       };
     }
 
