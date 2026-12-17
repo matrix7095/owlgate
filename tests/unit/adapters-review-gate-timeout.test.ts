@@ -13,6 +13,7 @@ const realGit = process.platform === "win32" ? "git" : execFileSync("which", ["g
 const origPath = process.env["PATH"] ?? "";
 const origTimeoutEnv = process.env["OWLGATE_GIT_TIMEOUT_MS"];
 const tempDirs: string[] = [];
+const GIT_TIMEOUT_MS = "400", SLOW_RUNNER_TEST_TIMEOUT_MS = 30_000;
 
 afterEach(() => {
   process.env["PATH"] = origPath;
@@ -51,7 +52,7 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
 
     const dbPath = join(dir, "v1.sqlite"), env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") };
     const binDir = installSlowDiffGitWrapper(dir, "*");
-    process.env["OWLGATE_GIT_TIMEOUT_MS"] = "150";
+    process.env["OWLGATE_GIT_TIMEOUT_MS"] = GIT_TIMEOUT_MS;
     process.env["PATH"] = `${binDir}:${origPath}`;
 
     const noStdin = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
@@ -83,7 +84,7 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     const reviewed = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
     expect(reviewed.exitCode).toBe(0);
     expect(evaluateToolBeforeHook({ command: "git push origin feat/unreviewed" }, { repoRoot: dir, v1DbPath: dbPath })).toBeUndefined();
-  });
+  }, SLOW_RUNNER_TEST_TIMEOUT_MS);
 
   it("denies alternate carry-base diff ETIMEDOUT even when an eligible prior pass exists for clean-sync carry-forward", () => {
     if (process.platform === "win32") return;
@@ -124,7 +125,7 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     expect(okGate.reason).toBe("clean_sync_carry_forward");
 
     const binDir = installSlowDiffGitWrapper(dir, base1);
-    process.env["OWLGATE_GIT_TIMEOUT_MS"] = "150";
+    process.env["OWLGATE_GIT_TIMEOUT_MS"] = GIT_TIMEOUT_MS;
     process.env["PATH"] = `${binDir}:${origPath}`;
     const stdinRes = handleCheckPush(
       { positionals: [], flags: new Map([["stdin", true]]), json: false },
@@ -137,5 +138,5 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     });
     expect(denyGate.decision).toBe("deny");
     expect(denyGate.denyMessage).toContain("Timed out inspecting git diff");
-  });
+  }, SLOW_RUNNER_TEST_TIMEOUT_MS);
 });
