@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
 import { expandLeadingTilde } from "./path.js";
 import {
-  canonicalSessionCwd, parseClaudeUsageTokens, parseCodexUsageTokens,
-  parsePiHeader, parsePiUsageTokens, readSliceUtf8,
+  canonicalSessionCwd, type JsonlUsageState, parseClaudeUsageTokensIncremental, parseCodexUsageTokens,
+  parsePiHeader, parsePiUsageTokensIncremental, readSliceUtf8,
 } from "./session-token-parsers.js";
 
 const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, PI_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144;
@@ -51,7 +51,7 @@ function extractCodexSessionId(fp: string, head: string): string | undefined {
 
 interface CachedDir<T> { readonly dirMtimeMs: number; readonly checkedAt: number; readonly lastMissRescanAt: number; readonly items: readonly T[]; }
 const setBounded = <K, V>(map: Map<K, V>, max: number, key: K, val: V): V => { if (!map.has(key) && map.size >= max) map.delete(map.keys().next().value!); map.set(key, val); return val; };
-const SHARED_TOKEN_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly tokens: number | null }>(), SHARED_PREFIX_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly text: string }>();
+const SHARED_TOKEN_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly tokens: number | null; readonly state?: JsonlUsageState | null }>(), SHARED_PREFIX_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly text: string }>();
 const SHARED_HEADER_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly item: IndexedFile | null }>(), SHARED_AGY_ENTRY_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly entry: AgyDirEntry }>();
 const SHARED_JSONL_DIR_CACHE = new Map<string, CachedDir<IndexedFile>>(), SHARED_AGY_ROOT_CACHE = new Map<string, CachedDir<AgyDirEntry>>();
 const SHARED_RESOLVERS = new Map<string, LocalTranscriptTokenResolver>();
@@ -289,9 +289,17 @@ export class LocalTranscriptTokenResolver {
     if (!st?.isFile()) return null;
     const key = `${agent}\0${filePath}`, hit = SHARED_TOKEN_CACHE.get(key);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.tokens;
-    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, st.size) : parsePiUsageTokens(filePath);
-    setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val });
-    return val;
+    if (agent === "codex") {
+      const val = parseCodexUsageTokens(filePath, st.size);
+      setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val });
+      return val;
+    }
+    // Claude and Pi transcripts are append-only while a session runs: resume from the last parse.
+    const parse = agent === "claude" ? parseClaudeUsageTokensIncremental : parsePiUsageTokensIncremental;
+    const { tokens, state } = parse(filePath, hit?.state ?? null);
+    SHARED_TOKEN_CACHE.delete(key);
+    setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens, state });
+    return tokens;
   }
 
   private matchTranscriptFile(

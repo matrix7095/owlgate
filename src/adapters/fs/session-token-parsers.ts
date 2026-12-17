@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { normalizeWorktreePath } from "./path.js";
 
 const CODEX_TAIL_BYTES = 131_072;
@@ -36,52 +36,111 @@ function sumPiUsageObj(u: unknown): number {
   const parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] === "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
   return parts > 0 ? Math.round(parts) : 0;
 }
-function sumJsonlUsageById(
-  filePath: string,
-  extract: (parsed: Record<string, unknown>) => { readonly id: string | null; readonly tokens: number } | null,
-  lineFilter?: (line: string) => boolean,
-): number | null {
+type UsageExtract = (parsed: Record<string, unknown>) => { readonly id: string | null; readonly tokens: number } | null;
+
+/**
+ * Running totals for one append-only JSONL transcript. `offset` points just past the last complete
+ * line already counted, so a poll of a growing transcript only reads the bytes appended since.
+ */
+export interface JsonlUsageState {
+  readonly ino: number;
+  readonly head: string;
+  readonly offset: number;
+  readonly byId: ReadonlyMap<string, number>;
+  readonly anonymous: number;
+}
+
+const STATE_HEAD_BYTES = 256;
+const READ_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function scanUsageLines(
+  bytes: Buffer, byId: Map<string, number>, extract: UsageExtract, lineFilter: ((line: string) => boolean) | undefined,
+): number {
+  let offset = 0, anonymous = 0;
+  while (offset < bytes.length) {
+    const marker = bytes.indexOf('"usage"', offset);
+    if (marker < 0) break;
+    const start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1;
+    const newline = bytes.indexOf(10, marker);
+    const end = newline < 0 ? bytes.length : newline;
+    offset = end + 1;
+    const line = bytes.toString("utf8", start, end);
+    if (lineFilter && !lineFilter(line)) continue;
+    let parsed: Record<string, unknown>;
+    try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+    const entry = extract(parsed);
+    if (!entry || entry.tokens <= 0) continue;
+    if (entry.id) byId.set(entry.id, Math.max(byId.get(entry.id) ?? 0, entry.tokens));
+    else anonymous += entry.tokens;
+  }
+  return anonymous;
+}
+
+const totalOf = (byId: ReadonlyMap<string, number>, anonymous: number): number => {
+  let total = anonymous;
+  for (const v of byId.values()) total += v;
+  return total;
+};
+
+/**
+ * Sums usage like a full read of the file, but resumes from `prev` when the file is the same one
+ * (same inode and first bytes) and has only grown. A trailing line without a newline is counted
+ * in the result but not committed to the state, since the writer may still be appending to it.
+ */
+export function sumJsonlUsageIncremental(
+  filePath: string, extract: UsageExtract, lineFilter?: (line: string) => boolean, prev?: JsonlUsageState | null,
+): { readonly tokens: number | null; readonly state: JsonlUsageState | null } {
+  let fd: number | null = null;
   try {
-    const byId = new Map<string, number>();
-    let total = 0;
-    const bytes = readFileSync(filePath);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const marker = bytes.indexOf('"usage"', offset);
-      if (marker < 0) break;
-      const start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1;
-      const newline = bytes.indexOf(10, marker);
-      const end = newline < 0 ? bytes.length : newline;
-      offset = end + 1;
-      const line = bytes.toString("utf8", start, end);
-      if (lineFilter && !lineFilter(line)) continue;
-      let parsed: Record<string, unknown>;
-      try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-      const entry = extract(parsed);
-      if (!entry || entry.tokens <= 0) continue;
-      if (entry.id) byId.set(entry.id, Math.max(byId.get(entry.id) ?? 0, entry.tokens));
-      else total += entry.tokens;
+    fd = openSync(filePath, "r");
+    const st = fstatSync(fd), size = st.size;
+    const headLen = Math.min(size, STATE_HEAD_BYTES), headBuf = Buffer.alloc(headLen);
+    const head = headBuf.toString("latin1", 0, readSync(fd, headBuf, 0, headLen, 0));
+    const resume = prev && prev.ino === st.ino && prev.offset <= size && prev.head === head.slice(0, prev.head.length);
+    const byId = new Map(resume ? prev.byId : []);
+    let anonymous = resume ? prev.anonymous : 0, pos = resume ? prev.offset : 0, carry = Buffer.alloc(0);
+    while (pos < size) {
+      const want = Math.min(READ_CHUNK_BYTES, size - pos), chunk = Buffer.alloc(want);
+      const got = readSync(fd, chunk, 0, want, pos);
+      if (got <= 0) break;
+      pos += got;
+      const buf = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got);
+      const lastNl = buf.lastIndexOf(10);
+      if (lastNl < 0) { carry = buf; continue; }
+      anonymous += scanUsageLines(buf.subarray(0, lastNl + 1), byId, extract, lineFilter);
+      carry = Buffer.from(buf.subarray(lastNl + 1));
     }
-    for (const v of byId.values()) total += v;
-    return total > 0 ? total : null;
-  } catch { return null; }
+    const committed = pos - carry.length;
+    const state: JsonlUsageState = { ino: st.ino, head: committed >= headLen ? head : head.slice(0, committed), offset: committed, byId, anonymous };
+    const tailById = carry.length > 0 ? new Map(byId) : byId;
+    const tailAnon = carry.length > 0 ? scanUsageLines(carry, tailById, extract, lineFilter) : 0;
+    const total = totalOf(tailById, anonymous + tailAnon);
+    return { tokens: total > 0 ? total : null, state };
+  } catch { return { tokens: null, state: null }; }
+  finally { if (fd !== null) { try { closeSync(fd); } catch {} } }
 }
-export function parsePiUsageTokens(filePath: string): number | null {
-  return sumJsonlUsageById(filePath, (p) => {
-    const msg = p["message"] as { readonly role?: unknown; readonly usage?: unknown } | undefined;
-    const tokens = p["type"] === "message" ? (msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0)
-      : p["type"] === "usage" || p["type"] === "compaction" || p["type"] === "branch_summary" ? sumPiUsageObj(p["usage"]) : 0;
-    return tokens > 0 ? { id: typeof p["id"] === "string" && p["id"].trim() ? p["id"].trim() : null, tokens } : null;
-  });
-}
-export function parseClaudeUsageTokens(filePath: string): number | null {
-  return sumJsonlUsageById(filePath, (p) => {
-    const msg = p["message"] as { readonly id?: string; readonly usage?: Record<string, unknown> } | undefined, u = msg?.usage;
-    if (!u) return null;
-    const tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
-    return tokens > 0 ? { id: typeof msg?.id === "string" && msg.id ? msg.id : null, tokens } : null;
-  }, (line) => line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"'));
-}
+
+const extractPiUsage: UsageExtract = (p) => {
+  const msg = p["message"] as { readonly role?: unknown; readonly usage?: unknown } | undefined;
+  const tokens = p["type"] === "message" ? (msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0)
+    : p["type"] === "usage" || p["type"] === "compaction" || p["type"] === "branch_summary" ? sumPiUsageObj(p["usage"]) : 0;
+  return tokens > 0 ? { id: typeof p["id"] === "string" && p["id"].trim() ? p["id"].trim() : null, tokens } : null;
+};
+const extractClaudeUsage: UsageExtract = (p) => {
+  const msg = p["message"] as { readonly id?: string; readonly usage?: Record<string, unknown> } | undefined, u = msg?.usage;
+  if (!u) return null;
+  const tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
+  return tokens > 0 ? { id: typeof msg?.id === "string" && msg.id ? msg.id : null, tokens } : null;
+};
+const claudeLineFilter = (line: string): boolean =>
+  line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"');
+
+export const parsePiUsageTokensIncremental = (filePath: string, prev?: JsonlUsageState | null) =>
+  sumJsonlUsageIncremental(filePath, extractPiUsage, undefined, prev);
+export const parseClaudeUsageTokensIncremental = (filePath: string, prev?: JsonlUsageState | null) =>
+  sumJsonlUsageIncremental(filePath, extractClaudeUsage, claudeLineFilter, prev);
+export const parsePiUsageTokens = (filePath: string): number | null => parsePiUsageTokensIncremental(filePath).tokens;
+export const parseClaudeUsageTokens = (filePath: string): number | null => parseClaudeUsageTokensIncremental(filePath).tokens;
 export function parseCodexUsageTokens(filePath: string, size: number): number | null {
   try {
     const len = Math.min(size, CODEX_TAIL_BYTES), lines = readSliceUtf8(filePath, size - len, len).split("\n");

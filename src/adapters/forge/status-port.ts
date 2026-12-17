@@ -1,7 +1,7 @@
 import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { inspectGitHubProtection } from "./github-protection.js";
-import { detectForge } from "./detect.js";
+import { detectForge, fileForgeDetectionCache } from "./detect.js";
 import { cancelUnreadBody, DEFAULT_FORGE_TIMEOUT_MS, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export const OWLGATE_REVIEW_CONTEXT = "owlgate/review";
@@ -239,10 +239,10 @@ export class GenericGitForgePort implements ForgePort {
 }
 
 export async function resolveRepoForgePort(
-  repoRoot: string, fetchFn?: FetchLike,
+  repoRoot: string, fetchFn?: FetchLike, detection: { readonly cacheDir?: string; readonly refreshCache?: boolean } = {},
 ): Promise<{ readonly forge: ForgePort; readonly remoteUrl: string | null; readonly hasToken: boolean }> {
   const remoteUrl = resolveOriginUrl(repoRoot);
-  const detected = await detectForge({ remoteUrl, ...(fetchFn ? { fetchFn } : {}) });
+  const detected = await detectForge({ remoteUrl, ...(fetchFn ? { fetchFn } : {}), ...(detection.cacheDir ? { cache: fileForgeDetectionCache(detection.cacheDir), refreshCache: detection.refreshCache === true } : {}) });
   const token = detected.type === "generic-git" ? null : resolveForgeToken(remoteUrl);
   const opts: ForgePortOptions = {
     repo: parseRepoSlugFromUrl(remoteUrl, resolvePrimaryRepoName(repoRoot)),

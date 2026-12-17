@@ -20,11 +20,19 @@ const hasProxy = Boolean(
     process.env.http_proxy,
 );
 if (hasProxy && process.env.NODE_USE_ENV_PROXY !== "1") {
-  const rerun = spawnSync(process.execPath, process.argv.slice(1), {
-    stdio: "inherit",
-    env: { ...process.env, NODE_USE_ENV_PROXY: "1" },
-  });
-  process.exit(rerun.status ?? 1);
+  const http = await import("node:http");
+  if (typeof http.setGlobalProxyFromEnv === "function") {
+    // Newer Node 24 releases can turn on env proxy support in-process, which saves starting a
+    // second Node for every command (including the pre-push hook) when a proxy is configured.
+    http.setGlobalProxyFromEnv();
+    process.env.NODE_USE_ENV_PROXY = "1"; // keep child Node processes on the proxy too
+  } else {
+    const rerun = spawnSync(process.execPath, process.argv.slice(1), {
+      stdio: "inherit",
+      env: { ...process.env, NODE_USE_ENV_PROXY: "1" },
+    });
+    process.exit(rerun.status ?? 1);
+  }
 }
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));

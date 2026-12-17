@@ -450,11 +450,6 @@ export class SqliteV1Store implements StorePort {
       : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
     return Number(res.changes ?? 0);
   }
-  incrementDelegationLeaseUsed(leaseId: string): DelegationLeaseRecord | null {
-    this.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?", leaseId);
-    const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId);
-    return row ? mapLeaseRow(row) : null;
-  }
   settleDelegatedDecisionAtomically(input: { readonly leaseId: string | null; readonly nowIso: string; readonly caseRecord: CaseRecord; readonly decisionRecord: DelegationDecisionRecord }): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string } {
     return settleDelegatedDecisionTx(this.queryRunner, this, input);
   }

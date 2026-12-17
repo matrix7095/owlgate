@@ -184,13 +184,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      picomatch:
-        specifier: 4.0.7
-        version: 4.0.7
-      yaml:
-        specifier: 2.9.1
-        version: 2.9.1
     devDependencies:
       '@changesets/cli':
         specifier: 3.1.0
@@ -219,6 +212,9 @@ importers:
       marked:
         specifier: 18.4.1
         version: 18.4.1
+      picomatch:
+        specifier: 4.0.7
+        version: 4.0.7
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -228,6 +224,9 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
 packages:
 

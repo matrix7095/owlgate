@@ -739,8 +739,23 @@ export async function jumpToV1Session(
 const DEFAULT_GIT_TIMEOUT_MS = 15_000, SNAPSHOT_DIFF_GIT_TIMEOUT_MS = 5_000;
 const SNAPSHOT_MAX_UNTRACKED_FILES = 64, SNAPSHOT_MAX_UNTRACKED_BYTES = 1_048_576, UNTRACKED_READ_CONCURRENCY = 8;
 
+// The panel only reads: --no-optional-locks keeps `git status` from refreshing and rewriting
+// .git/index on every poll, which would race the agent's own git commands in the worktree.
 const execGitAsync = (cwd: string, args: readonly string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS): Promise<string> =>
-  new Promise((res, rej) => { execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: true }, (err, stdout) => (err ? rej(err) : res(String(stdout)))); });
+  new Promise((res, rej) => { execFile("git", ["--no-optional-locks", ...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: true }, (err, stdout) => (err ? rej(err) : res(String(stdout)))); });
+
+/** Untracked paths from `git status --porcelain=v1 -z`; rename/copy entries carry an extra source path field. */
+export function parseStatusUntrackedZ(raw: string): string[] {
+  const fields = raw.split("\0"), out: string[] = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const entry = fields[i]!;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    if (xy === "??") out.push(entry.slice(3));
+    else if (xy[0] === "R" || xy[0] === "C") i += 1;
+  }
+  return out;
+}
 
 function countBufferLines(buf: Buffer): number {
   if (buf.length === 0) return 0;
@@ -760,17 +775,16 @@ async function countUntrackedLinesSafe(fullPath: string, maxBytes?: number): Pro
 
 async function collectChangedFileStatsAsync(repoRoot: string, requireKnownBase = false, opts: CollectDiffStatsOptions = {}): Promise<{ readonly changedFiles: readonly ChangedFileStat[]; readonly baseRef: string | null; readonly targetRef: "WORKING" | "HEAD" | null }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
-  if ((await execGitAsync(repoRoot, ["status", "--porcelain"], timeoutMs)).trim().length > 0) {
+  // One worktree scan answers both "is it dirty?" and "which files are untracked?" (was status + ls-files).
+  const statusRaw = await execGitAsync(repoRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], timeoutMs);
+  if (statusRaw.length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
-    const [hasHead, untrackedRaw] = await Promise.all([
-      execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], timeoutMs).then(() => true, () => false),
-      execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"], timeoutMs),
-    ]);
+    const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], timeoutMs).then(() => true, () => false);
     for (const s of parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"], timeoutMs))) {
       const prev = byPath.get(s.path);
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
-    const untracked = untrackedRaw.split("\0").filter((rel) => Boolean(rel) && !byPath.has(rel));
+    const untracked = parseStatusUntrackedZ(statusRaw).filter((rel) => !byPath.has(rel));
     const readCap = opts.maxUntrackedFiles ?? untracked.length;
     for (let start = 0; start < untracked.length; start += UNTRACKED_READ_CONCURRENCY) {
       const batch = untracked.slice(start, start + UNTRACKED_READ_CONCURRENCY);

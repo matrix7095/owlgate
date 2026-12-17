@@ -461,7 +461,7 @@ async function runManualArbitration(
   ctx: CliRuntimeContext, explicitFrom: string | undefined, fromTerminal: string | undefined,
   timeoutOverride?: number, progress?: (line: string) => void,
 ) {
-  const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
+  const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx) })).forge;
   const { authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
   return runOracleArbitration({
     reviewCaseId, repoRoot, trigger: "manual", store, orca, forge, isFakeOrca: isFake, fromTerminal,
