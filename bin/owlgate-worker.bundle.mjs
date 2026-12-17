@@ -8124,7 +8124,7 @@ function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = 
 }
 function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
   if (!remoteUrl) return `local/${fallbackName}`;
-  let cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  let cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
   if (ssh?.[1]) return ssh[1];
   try {
     let parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);
@@ -9351,8 +9351,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   guidance_state_unsupported: ["Unsupported", "\u6682\u4E0D\u652F\u6301"],
   guidance_update_failed: ["Failed to update Agent setup", "\u66F4\u65B0 Agent \u63A5\u5165\u5931\u8D25"],
   guidance_updated: ["Agent setup updated", "\u5DF2\u66F4\u65B0 Agent \u63A5\u5165"],
-  header_host_offline: ["{label} (offline)", "{label}\uFF08\u79BB\u7EBF\uFF09"],
+  header_host_follow: ["Follow active workspace", "\u8DDF\u968F\u5F53\u524D\u6D3B\u52A8\u5DE5\u4F5C\u533A"],
   header_host_select_label: ["Host", "\u4E3B\u673A"],
+  header_host_this_device: ["This device", "\u672C\u673A"],
   header_refresh_tip: ["Refresh current host status", "\u5237\u65B0\u5F53\u524D\u4E3B\u673A\u72B6\u6001"],
   header_settings_back_tip: ["Back to timeline", "\u8FD4\u56DE\u65F6\u95F4\u7EBF"],
   header_settings_open_tip: ["Open settings", "\u6253\u5F00\u8BBE\u7F6E"],
@@ -9498,7 +9499,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   review_diag_partial: ["Partial trace \xB7 {count} events. Token values are per request.", "\u90E8\u5206\u8F68\u8FF9 \xB7 {count} \u4E2A\u4E8B\u4EF6\u3002\u7528\u91CF\u6309\u8BF7\u6C42\u8BB0\u5F55\u3002"],
   review_diag_period: ["Review window", "\u5BA1\u67E5\u65F6\u6BB5"],
   review_diag_prev: ["Previous", "\u4E0A\u4E00\u9875"],
-  review_diag_preview: ["Preview copy", "\u9884\u89C8\u590D\u5236\u5185\u5BB9"],
+  review_diag_preview: ["Preview copy", "\u9884\u89C8\u5185\u5BB9"],
   review_diag_project: ["Copy project summary", "\u590D\u5236\u9879\u76EE\u6C47\u603B"],
   review_diag_remote: ["Visible snapshot only. Open the source machine for traces.", "\u4EC5\u7EDF\u8BA1\u53EF\u89C1\u5FEB\u7167\u3002\u67E5\u770B\u6267\u884C\u8F68\u8FF9\u8BF7\u5728\u6E90\u673A\u64CD\u4F5C\u3002"],
   review_diag_round: ["Round {round} \xB7 {agent} \xB7 {time}", "\u7B2C {round} \u8F6E \xB7 {agent} \xB7 {time}"],
@@ -9758,7 +9759,6 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_env_title: ["Environment", "\u73AF\u5883\u8BE6\u60C5"],
   system_env_warnings_count: ["{count}", "{count} \u6761"],
   system_env_warnings_label: ["Warnings", "\u544A\u8B66"],
-  system_follow_workspace: ["Follow Orca active host", "\u8DDF\u968F Orca \u81EA\u52A8\u5207\u4E3B\u673A"],
   system_footer_cli_missing: ["CLI missing", "CLI \u672A\u88C5"],
   system_footer_install_tip: ["Install CLI v{version}", "\u5B89\u88C5 CLI v{version}"],
   system_footer_plugin_cli: ["Plugin v{plugin} \xB7 CLI v{cli}", "\u63D2\u4EF6 v{plugin} \xB7 CLI v{cli}"],
@@ -10063,7 +10063,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.10.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.10.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

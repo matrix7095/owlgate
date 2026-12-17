@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.10.1
+
+### Patch Changes
+
+- bf6d11b: `owlgate init` no longer replaces the branch's other required checks when it cannot read them first, and no longer stops on a network error while adding `owlgate/review`. HTTPS remotes with a user name and a custom port, and `ssh://` remotes, now resolve the right forge host and repository.
+- 7921bf5: On GitHub, `owlgate init` now keeps the branch's "require branches to be up to date" setting and the app each existing required check is pinned to. It only adds `owlgate/review`.
+- 4f569f3: The panel's host picker now follows Orca's own host menu. It lists "Follow active workspace" first, then each host with a status dot and "This device" or "Current" labels, so the separate follow switch in Settings is gone. Picking a host now keeps the panel on it until you choose to follow again. The review diagnostics drawer no longer gets squeezed, and its buttons stay visible without scrolling.
+
 ## 4.10.0
 
 ### Minor Changes
