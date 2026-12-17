@@ -6,6 +6,13 @@ import { isMap, isScalar, isSeq, parseDocument, type YAMLMap } from "yaml";
 
 const EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
 const OWLGATE_HOOK = '#!/bin/sh\nexec owlgate check-push --stdin "$@"\n';
+const DEFAULT_GIT_TIMEOUT_MS = 15_000;
+
+/** Timeout for one git call; `OWLGATE_GIT_TIMEOUT_MS` raises it on slow disks or large repos. */
+export const resolveDefaultGitTimeoutMs = (): number => {
+  const n = Number.parseInt(process.env["OWLGATE_GIT_TIMEOUT_MS"] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
+};
 
 export const canonicalDiskPath = (p: string): string => {
   try { return realpathSync.native(p); } catch { return resolve(p); }
@@ -129,7 +136,7 @@ export function hasExternalOriginOrUrlRewriteConfig(
 
 export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: string): string {
   if (!remoteUrl) return `local/${fallbackName}`;
-  const cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  const cleaned = remoteUrl.trim().replace(/\/+$/, "").replace(/\.git$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
   if (ssh?.[1]) return ssh[1];
   try {
     const parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);
@@ -140,7 +147,7 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
 
 const resolvePrePushHook = (repoRoot: string): string =>
   resolve(repoRoot, execFileSync("git", ["rev-parse", "--git-path", "hooks/pre-push"], {
-    cwd: repoRoot, encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    cwd: repoRoot, encoding: "utf8", timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   }).trim());
 
 export function inspectPrePushHook(repoRoot: string): { installed: boolean; path: string } {
