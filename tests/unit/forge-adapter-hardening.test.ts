@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractOriginBase, type FetchLike } from "../../src/adapters/forge/http.js";
-import { GiteaForgePort, GitHubForgePort, GitLabForgePort, OWLGATE_REVIEW_CONTEXT } from "../../src/adapters/forge/status-port.js";
+import { GiteaForgePort, GitHubForgePort, GitLabForgePort, githubRequiredChecksBody, OWLGATE_REVIEW_CONTEXT } from "../../src/adapters/forge/status-port.js";
 import { parseRepoSlugFromUrl } from "../../src/adapters/git/worktree.js";
 
 interface Call { readonly url: string; readonly method: string; readonly body?: string }
@@ -55,15 +55,33 @@ describe("forge remote URL parsing", () => {
 });
 
 describe("requireStatus keeps the project's existing required checks", () => {
-  it("GitHub adds owlgate/review to the existing contexts and checks", async () => {
+  it("GitHub adds owlgate/review and keeps the other checks, their app pins and the strict setting", async () => {
     const { fetchFn, calls } = fakeForge({
-      [`GET ${GH_CHECKS}`]: { status: 200, json: { contexts: ["ci/build", 7], checks: [{ context: "lint", app_id: 1 }, { app_id: 2 }, "x"] } },
+      [`GET ${GH_CHECKS}`]: { status: 200, json: {
+        strict: false, contexts: ["ci/build", "lint", "legacy", 7],
+        checks: [{ context: "ci/build", app_id: 15368 }, { context: "lint", app_id: null }, { app_id: 2 }, "x"],
+      } },
       [`PATCH ${GH_CHECKS}`]: { status: 200, json: {} },
     });
     const res = await new GitHubForgePort({ repo: "o/r", token: "t", fetchFn }).requireStatus("main", OWLGATE_REVIEW_CONTEXT);
     expect(res).toEqual({ configured: true, manualSteps: [] });
     const patch = calls.find((c) => c.method === "PATCH");
-    expect(JSON.parse(patch?.body ?? "{}")).toEqual({ strict: true, contexts: ["ci/build", "lint", OWLGATE_REVIEW_CONTEXT] });
+    expect(JSON.parse(patch?.body ?? "{}")).toEqual({
+      strict: false,
+      checks: [
+        { context: "ci/build", app_id: 15368 },
+        { context: "lint", app_id: -1 },
+        { context: "legacy", app_id: -1 },
+        { context: OWLGATE_REVIEW_CONTEXT, app_id: -1 },
+      ],
+    });
+  });
+
+  it("GitHub keeps an existing owlgate/review pin and defaults strict to on only when the setting is missing", () => {
+    expect(githubRequiredChecksBody({ strict: true, checks: [{ context: OWLGATE_REVIEW_CONTEXT, app_id: 42 }] }, OWLGATE_REVIEW_CONTEXT))
+      .toEqual({ strict: true, checks: [{ context: OWLGATE_REVIEW_CONTEXT, app_id: 42 }] });
+    expect(githubRequiredChecksBody({}, OWLGATE_REVIEW_CONTEXT))
+      .toEqual({ strict: true, checks: [{ context: OWLGATE_REVIEW_CONTEXT, app_id: -1 }] });
   });
 
   it("Gitea adds owlgate/review to the existing status check contexts", async () => {
