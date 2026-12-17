@@ -2,7 +2,7 @@
 
 > [中文文档](./README.zh-CN.md)
 
-**Review plans before coding. Check commits before push. Keep routine decisions moving overnight.**
+**Review plans before coding. Check commits before push. Keep self-improving agents within your project's scope.**
 
 OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions.
 
@@ -13,6 +13,7 @@ OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents y
 | [Plan review](#plan-review) | What could go wrong before I write code? | `owlgate oracle plan <file>` |
 | [Pre-push code review](#pre-push-code-review) | Did the fix address the finding? | `owlgate review` |
 | [Overnight delegation](#overnight-delegation) | Can this routine choice proceed while the owner is away? | `owlgate presence status` |
+| [Project scope](#keep-work-within-project-scope) | Does this improvement still fit what the project is for? | `owlgate init` |
 
 Two hosts share the same project path. A reviewer catches a missing host ID in the cache key, the author fixes it and a second review verifies the change.
 
@@ -74,7 +75,14 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 ## Keep work within project scope
 
-Ask the [operator skill](./skills/owlgate/SKILL.md) to show, draft, update or audit the optional `## Project Scope` section in your root `AGENTS.md`. The owner decides changes to the project's purpose. Fresh plan, decision and review requests can include scope from the local copy of the remote default branch. See [scope sources and limits](./docs/guide/agent-workflow.md#project-scope).
+Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it.
+
+- **Set the direction.** Ask your agent to onboard the project. It runs `owlgate init`, drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. `owlgate init` and the session-start reminder report a missing scope.
+- **Lock the direction.** Once the scope is on the default branch, a change to it (the section or its linked file) cannot be pushed until the owner agrees in the conversation. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
+- **Count the upkeep.** The built-in `owlgate/responsibility-ledger` rubric asks plan, decision and code review which long-term responsibilities a change adds or removes, and whether an existing tool already carries them.
+- **Ask the owner.** When a plan changes the scope, adds a responsibility, shifts cost to users, lacks confidence or crosses a red line, `owlgate oracle plan` returns `ASK_OWNER` (exit `3`) with numbered options, trade-offs and a recommendation. The agent asks you in the same session. It never auto-approves.
+
+See [scope sources and limits](./docs/guide/agent-workflow.md#project-scope) and [ADR-0018](./docs/adr/0018-owner-questions.md).
 
 Teams can [require plan evidence on selected paths](./docs/guide/agent-workflow.md#required-plan-evidence). Upgrade every client before enabling the optional project rule. The agent adds the plan reference to each covered commit.
 
@@ -82,7 +90,7 @@ Teams can [require plan evidence on selected paths](./docs/guide/agent-workflow.
 
 Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](./skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
 
-Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `APPROVE`, keep any watchpoints for implementation. Approval covers the plan only. [View the plan note](./docs/media/plan.png).
+Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. Approval covers the plan only. [View the plan note](./docs/media/plan.png).
 
 ## Pre-push code review
 
@@ -219,7 +227,7 @@ The panel uses the same attention filter on the project and host lists. Its tota
 Attach role-scoped review and planning rubrics without modifying core prompt templates:
 
 - **Three namespaced tiers**: built-in `owlgate/*` (`policy/rubrics/*.md`), personal global `user/*` (`~/.config/owlgate/rubrics/*.md` or `%APPDATA%\owlgate\rubrics\*.md`), and repository custom `repo/*` (`.owlgate/rubrics/*.md`).
-- **Four built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, and `owlgate/oracle-decide-premortem`.
+- **Five built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, `owlgate/oracle-decide-premortem`, and `owlgate/responsibility-ledger`.
 - **Zero-token prechecks & stage budget**: pure declarative diff prechecks (`diff_new_comments`, `missing_companion_path`, `min_added_lines`) skip irrelevant rubrics before dispatch, and `rubrics.max_tokens_per_stage` (default `800`) deterministically trims overflow `advisory` rubrics while preserving `blocking` ones.
 - **Anti-tamper guardrails (`INV-18`)**: during `review` and `oracle` runs, `repo/*` rubrics load strictly from the trusted `base_sha` git ref (`owlgate policy test` previews working-tree rubrics locally), and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
 
@@ -287,6 +295,7 @@ for rel in \
   policy/default.yaml policy/l2-rules.yaml \
   policy/rubrics/reviewer-lean-diff.md policy/rubrics/reviewer-new-comments.md \
   policy/rubrics/oracle-plan-sharpen.md policy/rubrics/oracle-decide-premortem.md \
+  policy/rubrics/responsibility-ledger.md \
   prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
   sub="${rel%%/*}"
   p="$HOME/.local/share/owlgate/$rel"
@@ -318,6 +327,7 @@ $manifestFiles = @(
   'policy\default.yaml', 'policy\l2-rules.yaml',
   'policy\rubrics\reviewer-lean-diff.md', 'policy\rubrics\reviewer-new-comments.md',
   'policy\rubrics\oracle-plan-sharpen.md', 'policy\rubrics\oracle-decide-premortem.md',
+  'policy\rubrics\responsibility-ledger.md',
   'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
 )
 if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {

@@ -24,7 +24,7 @@ The empty Worktree view offers a copy button for the preview. Paste it in the in
 
 ## Project scope
 
-The [operator skill](../../skills/owlgate/SKILL.md) can help maintain one optional section in the root `AGENTS.md`. For example:
+The [operator skill](../../skills/owlgate/SKILL.md) helps the owner set one section in the root `AGENTS.md`. For example:
 
 ~~~md
 ## Project Scope
@@ -36,7 +36,11 @@ Alternatively put a single link such as `[Scope](docs/scope.md)` in that section
 
 Fresh plan, decision and review dispatches use local `origin/HEAD` or, when missing, the sole available `origin/main` or `origin/master`. They never source scope from the worktree or a caller's review base. Merge and fetch first. A change to scope cannot govern its own review. A stale remote-tracking ref gives stale context. Reusing a pass or an approved plan does not dispatch another worker.
 
-A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the optional context out. The scope is evidence for the model. It neither grants delegation nor enforces a new gate. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
+A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the optional context out. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
+
+### Scope lock
+
+When the default branch has a valid baseline, the review and push gates stop a change to the effective scope (the section plus its linked file) until the owner agrees. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` after a blank line in the commit that sets the new scope. The approval binds to that content: a later edit needs a new approval. A review worker never adds this trailer, and an agent never adds it while the owner is away. Git errors fail closed. A branch with no shared history with the default branch is not checked. See [ADR-0017](../adr/0017-plan-evidence.md).
 
 ## Required plan evidence
 

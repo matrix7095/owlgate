@@ -2,7 +2,7 @@
 
 > [English README](./README.md)
 
-**开工前审方案，推送前查代码。夜里遇到小决定，工作也能继续。**
+**开工前审方案，推送前查代码。让自我迭代的 Agent 不偏离项目方向。**
 
 OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。它协调 Claude Code、Codex 和 Antigravity，省去在会话间转发方案、代码和审查意见的步骤。
 
@@ -13,6 +13,7 @@ OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。�
 | [方案审核](#方案审核) | 动手前，有哪些情况没考虑到？ | `owlgate oracle plan <file>` |
 | [代码审查](#代码审查) | 这次提交修好上轮发现的问题了吗？ | `owlgate review` |
 | [智能托管](#智能托管) | 负责人休息时，谁可以帮我做小决定？ | `owlgate presence status` |
+| [项目定位](#让改动符合项目定位) | 这次改进还符合项目要做的事吗？ | `owlgate init` |
 
 两台主机的项目路径相同，面板读错了缓存。Reviewer 发现缓存键缺少主机 ID。作者修复后，第二轮审查核实了改动。
 
@@ -74,7 +75,14 @@ owlgate why HEAD
 
 ## 让改动符合项目定位
 
-可以让 [OwlGate Skill](./skills/owlgate/SKILL.md) 查看、起草、更新或核对根目录 `AGENTS.md` 中可选的 `## Project Scope` 章节。负责人决定是否改变项目职责。新派发的方案审核、托管决策和代码审查可以参考本地保存的远端默认分支中的定位。参见[定位来源与限制](./docs/guide/agent-workflow.zh-CN.md#项目定位)。
+Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。
+
+- **定方向**：对 Agent 说「接入 OwlGate」。它运行 `owlgate init`，和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。缺少定位时，`owlgate init` 和会话开头的提醒都会说明。
+- **锁方向**：定位合入默认分支后，修改该章节或它链接的文件，必须先在对话里得到负责人同意才能推送。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
+- **算职责**：内置准则 `owlgate/responsibility-ledger` 让方案审核、托管决策和代码审查核对这次改动新增或减少了哪些长期职责，以及现成工具是否已经承担。
+- **问负责人**：方案会改变定位、新增职责、把成本转给用户、把握不足或碰到红线时，`owlgate oracle plan` 返回 `ASK_OWNER`（退出码 `3`），附带编号选项、利弊和推荐项。Agent 在原会话里问你，不会自动放行。
+
+参见[定位来源与限制](./docs/guide/agent-workflow.zh-CN.md#项目定位)和 [ADR-0018](./docs/adr/0018-owner-questions.md)。
 
 项目可以[指定必须有方案的路径](./docs/guide/agent-workflow.zh-CN.md#需要方案的路径)。先升级所有客户端，再启用这条可选规则。编程助手负责在相关提交中注明方案编号。
 
@@ -82,7 +90,7 @@ owlgate why HEAD
 
 动手前，把目标、限制和验证方法交给 Oracle。[示例方案](./skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
 
-在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。批准只针对方案。[查看方案意见](./docs/media/plan-zh.png)。
+在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。批准只针对方案。[查看方案意见](./docs/media/plan-zh.png)。
 
 ## 代码审查
 
@@ -219,7 +227,7 @@ owlgate why HEAD
 无需修改核心提示词模板，即可按角色挂接工程审查与方案准则：
 
 - **三层命名空间**：官方内置 `owlgate/*`（`policy/rubrics/*.md`）、个人全局 `user/*`（`~/.config/owlgate/rubrics/*.md` 或 `%APPDATA%\owlgate\rubrics\*.md`）、仓库自定义 `repo/*`（`.owlgate/rubrics/*.md`）。
-- **四条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen` 与 `owlgate/oracle-decide-premortem`。
+- **五条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen`、`owlgate/oracle-decide-premortem` 与 `owlgate/responsibility-ledger`。
 - **零 token 前置扫描与单阶段预算**：声明式前置扫描（`diff_new_comments`、`missing_companion_path`、`min_added_lines`）在派发前跳过无关准则；超出 `rubrics.max_tokens_per_stage`（默认 `800`）时确定性裁剪 `advisory` 准则，始终保留 `blocking` 准则。
 - **防自审绕过（`INV-18`）**：执行 `review` 与 `oracle` 时，`repo/*` 准则严格从受信任的 `base_sha` git 引用读取（`owlgate policy test` 试跑时读取本地工作区准则供预览），任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
 
@@ -287,6 +295,7 @@ for rel in \
   policy/default.yaml policy/l2-rules.yaml \
   policy/rubrics/reviewer-lean-diff.md policy/rubrics/reviewer-new-comments.md \
   policy/rubrics/oracle-plan-sharpen.md policy/rubrics/oracle-decide-premortem.md \
+  policy/rubrics/responsibility-ledger.md \
   prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
   sub="${rel%%/*}"
   p="$HOME/.local/share/owlgate/$rel"
@@ -318,6 +327,7 @@ $manifestFiles = @(
   'policy\default.yaml', 'policy\l2-rules.yaml',
   'policy\rubrics\reviewer-lean-diff.md', 'policy\rubrics\reviewer-new-comments.md',
   'policy\rubrics\oracle-plan-sharpen.md', 'policy\rubrics\oracle-decide-premortem.md',
+  'policy\rubrics\responsibility-ledger.md',
   'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
 )
 if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
