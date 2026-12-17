@@ -10,7 +10,7 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 
 | Forge | Commit Status Endpoint | Token Resolution | Required Check Setup |
 |---|---|---|---|
-| **GitHub** | `POST /repos/{owner}/{repo}/statuses/{sha}` (Commit Status API — **not** Check Runs, which require a GitHub App) | `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` | `owlgate init` adds `owlgate/review` to default branch protection (prints manual steps on 403) |
+| **GitHub** | `POST /repos/{owner}/{repo}/statuses/{sha}` (Commit Status API — **not** Check Runs, which require a GitHub App) | `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` | `owlgate init` adds `owlgate/review` to default branch protection and keeps the other required checks, their app pins and the up-to-date setting (prints manual steps on 403 or when the current checks cannot be read) |
 | **GitLab** | `POST /api/v4/projects/{id}/statuses/{sha}` | `GITLAB_TOKEN` / `GL_TOKEN` | Prints manual Protected Branch / External Status Check instructions if API unavailable |
 | **Gitea / Forgejo** | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GITEA_TOKEN` / `FORGEJO_TOKEN` | `owlgate init` patches branch protection `status_check_contexts` |
 | **generic-git** | Not supported | None | Local `pre-push` (`owlgate check-push --stdin`) soft-gating only; `owlgate doctor` warns explicitly |
