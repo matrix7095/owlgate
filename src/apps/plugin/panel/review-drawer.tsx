@@ -100,7 +100,7 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
     if (row) {
       const json = trace ? redactSecrets(roundPreview(row, trace, excerpt)) : "";
       return { body: <Stack gap="xs">
-        <SplitRow><Grow><Muted truncate>{title(row)}</Muted></Grow>{back({ list: true, page })}</SplitRow>
+        <Muted truncate>{title(row)}</Muted>
         {!trace ? loading : <>
           <Muted>{trace.reason === "partial" ? m.review_diag_partial({ count: String(trace.events.length) }, o)
             : trace.reason === "limit" ? m.review_diag_limit({}, o) : trace.reason === "ambiguous" ? m.review_diag_ambiguous({}, o)
@@ -112,10 +112,11 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
           {excerpt !== undefined ? <Switch label={m.review_diag_check({}, o)} checked={!!view.confirmed} onChange={(confirmed) => resetReviewDetail({ ...view, confirmed })} /> : null}
           {trace.excerpts?.length === 0 ? <Muted>{m.review_diag_none({}, o)}</Muted> : null}
         </>}
-      </Stack>, actions: trace ? <>
-        {copy(excerpt !== undefined ? m.review_diag_excerpt({}, o) : trace.events.length ? m.review_diag_trace({}, o) : m.review_diag_basic({}, o), json, excerpt !== undefined && !view.confirmed)}
-        {trace.events.some((e) => e.kind === "result") && !trace.excerpts ? <Btn onPress={() => void showRound(row, true, page)}>{m.review_diag_deep({}, o)}</Btn> : null}
-      </> : null };
+      </Stack>, actions: <>
+        {back({ list: true, page })}
+        {trace ? copy(excerpt !== undefined ? m.review_diag_excerpt({}, o) : trace.events.length ? m.review_diag_trace({}, o) : m.review_diag_basic({}, o), json, excerpt !== undefined && !view.confirmed) : null}
+        {trace?.events.some((e) => e.kind === "result") && !trace.excerpts ? <Btn onPress={() => void showRound(row, true, page)}>{m.review_diag_deep({}, o)}</Btn> : null}
+      </> };
     }
     if (view.list) return { body: <Stack gap="xs">
       {rows.slice(offset, offset + 5).map((r) => <Stack key={JSON.stringify([r.caseId, r.round])} gap="none">
@@ -140,7 +141,7 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
     </> };
   }
   const { body, actions } = content();
-  return <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border shrink={false}>
+  return <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border shrink={false} maxHeight={280}>
     <SplitRow><Text size="xs" weight="semibold">{m.review_diag_title({}, o)}</Text>
       <GhostIcon icon="close" label={m.common_close({}, o)} onPress={closeReviewDrawer} /></SplitRow>
     <SplitRow><Grow><Muted truncate>{name}</Muted></Grow>
@@ -151,7 +152,7 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
         set(session, { ...state, period: value === "week" || value === "today" ? value : "day" });
       }} />
     </SplitRow>
-    <Box direction="column" gap="xs" maxHeight={180} scroll="y">
+    <Box direction="column" gap="xs" grow minHeight={0} scroll="y">
       {limited ? <Muted>{m.review_diag_remote({}, o)}</Muted> : null}
       {body}
     </Box>

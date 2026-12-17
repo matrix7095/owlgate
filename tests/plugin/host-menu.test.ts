@@ -8,7 +8,6 @@ function mount(name = "host_menu_en", storage: Record<string, unknown> = {}) {
 const rows = (h: MountedPanel) => findNodes(h.render(), (n) => n.type === "ListItem" && /^[●○] /.test(collectText(n)) && !/ago|just now/.test(collectText(n)));
 const row = (h: MountedPanel, name: string) => rows(h).find((n) => collectText(n).includes(name))!;
 const trigger = (h: MountedPanel) => findNodes(h.render(), (n) => n.type === "Button" && String(n.props["tooltip"]).startsWith("Host · "))[0]!;
-const has = (root: VNode, type: string) => findNodes(root, (n) => n.type === type).length > 0;
 
 describe("host menu", () => {
   it("shows follow, machine name, current host and only confirmed health", async () => {
@@ -67,21 +66,35 @@ describe("host menu", () => {
 });
 
 describe("review drawer layout", () => {
-  it("never shrinks and keeps its actions outside the scroll area", async () => {
-    const h = mount("review_drawer_en");
+  it.each(["summary", "preview", "list", "detail"])("caps its height and scrolls only the body (%s)", async (view) => {
+    const sc = loadPanelCheckScenarios()["review_drawer_en"]!;
+    const base = (sc.requests!["reviewDiagnostics.list"] as Record<string, unknown>[])[0]!;
+    const h = mountPanel({ locale: "en", initialStorage: sc.storage!, requests: { ...sc.requests,
+      "reviewDiagnostics.list": Array.from({ length: 7 }, (_, i) => ({ ...base, caseId: `c${i}` })),
+      "reviewDiagnostics.trace": { reason: "partial", events: [{ kind: "result", call: 1, atMs: 150 }] },
+    } });
+    const drawer = () => findNodes(h.render(), (n) => n.type === "Box" && n.props["border"] === true && collectText(n).startsWith("Review diagnostics"))[0]!;
+    const press = async (label: RegExp) => { h.press(findNodes(drawer(), (n) => n.type === "Button" && label.test(collectText(n)))[0]!); await h.flush(); };
+    const actions: Record<string, readonly string[]> = {
+      summary: ["Copy machine summary", "Preview copy", "Browse rounds (7)"],
+      preview: ["Copy machine summary", "Back", "Browse rounds (7)"],
+      list: ["Back", "Next"],
+      detail: ["Back", "Copy trace", "Select a tool status line"],
+    };
     try {
       h.setup(); await h.flush();
-      const drawer = () => findNodes(h.render(), (n) => n.type === "Box" && n.props["border"] === true && collectText(n).startsWith("Review diagnostics"))[0]!;
-      const check = (label: RegExp) => {
-        expect(drawer().props["shrink"]).toBe(false);
-        const scroll = findNodes(drawer(), (n) => n.type === "Box" && n.props["scroll"] === "y")[0]!;
-        expect(has(drawer(), "Button")).toBe(true);
-        expect(findNodes(scroll, (n) => n.type === "Button" && label.test(collectText(n)))).toHaveLength(0);
-        return findNodes(drawer(), (n) => n.type === "Button" && label.test(collectText(n)))[0]!;
-      };
-      check(/^Copy machine summary$/);
-      h.press(check(/^Browse rounds/));
-      check(/^Back$/);
+      if (view === "preview") await press(/^Preview copy$/);
+      if (view === "list" || view === "detail") await press(/^Browse rounds/);
+      if (view === "detail") await press(/^Round /);
+      expect(drawer().props).toMatchObject({ shrink: false, maxHeight: 280 });
+      expect(drawer().props["scroll"]).toBeUndefined();
+      const [body, ...rest] = findNodes(drawer(), (n) => n.type === "Box" && n.props["scroll"] === "y");
+      expect(rest).toHaveLength(0);
+      expect(body!.props).toMatchObject({ grow: true, minHeight: 0 });
+      const labels = (root: VNode) => findNodes(root, (n) => n.type === "Button").map(collectText);
+      expect(labels(body!)).toHaveLength(view === "list" ? 5 : 0);
+      const row = findNodes(drawer(), (n) => n.type === "Row" && n.props["wrap"] === true)[0]!;
+      expect(labels(row)).toEqual(actions[view]);
     } finally { h.dispose(); }
   });
 });
