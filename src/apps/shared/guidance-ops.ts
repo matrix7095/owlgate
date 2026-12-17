@@ -4,6 +4,7 @@ import {
   inspectClientGuidanceHooks, installClientGuidanceHooks, trustInstalledCodexHooks, uninstallClientGuidanceHooks,
   type ClientHooksOptions,
 } from "../../adapters/fs/client-hooks.js";
+import { inspectAgentSkill, installAgentSkill, uninstallAgentSkill } from "../../adapters/fs/agent-skill.js";
 import { loadPolicy } from "../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import { listInstalledOrcaAgents } from "../../adapters/orca-cli/index.js";
@@ -11,7 +12,7 @@ import { readRemindDbState } from "../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import {
   formatCodexTrustReceipt, isSupportedGuidanceAgent, normalizeGuidanceAgentId, summarizeAgentGuidanceStatus,
-  SUPPORTED_GUIDANCE_AGENTS, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceAgentStatus, type GuidanceStatusPayload,
+  SUPPORTED_GUIDANCE_AGENTS, type AgentSkillState, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceAgentStatus, type GuidanceStatusPayload,
 } from "../../kernel/guidance.js";
 import { listOrcaEnvHandles } from "../../kernel/orca-handle.js";
 import { DEFAULT_REVIEW_CONFIG, resolveReviewConfig } from "../../kernel/policy.js";
@@ -25,6 +26,7 @@ const STATE_LABELS: Readonly<Record<GuidanceAgentStatus["state"], string>> = {
 
 export interface GuidanceRuntimeOptions extends ClientHooksOptions {
   readonly v1DbPath?: string;
+  readonly cliVersion?: string;
   readonly installedAgents?: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -116,16 +118,23 @@ export function buildGuidanceStatus(opts?: GuidanceRuntimeOptions): GuidanceStat
   const agents = discoverInstalledAgents(opts).map((a) => {
     const id = normalizeGuidanceAgentId(a.id);
     return isSupportedGuidanceAgent(id)
-      ? summarizeAgentGuidanceStatus({ id, name: a.name || DISPLAY_NAMES[id], guidanceEnabled, configPaths: inspectClientGuidanceHooks(id, { ...opts, agentInstalled: true }) })
+      ? {
+          ...summarizeAgentGuidanceStatus({ id, name: a.name || DISPLAY_NAMES[id], guidanceEnabled, configPaths: inspectClientGuidanceHooks(id, { ...opts, agentInstalled: true }) }),
+          skill: inspectAgentSkill(id, opts),
+        }
       : summarizeAgentGuidanceStatus({ id, name: a.name, guidanceEnabled, configPaths: [] });
   });
   return { enabled: guidanceEnabled, agents };
 }
 
+const SKILL_LABELS: Readonly<Record<AgentSkillState, string>> = {
+  ready: "skill ready", external: "skill managed elsewhere", outdated: "skill outdated", missing: "skill missing",
+};
+
 const formatStatusText = (s: GuidanceStatusPayload): string =>
   `${[
     `OwlGate auto-guidance: ${s.enabled ? "enabled" : "disabled"}`,
-    ...(s.agents.length === 0 ? ["  (no installed agents detected)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]} · ${a.reason}${a.actionHint ? ` — ${a.actionHint}` : ""}`)),
+    ...(s.agents.length === 0 ? ["  (no installed agents detected)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]}${a.skill ? `, ${SKILL_LABELS[a.skill.state]}` : ""} · ${a.reason}${a.actionHint ? ` — ${a.actionHint}` : ""}`)),
   ].join("\n")}\n`;
 
 export async function executeGuidanceAction(input: ExecuteGuidanceActionInput): Promise<ExecuteGuidanceActionResult> {
@@ -168,13 +177,17 @@ export async function executeGuidanceAction(input: ExecuteGuidanceActionInput): 
 
     const updatedPaths: string[] = [], warnings: string[] = [];
     let preservedInertSlots = 0, codexTrust: CodexTrustReceipt | undefined;
+    const hooked = (id: GuidanceAgentId) => inspectClientGuidanceHooks(id, baseOpts).some((p) => p.installed);
+    const addsHooks = sub === "install" && targets.some((id) => !hooked(id));
     for (const id of targets) {
       const r = sub === "install" ? installClientGuidanceHooks(id, baseOpts) : uninstallClientGuidanceHooks(id, baseOpts);
       updatedPaths.push(...r.updatedPaths); preservedInertSlots += r.preservedInertSlots; warnings.push(...r.warnings);
       if (r.codexPending) codexTrust = await trustInstalledCodexHooks(r.codexPending, baseOpts);
+      const skill = sub === "install" ? installAgentSkill(id, baseOpts) : uninstallAgentSkill(id, SUPPORTED_GUIDANCE_AGENTS.filter((other) => other !== id && hooked(other)), baseOpts);
+      updatedPaths.push(...skill.updatedPaths); warnings.push(...skill.warnings);
     }
     if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${sub === "install" ? "written" : "modified"}.`);
-    else if (sub === "install") setGuidance("1");
+    else if (addsHooks) setGuidance("1");
 
     return render(
       { action: sub, targets, updatedPaths, preservedInertSlots, ...(codexTrust ? { codexTrust } : {}) },

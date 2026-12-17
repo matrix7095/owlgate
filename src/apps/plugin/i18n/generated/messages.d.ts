@@ -186,8 +186,10 @@ export declare const m: {
   readonly guidance_badge_loading: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_badge_not_installed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_badge_off: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_badge_ready_ratio: (params: { readonly active: string | number; readonly supported: string | number }, opts?: I18nOptions) => string;
   readonly guidance_badge_unavailable: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_card_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_card_desc_hooks_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_card_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_enable_switch: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_install_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -206,12 +208,16 @@ export declare const m: {
   readonly guidance_refresh_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_remove_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_removing: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_skill_external: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_active: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_disabled_by_user: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_needs_trust: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_not_installed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_partial: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_paused_by_switch: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_state_ready: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_state_skill_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_state_skill_outdated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_unsupported: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_update_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_updated: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -815,6 +821,7 @@ export declare const m: {
   readonly worker_decision_updated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_install_agent: (params: { readonly agent: string | number }, opts?: I18nOptions) => string;
   readonly worker_guidance_install_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly worker_guidance_install_hooks_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_invalid_action: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_read_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_remote_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;

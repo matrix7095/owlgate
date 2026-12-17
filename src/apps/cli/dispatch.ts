@@ -38,7 +38,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   resume: { stability: "stable", summary: "Resume paused dispatches" },
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
-  guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
+  guidance: { stability: "stable", summary: "Set up the OwlGate skill and session reminders for agents (`install` | `uninstall` | `on` | `off` | `status`)" },
   badge: { stability: "stable", summary: "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)" },
   quotas: { stability: "stable", summary: "Show live per-agent subscription quotas from Orca (`orca account list --json`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },

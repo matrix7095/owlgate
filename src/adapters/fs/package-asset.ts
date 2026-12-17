@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 declare const __OWLGATE_EMBEDDED_ASSETS__: Readonly<Record<string, string>> | undefined;
@@ -17,6 +17,8 @@ export const BUILTIN_RUBRIC_ASSET_REL_PATHS = [
   "policy/rubrics/oracle-decide-premortem.md",
   "policy/rubrics/responsibility-ledger.md",
 ] as const;
+
+export const SKILL_ASSET_PREFIX = "skills/owlgate/";
 
 export const PACKAGED_ASSET_REL_PATHS = [
   "policy/default.yaml",
@@ -44,6 +46,11 @@ export function getEmbeddedPackagedAssets(): Readonly<Record<string, string>> {
   for (const rel of PACKAGED_ASSET_REL_PATHS) {
     const abs = join(PACKAGE_ROOT, ...rel.split("/"));
     if (existsSync(abs)) assets[rel] = readFileSync(abs, "utf8");
+  }
+  const skillRoot = join(PACKAGE_ROOT, SKILL_ASSET_PREFIX);
+  for (const e of existsSync(skillRoot) ? readdirSync(skillRoot, { withFileTypes: true, recursive: true }) : []) {
+    const abs = join(e.parentPath, e.name);
+    if (e.isFile()) assets[SKILL_ASSET_PREFIX + relative(skillRoot, abs).replaceAll("\\", "/")] = readFileSync(abs, "utf8");
   }
   return (cachedDiskAssets = Object.freeze(assets));
 }

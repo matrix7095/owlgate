@@ -650,7 +650,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         },
       );
       expect(res3.exitCode).toBe(0);
-      expect(res3.output.data?.["updatedPaths"]).toEqual([join(home3, ".claude", "settings.json")]);
+      expect(res3.output.data?.["updatedPaths"]).toEqual([join(home3, ".claude", "settings.json"), join(home3, ".claude", "skills", "owlgate")]);
       expect(existsSync(join(home3, ".codex"))).toBe(false);
       expect(existsSync(join(home3, ".gemini"))).toBe(false);
       expect(existsSync(join(home3, ".config", "opencode"))).toBe(false);
@@ -665,7 +665,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         },
       );
       expect(resExplicit.exitCode).toBe(0);
-      expect(resExplicit.output.data?.["updatedPaths"]).toEqual([join(home3, ".codex", "hooks.json")]);
+      expect(resExplicit.output.data?.["updatedPaths"]).toEqual([join(home3, ".codex", "hooks.json"), join(home3, ".agents", "skills", "owlgate")]);
 
       const homeFallback = join(tmp, "home-empty-probe-fallback");
       mkdirSync(join(homeFallback, ".claude"), { recursive: true });
@@ -678,7 +678,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         { homeDir: homeFallback, platform: "linux", installedAgents: [] },
       );
       expect(bulkInst.exitCode).toBe(0);
-      expect(bulkInst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath]);
+      expect(bulkInst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath, join(homeFallback, ".claude", "skills", "owlgate")]);
       expect(readFileSync(claudeFallbackPath, "utf8")).toContain("owlgate remind");
 
       const bulkUninst = await handleGuidance(
@@ -687,7 +687,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
         { homeDir: homeFallback, platform: "linux", installedAgents: [] },
       );
       expect(bulkUninst.exitCode).toBe(0);
-      expect(bulkUninst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath]);
+      expect(bulkUninst.output.data?.["updatedPaths"]).toEqual([claudeFallbackPath, join(homeFallback, ".claude", "skills", "owlgate")]);
       expect(readFileSync(claudeFallbackPath, "utf8")).not.toContain("owlgate remind");
     } finally {
       rmSync(tmp, { recursive: true, force: true });

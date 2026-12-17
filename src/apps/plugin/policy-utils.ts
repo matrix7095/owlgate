@@ -32,6 +32,10 @@ export const isValidCachedSnap = (s: Partial<V1PanelSnapshot> | null | undefined
     && [s.pipelines, s.hosts, s.repos].every(Array.isArray),
   );
 
+/** CLIs before 4.10 report no skill state and install only the reminder hooks. */
+export const isHooksOnlyCli = (status: GuidanceStatusPayload | undefined): boolean =>
+  Boolean(status?.agents.some((a) => a.supported)) && !status?.agents.some((a) => a.skill);
+
 export function flipGuidanceStatusEnabled(
   prev: GuidanceStatusPayload,
   enabled: boolean,

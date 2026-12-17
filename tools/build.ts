@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import * as esbuild from "esbuild";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -33,6 +33,11 @@ async function main(): Promise<void> {
     "policy/rubrics/oracle-plan-sharpen.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-plan-sharpen.md"), "utf8"),
     "policy/rubrics/oracle-decide-premortem.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-decide-premortem.md"), "utf8"),
     "policy/rubrics/responsibility-ledger.md": readFileSync(join(ROOT, "policy", "rubrics", "responsibility-ledger.md"), "utf8"),
+    ...Object.fromEntries(readdirSync(join(ROOT, "skills", "owlgate"), { withFileTypes: true, recursive: true })
+      .filter((e) => e.isFile())
+      .map((e) => join(e.parentPath, e.name))
+      .sort()
+      .map((abs) => [relative(ROOT, abs).replaceAll("\\", "/"), readFileSync(abs, "utf8")])),
   };
   const define = {
     __OWLGATE_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets),

@@ -11,6 +11,8 @@ export type GuidanceReasonCode = GuidanceAgentState;
 export type GuidanceActionHintCode = "install" | "partial" | "disabled_by_user" | "needs_trust" | "paused_by_switch";
 export type CodexSlotsTrust = "trusted" | "untrusted" | "disabled";
 export interface GuidanceConfigPathStatus { readonly path: string; readonly installed: boolean; readonly trusted?: boolean; readonly disabled?: boolean; }
+export type AgentSkillState = "ready" | "external" | "outdated" | "missing";
+export interface AgentSkillStatus { readonly state: AgentSkillState; readonly path: string; }
 export interface GuidanceAgentStatus {
   readonly id: string; readonly name: string; readonly supported: boolean; readonly state: GuidanceAgentState;
   readonly reason: string; readonly actionHint: string | null;
@@ -19,6 +21,7 @@ export interface GuidanceAgentStatus {
   readonly actionHintCode?: GuidanceActionHintCode | null;
   readonly actionHintParams?: Readonly<Record<string, string | number>>;
   readonly configPaths: readonly GuidanceConfigPathStatus[];
+  readonly skill?: AgentSkillStatus;
 }
 export interface GuidanceStatusPayload { readonly enabled: boolean; readonly agents: readonly GuidanceAgentStatus[]; }
 export interface GuidanceHookLauncher { readonly interp: string; readonly entry: string; readonly electron: boolean; readonly path: string; }

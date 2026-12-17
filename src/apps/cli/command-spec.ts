@@ -80,12 +80,12 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
       sub("rubric-init", "Create a starter repository rubric Markdown file under .owlgate/rubrics/", "owlgate config rubric-init <slug> [--repo-root <dir>] [--json]", ["owlgate config rubric-init api-compat"]),
     ],
   }),
-  guidance: cmd("guidance", "guidance [subcommand]", "Setup", "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)", "owlgate guidance <status | install | uninstall | on | off> [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance status", "owlgate guidance install"], {
+  guidance: cmd("guidance", "guidance [subcommand]", "Setup", "Set up the OwlGate skill and session reminders for agents (`install` | `uninstall` | `on` | `off` | `status`)", "owlgate guidance <status | install | uninstall | on | off> [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance status", "owlgate guidance install"], {
     defaultSubcommand: "status",
     subcommands: [
-      sub("status", "Inspect installed agent guidance hooks across local agent configs", "owlgate guidance status [--json]", ["owlgate guidance status"]),
-      sub("install", "Install OwlGate reminder hooks for detected agents or a specific agent", "owlgate guidance install [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance install", "owlgate guidance install --agent claude"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
-      sub("uninstall", "Remove OwlGate reminder hooks from agent configs", "owlgate guidance uninstall [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance uninstall --agent codex"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
+      sub("status", "Inspect reminder hooks and skill state per agent", "owlgate guidance status [--json]", ["owlgate guidance status"]),
+      sub("install", "Install the OwlGate skill and reminder hooks for detected agents or a specific agent", "owlgate guidance install [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance install", "owlgate guidance install --agent claude"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
+      sub("uninstall", "Remove OwlGate reminder hooks and OwlGate-managed skill copies", "owlgate guidance uninstall [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance uninstall --agent codex"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
       sub("on", "Enable user-level workflow reminders", "owlgate guidance on [--json]", ["owlgate guidance on"]),
       sub("off", "Pause user-level workflow reminders without uninstalling hooks", "owlgate guidance off [--json]", ["owlgate guidance off"]),
     ],

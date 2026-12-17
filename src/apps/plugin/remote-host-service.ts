@@ -1,5 +1,5 @@
 import { extractRoundRiskDetails } from "../../kernel/case-summary.js";
-import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
+import { parseCodexTrustReceipt, type AgentSkillState, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { isValidDelegationRouteState, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
 import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
@@ -862,6 +862,7 @@ export async function installRemoteCli(
   })))(envName);
 }
 
+const VALID_SKILL_STATES: readonly AgentSkillState[] = ["ready", "external", "outdated", "missing"];
 const VALID_GUIDANCE_HINT_CODES = new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);
 function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
@@ -889,6 +890,9 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
         ? (item["actionHintCode"] as GuidanceAgentStatus["actionHintCode"])
         : undefined;
     const actionHintParams = pickParams(item["actionHintParams"]);
+    const rawSkill = item["skill"];
+    const skillState = isPlainObj(rawSkill) ? VALID_SKILL_STATES.find((s) => s === rawSkill["state"]) : undefined;
+    const skill = isPlainObj(rawSkill) && skillState && typeof rawSkill["path"] === "string" ? { state: skillState, path: rawSkill["path"] } : null;
     return {
       id,
       name,
@@ -901,6 +905,7 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
       ...(rawHintCode !== undefined ? { actionHintCode: rawHintCode } : {}),
       ...(actionHintParams ? { actionHintParams } : {}),
       configPaths,
+      ...(skill ? { skill } : {}),
     };
   });
   return { enabled: data["enabled"], agents };

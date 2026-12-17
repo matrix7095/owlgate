@@ -19,6 +19,7 @@ export async function handleGuidance(
     ...(agent !== undefined ? { agent } : {}),
     v1DbPath: ctx.v1DbPath ?? defaultV1DbPath(),
     ...(ctx.env ? { env: ctx.env } : {}),
+    ...(ctx.cliVersion ? { cliVersion: ctx.cliVersion } : {}),
     ...(extraOpts ?? {}),
   });
   if (!res.ok) {

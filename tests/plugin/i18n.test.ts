@@ -146,7 +146,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(enText).toContain("Policy");
     expect(enText).toContain("Connection");
     expect(enText).toContain("Language");
-    expect(enText).toContain("Agent Auto-Guidance");
+    expect(enText).toContain("Agent Setup");
     expect(enText).toContain("Worktree status badge");
     expect(setLocaleCalls[0]).toEqual({ preference: "auto", locale: "en" });
 
@@ -162,7 +162,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     const zhText = collectText(zhTree);
     expect(zhText).toContain("主机与系统");
     expect(zhText).toContain("界面语言");
-    expect(zhText).toContain("Agent 自动提醒");
+    expect(zhText).toContain("Agent 接入");
     expect(zhText).toContain("工作区状态图标");
 
     const hPolicyEn = mountPanelWithEnv(
@@ -443,6 +443,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       };
 
+      let guidanceAgents: unknown[] = [];
       const runRemote = vi.fn(async (_env: string, args: readonly string[]) => {
         if (args[0] === "decide-review") {
           const caseId = args[1] ?? "dec-remote";
@@ -504,7 +505,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               protocol_version: 1,
               data: {
                 enabled: true,
-                agents: [],
+                agents: guidanceAgents,
                 codexTrust: {
                   state: "granted",
                   configPath: "/home/dev/.codex/config.toml",
@@ -734,6 +735,15 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(guidanceZh.message).toContain("Codex 钩子已自动信任");
       expect(guidanceZh.message).toContain("/home/dev/.codex/config.toml");
       expect(guidanceZh.message).toContain("user_prompt_submit");
+
+      const codexAgent = { id: "codex", name: "Codex", supported: true, state: "active", reason: "", actionHint: null, configPaths: [] };
+      const installMessage = async (locale: string) =>
+        ((await handlers.get("v1.guidance.action")!({ hostId: "env:Gcp", action: "install", agent: "codex", locale })) as { message?: string }).message;
+      guidanceAgents = [codexAgent];
+      expect(await installMessage("en")).toContain("Session reminders installed. Upgrade the CLI");
+      expect(await installMessage("zh-CN")).toContain("已安装会话提醒。升级该主机的 CLI");
+      guidanceAgents = [{ ...codexAgent, skill: { state: "ready", path: "/home/dev/.agents/skills/owlgate" } }];
+      expect(await installMessage("zh-CN")).toContain("已完成 codex 接入");
 
       const cliCodexLines = formatCodexTrustReceipt({
         state: "granted",

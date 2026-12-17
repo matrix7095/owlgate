@@ -4,11 +4,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
+import { installAgentSkill } from "../../../adapters/fs/agent-skill.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { getMergeBase, resolveDefaultBranchAndTarget, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
-import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
+import { readRemindDbState, type ActiveWorkerRoundRef } from "../../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, resolveV1StateDir } from "../../../adapters/sqlite/store.js";
 import {
   buildMissingPlanReminderText, buildSessionStartPrimerText, buildUnreviewedCommitsReminderText,
@@ -135,29 +136,30 @@ export function handleRemind(
     if (client === "agy" && event === "turn_start" && stdin.invocationNum !== undefined && stdin.invocationNum !== 0) return empty("non_zero_invocation");
     if (isOwlgateSpecPrompt(stdin.promptText)) return empty("owlgate_spec_prompt", suppressedPlain);
 
+    const dbPath = ctx.v1DbPath ?? defaultV1DbPath(), sessionDir = stdin.cwd ?? ctx.cwd;
+    const isActiveWorker = (handles: readonly string[], known?: ActiveWorkerRoundRef | null): boolean =>
+      [known, ...handles.map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound)].some((r) => Boolean(
+        r && isRunningCaseFresh(r.updatedAt || r.startedAt, nowMs, resolveWorkerLivenessMaxAgeMs([r.worktreePath, sessionDir], env)),
+      ));
+    const refreshSkill = () => installAgentSkill(client === "agy" ? "antigravity" : client, { env, ...(ctx.cliVersion ? { cliVersion: ctx.cliVersion } : {}) }, "outdated");
+
     let repoCtx: ReturnType<typeof resolveRepoContext>;
-    try { repoCtx = resolveRepoContext(stdin.cwd ?? ctx.cwd); } catch { return empty("not_git_repo"); }
+    try { repoCtx = resolveRepoContext(sessionDir); } catch {
+      if (event === "session_start" && !isActiveWorker(listOrcaEnvHandles(env))) refreshSkill();
+      return empty("not_git_repo");
+    }
     const { repoRoot, worktreePath, repo, branch } = repoCtx;
-    const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
     const callerHandle = resolveOrcaCallerHandle(env) ?? null;
     let headSha: string | null = null;
     if (event === "turn_start") {
       try { headSha = resolveHeadSha(repoRoot); } catch { /* An unborn branch may still have edits. */ }
     }
     const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, headSha, terminalHandle: callerHandle });
-    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
-    const workerRounds = [
-      dbState?.activeWorkerRound,
-      ...listOrcaEnvHandles(env)
-        .filter((h) => h !== callerHandle)
-        .map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound),
-    ];
-    if (workerRounds.some((r) => Boolean(
-      r && isRunningCaseFresh(
-        r.updatedAt || r.startedAt, nowMs,
-        resolveWorkerLivenessMaxAgeMs([r.worktreePath, repoRoot], env),
-      ),
-    ))) return empty("active_worker_terminal", suppressedPlain);
+    const paused = dbState?.guidanceSetting === "0";
+    const activeWorker = (!paused || event === "session_start") && isActiveWorker(listOrcaEnvHandles(env).filter((h) => h !== callerHandle), dbState?.activeWorkerRound);
+    if (event === "session_start" && !activeWorker) refreshSkill();
+    if (paused) return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
+    if (activeWorker) return empty("active_worker_terminal", suppressedPlain);
 
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(resolveV1StateDir(ctx), "remind-state", `${debKey}.json`);

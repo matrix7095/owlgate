@@ -409,17 +409,17 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Select[label="Language"]
         Box[background="card" border radius="md"]
           Row
-            Text[weight="semibold"] "Agent Auto-Guidance"
+            Text[weight="semibold"] "Agent Setup"
             Box
               Row
                 Box[background="warning" border="warning" radius="full"]
-                  Text[tone="warning" weight="medium"] "2/4 active"
-                IconButton[variant="ghost" label="Refresh Agent guidance status"]
-          Text[muted] "Reminds agents to plan and review at session start without blocking actions"
+                  Text[tone="warning" weight="medium"] "1/4 ready"
+                IconButton[variant="ghost" label="Refresh Agent setup status"]
+          Text[muted] "Installs the OwlGate skill and session reminders so agents know how and when to use it. Never blocks actions."
           Stack
             Switch[checked label="Enable auto-guidance"]
             Row
-              Button[variant="outline"] "Install all"
+              Button[variant="solid"] "Install all"
               Button[variant="ghost"] "Remove all"
             Stack
               Stack
@@ -430,8 +430,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                     Text[weight="medium"] "Claude"
                   Row
                     Box[background="success" border="success" radius="full"]
-                      Text[tone="success" weight="medium"] "Installed"
+                      Text[tone="success" weight="medium"] "Ready"
                     Button[variant="ghost"] "Remove"
+                Text[muted] "Skill is managed by another tool. OwlGate leaves it unchanged."
               Stack
                 Row
                   Row
@@ -460,9 +461,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                       Image[src="assets/icons/pi-light.png"]
                     Text[weight="medium"] "Pi"
                   Row
-                    Box[background="success" border="success" radius="full"]
-                      Text[tone="success" weight="medium"] "Installed"
-                    Button[variant="ghost"] "Remove"
+                    Box[background="warning" border="warning" radius="full"]
+                      Text[tone="warning" weight="medium"] "Skill missing"
+                    Button[variant="ghost"] "Repair"
         Box[background="card" border radius="md"]
           Row
             Row
