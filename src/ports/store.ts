@@ -150,7 +150,6 @@ export interface StorePort {
   grantDelegationLease(record: DelegationLeaseRecord): void;
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null;
   revokeActiveDelegationLeases(nowIso: string, repo?: string | null): number;
-  incrementDelegationLeaseUsed(leaseId: string): DelegationLeaseRecord | null;
   settleDelegatedDecisionAtomically(input: {
     readonly leaseId: string | null;
     readonly nowIso: string;

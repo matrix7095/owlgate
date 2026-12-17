@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
+import { resolveV1StateDir } from "../../../adapters/sqlite/store.js";
 import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
@@ -19,8 +20,10 @@ import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 const ZERO_SHA = "0000000000000000000000000000000000000000";
 export interface PushRefUpdate { readonly localRef: string; readonly localSha: string; readonly remoteRef: string; readonly remoteSha: string; }
 
+// init and doctor re-probe the forge and refresh the cached detection for later commands.
 const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
-  ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true }) : resolveRepoForgePort(repoRoot);
+  ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true })
+    : resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx), refreshCache: true });
 
 export function handleCheckPush(
   args: ParsedArgs, ctx: CliRuntimeContext,

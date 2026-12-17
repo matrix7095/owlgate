@@ -121,7 +121,7 @@ export interface ForgeStatusWriteSummary { readonly written: boolean; readonly k
 
 export async function resolveForgeSafe(ctx: CliRuntimeContext, repoRoot: string): Promise<ForgePort> {
   if (ctx.forge) return ctx.forge;
-  try { return (await resolveRepoForgePort(repoRoot)).forge; }
+  try { return (await resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx) })).forge; }
   catch {
     return {
       kind: "generic-git", setCommitStatus: async () => ({ ok: false, message: "forge unavailable" }),
@@ -164,10 +164,17 @@ export function makeRoundRecord(
   };
 }
 
-export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string): boolean {
-  try { return resolveHeadSha(repoRoot) !== expectedHeadSha || runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim().length > 0; }
-  catch { return true; }
+/**
+ * True when HEAD moved or the worktree has changes. `headOnly` skips the `git status` scan
+ * (the expensive part) and only compares HEAD, which is a cheap file read on the fast path.
+ */
+export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string, opts: { readonly headOnly?: boolean } = {}): boolean {
+  try {
+    if (resolveHeadSha(repoRoot) !== expectedHeadSha) return true;
+    return !opts.headOnly && runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim().length > 0;
+  } catch { return true; }
 }
+
 
 export const loadPromptTemplate = (repoRoot: string, fileName: string, fallback: string): string => {
   const packaged = resolvePackagedAsset("prompts", fileName);
@@ -682,13 +689,22 @@ export async function pollWorkerUntilDone(input: {
   readonly onWait?: (elapsedMs: number, remainingMs: number) => void;
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
+  /** Minimum gap between full worktree scans; HEAD is still compared on every poll. Defaults to one scan per poll. */
+  readonly tamperStatusIntervalMs?: number;
 }): Promise<PollWorkerOutcome> {
   if (input.timeoutMs <= 0) return { kind: "timeout" };
   const enforceTamper = input.checkTamper !== false, deadline = Date.now() + input.timeoutMs;
+  const statusEveryMs = input.tamperStatusIntervalMs ?? 0;
+  let lastStatusAt = Number.NEGATIVE_INFINITY;
   while (Date.now() <= deadline) {
-    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) return { kind: "tampered" };
+    // One check per poll is enough: the caller re-runs the full check after this returns, so a
+    // settled/question result is never trusted without it (this used to scan twice per poll).
+    if (enforceTamper) {
+      const now = Date.now(), full = now - lastStatusAt >= statusEveryMs;
+      if (full) lastStatusAt = now;
+      if (isWorktreeTampered(input.repoRoot, input.headSha, { headOnly: !full })) return { kind: "tampered" };
+    }
     const read = await input.orca.workerRead({ dispatchId: input.dispatchId });
-    if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) return { kind: "tampered" };
     if (isWorkerSettled(read)) return { kind: "settled", read };
     if (read.ok && read.attention.includes("input") && input.runId) {
       const q = (await input.orca.readInbox(`run:${input.runId}`)).find((m) => m.type === "question" && (!m.dispatchId || m.dispatchId === input.dispatchId));

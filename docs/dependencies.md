@@ -1,13 +1,17 @@
 # Dependencies Policy & Inventory
 
-Runtime dependencies are strictly capped at `<= 3` pinned packages (bundled into single-file `dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, and `bin/owlgate-worker.bundle.mjs` by `esbuild`), with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `pnpm run check:deps`.
+Runtime dependencies are strictly capped at `<= 3` pinned packages, with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `pnpm run check:deps`. Libraries that `esbuild` inlines into the single-file `dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, and `bin/owlgate-worker.bundle.mjs` are build inputs, so they are pinned as development dependencies and `npm install owlgate` downloads nothing extra.
 
-## Runtime Dependencies (2 / 3)
+## Runtime Dependencies (0 / 3)
+
+None. Everything the CLI and the Orca worker load at runtime is either a Node.js built-in or inlined into the bundles.
+
+## Bundled Libraries (development dependencies, inlined at build time)
 
 | Package | Pinned Version | Transitive Deps | Purpose | Reuse Evaluation |
 |---|---|---|---|---|
 | `picomatch` | `4.0.7` | 0 | POSIX path glob matching for `policy/l2-rules.yaml` and `.owlgate/policy.yaml` rules | Active zero-dep matcher (`micromatch/picomatch`); avoids brittle custom glob-to-regex conversion. |
-| `yaml` | `2.9.1` | 0 | YAML 1.2 parser/serializer for `policy/default.yaml`, `.owlgate/policy.yaml`, `policy/l2-rules.yaml`, and Oracle options files | Active zero-dep parser (`eemeli/yaml`). |
+| `yaml` | `2.9.1` | 0 | YAML 1.2 parser/serializer for `policy/default.yaml`, `.owlgate/policy.yaml`, `policy/l2-rules.yaml`, `lefthook.yml` merges, and Oracle options files | Active zero-dep parser (`eemeli/yaml`). |
 
 Node.js `>= 24.0.0` built-ins cover SQLite (`node:sqlite`), SHA-256 (`node:crypto`), HTTP (`fetch`), process execution (`node:child_process`), and filesystem (`node:fs`).
 

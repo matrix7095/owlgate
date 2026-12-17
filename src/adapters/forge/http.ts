@@ -43,7 +43,12 @@ export function resolveForgeToken(remoteUrl: string | null): string | null {
   }
   if (host) {
     try {
-      const out = execFileSync("git", ["credential", "fill"], { input: `protocol=${protocol}\nhost=${host}\n\n`, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], timeout: 3000 });
+      // Only read stored credentials: never let git (or a credential manager) prompt the user
+      // in the terminal or a GUI while owlgate looks for a token in the background.
+      const out = execFileSync("git", ["credential", "fill"], {
+        input: `protocol=${protocol}\nhost=${host}\n\n`, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], timeout: 3000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", GCM_INTERACTIVE: "never" },
+      });
       const pw = out.split("\n").find((l) => l.startsWith("password="))?.slice(9).trim();
       if (pw) return pw;
     } catch {}
