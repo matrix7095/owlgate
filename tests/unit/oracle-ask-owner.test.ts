@@ -62,7 +62,8 @@ describe("ASK_OWNER validation", () => {
     for (const bad of [
       askOwner({ ask_owner_reason: null }), askOwner({ owner_options: [options[0]!] }),
       askOwner({ owner_options: [options[0]!, { ...options[1]!, id: "trial" }] }), askOwner({ recommendation: "adopt" }),
-      askOwner({ if_no_decision: " " }),
+      askOwner({ if_no_decision: " " }), askOwner({ owner_options: [{ ...options[0]!, id: " " }, options[1]!], recommendation: "reject" }),
+      askOwner({ findings: [blocker, { ...blocker }] }), askOwner({ findings: [{ ...blocker, acceptance_criteria: null }] }),
     ]) expect(validateOracleConclusionSemantics(bad, plan).ok).toBe(false);
   });
 
@@ -83,8 +84,11 @@ describe("ASK_OWNER survives verdict rewrites", () => {
     expect(capped.conclusion.result).toBe("ASK_OWNER");
     const frozen = enforcePlanConvergenceFreeze(askOwner({ findings: [{ ...blocker, id: "P9" }] }), {
       round: 2, planDiff: null, priorOpenBlockers: [], priorNonBlockers: [{ id: "P9", severity: "major", section: null, claim: "x", acceptanceCriteria: null }],
+      reservedFindingIds: ["P9"],
     } as never);
     expect(frozen.conclusion.result).toBe("ASK_OWNER");
+    expect(frozen.conclusion.findings?.map((f) => f.id)).not.toContain("P9");
+    expect(frozen.rekeyedIds.length + frozen.downgraded.length).toBeGreaterThan(0);
   });
 
   it("renders the ordered verdict rule on every round and in decide specs", () => {
@@ -117,19 +121,21 @@ describe("oracle plan with ASK_OWNER", () => {
     } finally { store.close(); }
   });
 
-  it("prints numbered options and requires the owner decision before asking again", async () => {
+  it("prints numbered options and dispatches a fresh review on every re-run", async () => {
     let result: object = askOwner();
     const p = project(() => result);
     const first = await p.text("oracle", "plan", p.plan);
     expect(first.plainText).toContain("1. [trial] (recommended)");
     expect(first.plainText).toContain("2. [reject]");
     expect(first.plainText).toContain('"## Owner decision"');
-    expect((await p.cli("oracle", "plan", p.plan)).output.error?.code).toBe("UNCHANGED_PLAN");
+    const again = await p.cli("oracle", "plan", p.plan);
+    expect(again.exitCode).toBe(3);
+    expect(p.specs).toHaveLength(2);
     writeFileSync(p.plan, "# Plan\nUse Orca events.\n\n## Owner decision\nOwner: \"2, trial on my machine\".\n");
     result = { kind: "plan", result: "APPROVE", summary: "Trial within the owner's decision.", findings: [], resolved_prior_ids: [] };
     const second = await p.cli("oracle", "plan", p.plan);
     expect(second.exitCode).toBe(0);
-    expect(second.output.data?.["round"]).toBe(2);
+    expect(second.output.data).toEqual(expect.objectContaining({ result: "APPROVE", round: 1 }));
   });
 });
 

@@ -546,7 +546,7 @@ export async function handleOracle(
       }
 
       const latestMs = latestPlan ? Date.parse(latestPlan.updatedAt) : Number.NaN;
-      const candReuse = (latestPlan?.status === "revise" || latestPlan?.status === "human") && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS ? latestPlan : null;
+      const candReuse = latestPlan?.status === "revise" && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS ? latestPlan : null;
       const reusableCase = candReuse && roStore && (existsSync(join(stateDir, "cases", candReuse.caseId, `round-${candReuse.round}`, "plan-snapshot.md")) ||
         roStore.listFindings(candReuse.caseId).some((f) => f.status === "open" && f.severity === "blocker")) ? candReuse : null;
       if (reusableCase && roStore && !authorNote && collectPriorPlanHashes(roStore, reusableCase).has(planHash)) {

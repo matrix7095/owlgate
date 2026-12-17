@@ -9,7 +9,6 @@ export type ProjectScope =
   | { readonly status: "missing" | "invalid"; readonly sha: string }
   | { readonly status: "unavailable" };
 
-// Reads the scope from the origin default branch only; local edits never become trusted context.
 export function readProjectScope(repoRoot: string): ProjectScope {
   const sha = resolveOriginDefaultSha(repoRoot);
   if (!sha) return { status: "unavailable" };
@@ -26,7 +25,6 @@ export function readProjectScope(repoRoot: string): ProjectScope {
     if (!/^[\p{L}\p{N}._/-]+\.md$/iu.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) return { status: "invalid", sha };
     body = readGitBlobTextAtRef(repoRoot, sha, path, MAX_FILE_BYTES)?.trim() ?? "";
   }
-  // A partial scope could omit a non-goal. Treat an empty or oversized scope as invalid instead.
   if (!body || body.length > MAX_SCOPE_CHARS) return { status: "invalid", sha };
   return { status: "present", path, sha, body };
 }

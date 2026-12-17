@@ -130,7 +130,6 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       precheckSkippedIds: withAdrPrecheck.skippedIds,
       precheckSections: withAdrPrecheck.sections,
     }, glob);
-    // The ledger has no precheck, so it stays active even on a tiny dependency-only diff.
     expect(skippedReview.active.map((a) => a.doc.id)).toEqual(["owlgate/responsibility-ledger"]);
     expect(skippedReview.totalTokens).toBe(skippedReview.active[0]!.doc.estimatedTokens);
     expect(skippedReview.skipped.some((s) => s.doc.id === "owlgate/reviewer-lean-diff" && s.skipReason === "precheck_no_hits")).toBe(true);
@@ -153,5 +152,13 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       precheckSections: withoutAdrPrecheck.sections,
     }, glob);
     expect(activeAdrReview.active.map((a) => a.doc.id)).toEqual(["owlgate/responsibility-ledger", "repo/adr-discipline"]);
+
+    const depOnlyDiff = ["diff --git a/package.json b/package.json", "+++ b/package.json", "@@ -2,1 +2,2 @@", '+    "p-retry": "7.0.0",'].join("\n");
+    const depOnlyPrecheck = evaluateRubricPrechecks({ docs: full.docs, stage: "review", unifiedDiff: depOnlyDiff, companionPaths: ["package.json"] }, glob);
+    const depOnlyReview = resolveEffectiveRubrics({
+      policy: undefined, catalog: full.docs, role: "reviewer", stage: "review", changedPaths: ["package.json"], round: 1,
+      precheckSkippedIds: depOnlyPrecheck.skippedIds, precheckSections: depOnlyPrecheck.sections,
+    }, glob);
+    expect(depOnlyReview.active.map((a) => a.doc.id)).toContain("owlgate/responsibility-ledger");
   });
 });

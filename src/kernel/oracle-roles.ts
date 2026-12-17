@@ -134,7 +134,7 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
   if (c.kind !== context.kind) errors.push(`kind mismatch: expected "${context.kind}", got "${c.kind}"`);
   switch (context.kind) {
     case "plan":
-      if (c.result === "ASK_OWNER") validateOwnerQuestion(errors, c, null, true);
+      if (c.result === "ASK_OWNER") { validateOwnerQuestion(errors, c, null, true); validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings ?? [], { checkDuplicateIds: true }); }
       else if (c.result !== "APPROVE" && c.result !== "REVISE") errors.push(`plan oracle must return "APPROVE", "REVISE" or "ASK_OWNER", got "${c.result}"`);
       else if (c.findings !== undefined) validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings, { checkDuplicateIds: true });
       else if (c.result === "REVISE") errors.push('plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"');
@@ -271,7 +271,6 @@ export function computePlanSectionDiff(prevPlan: string, currPlan: string, maxCh
 
 export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input: PlanConvergenceFreezeInput): PlanConvergenceFreezeResult {
   const rawFindings = conclusion.findings ?? [];
-  if (conclusion.result === "ASK_OWNER") return { conclusion, downgraded: [], rekeyedIds: [] }; // owner questions are never recomputed into a binary verdict
   if (input.round < 2 || rawFindings.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
   const activePriorBlockerIds = new Set(input.priorOpenBlockers.filter((b) => b.severity === "blocker").map((b) => b.id));
   const reservedIds = new Set<string>([...(input.reservedFindingIds ?? []), ...input.priorNonBlockers.map((nb) => nb.id)]);
@@ -293,7 +292,8 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0, true,
     (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim} [outstanding prior blocker not listed in resolved_prior_ids]`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
   );
-  return { conclusion: { ...conclusion, result: effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE", findings: effectiveFindings }, downgraded, rekeyedIds };
+  const result = conclusion.result === "ASK_OWNER" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";
+  return { conclusion: { ...conclusion, result, findings: effectiveFindings }, downgraded, rekeyedIds };
 }
 
 export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {

@@ -124,6 +124,28 @@ describe("owner approval trailer", () => {
     expect(r.gate()).toBe("owner");
   });
 
+  it("rejects a later edit that splits an approved scope into two sections", () => {
+    const a = repo({ "AGENTS.md": "## Project Scope\nCook dishes.\nDo not design kitchens.\n" });
+    a.update("AGENTS.md", "## Project Scope\nCook dishes.\nNever design kitchens.\n");
+    a.commit(APPROVED);
+    expect(a.gate()).toBe("off");
+    a.update("AGENTS.md", "## Project Scope\nCook dishes.\n## Project Scope\nNever design kitchens.\n");
+    a.commit();
+    expect(a.gate()).toBe("owner");
+  });
+
+  it("fails closed when Git cannot compare, but stays open without shared history", () => {
+    const a = inline();
+    a.update("AGENTS.md", "# Agents\n\n## Project Scope\nDesign kitchens.\n");
+    const head = a.commit();
+    expect(inspectPlanGate(a.cwd, "0".repeat(40)).kind).toBe("unknown");
+    a.git("switch", "-q", "--orphan", "pages");
+    a.update("AGENTS.md", "## Project Scope\nDesign kitchens.\n");
+    const orphan = a.commit();
+    expect(inspectPlanGate(a.cwd, orphan).kind).toBe("off");
+    expect(inspectPlanGate(a.cwd, head).kind).toBe("owner");
+  });
+
   it("fails closed when the linked scope cannot be read", () => {
     const r = linked();
     unlinkSync(join(r.cwd, "docs/scope.md"));

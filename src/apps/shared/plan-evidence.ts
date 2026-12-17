@@ -64,25 +64,28 @@ function patternsAt(root: string, ref: string): readonly string[] {
 function scopeAt(root: string, ref: string): string {
   const parts = parsePlanMarkdownSections(file(root, ref, "AGENTS.md") ?? "", 2)
     .filter(s => s.level === 2 && s.normalizedHeading === "project scope");
-  return parts.map(s => s.body).join("\n");
+  return parts.length === 1 ? parts[0]!.body : parts.length ? `\0sections:${JSON.stringify(parts.map(s => s.body))}` : "";
 }
 
 const scopeLink = (scope: string) => /^\[[^\]\n]+\]\(([^\n]*)\)$/.exec(scope)?.[1]?.replace(/^\.\//, "");
 
-// The scope the gates judge: the inline section plus the file it links to, both read at the same ref.
 function effectiveScope(root: string, ref: string): string {
   const scope = scopeAt(root, ref), linked = scopeLink(scope);
   const safe = linked && /^[\p{L}\p{N}._/-]+\.md$/iu.test(linked) && !linked.split("/").some(part => !part || part === "." || part === "..");
   return safe ? `${scope}\0${file(root, ref, linked) ?? ""}` : scope;
 }
 
-// Approval binds to content: some commit in range carries the trailer and already had the scope now at head.
 function scopeApproved(root: string, baseSha: string, headSha: string, headScope: string): boolean {
   const raw = git(root, "log", `--format=%H%x00%(trailers:key=${SCOPE_TRAILER},valueonly,separator=%x1f)%x1e`, `${baseSha}..${headSha}`);
   return raw.split("\x1e").some(record => {
     const [sha, value] = record.replace(/^\s+/, "").split("\0");
     return !!sha && !!value?.split("\x1f").some(v => v.trim()) && effectiveScope(root, sha) === headScope;
   });
+}
+
+function hasNoMergeBase(root: string, a: string, b: string): boolean {
+  try { git(root, "merge-base", a, b); return false; }
+  catch (err) { return (err as { status?: unknown }).status === 1; }
 }
 
 function trustedAuthority(root: string, headSha: string) {
@@ -105,10 +108,9 @@ export function inspectPlanGate(root: string, headSha: string): PlanGate {
     if (!rules) return { kind: "off" };
     const { policySha, patterns } = rules;
     if (!patterns.length) {
-      // Fast path for repos without plan rules: only AGENTS.md or a linked .md file can change the scope.
       let changed: string[];
       try { changed = git(root, "diff", "--no-renames", "--name-only", "-z", `${policySha}...${headSha}`).split("\0"); }
-      catch { return { kind: "off" }; } // no shared history: stay open as before
+      catch (err) { if (hasNoMergeBase(root, policySha, headSha)) return { kind: "off" }; throw err; }
       if (!changed.some(p => /\.md$/i.test(p))) return { kind: "off" };
     }
     const baseSha = git(root, "merge-base", policySha, headSha).trim();

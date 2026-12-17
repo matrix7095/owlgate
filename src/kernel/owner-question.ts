@@ -3,7 +3,6 @@ import type { OracleConclusion } from "../contracts/index.js";
 export const hasOwnerQuestionFields = (c: OracleConclusion): boolean =>
   (c.ask_owner_reason ?? null) !== null || (c.recommendation ?? null) !== null || c.owner_options !== undefined || (c.if_no_decision ?? null) !== null || (c.ledger ?? null) !== null;
 
-// Plan ASK_OWNER must be complete; decide ESCALATE_HUMAN may omit the fields, but what it carries must be consistent.
 export function validateOwnerQuestion(errors: string[], c: OracleConclusion, allowedIds: readonly string[] | null, required: boolean): void {
   if (!required && !hasOwnerQuestionFields(c)) return;
   const options = c.owner_options ?? [], ids = options.map((o) => o.id.trim());
@@ -11,6 +10,7 @@ export function validateOwnerQuestion(errors: string[], c: OracleConclusion, all
   if (required && !c.summary?.trim()) errors.push('ASK_OWNER requires a non-empty "summary"');
   if (required && !c.if_no_decision?.trim()) errors.push('ASK_OWNER requires a non-empty "if_no_decision"');
   if (required ? options.length < 2 : options.length === 1) errors.push('"owner_options" must list at least 2 options');
+  if (ids.some((id) => !id)) errors.push('"owner_options" ids must not be blank');
   if (new Set(ids).size !== ids.length) errors.push('"owner_options" ids must be unique');
   if (allowedIds) for (const id of ids) if (!allowedIds.includes(id)) errors.push(`owner option "${id}" is not in allowed options [${allowedIds.join(", ")}]`);
   const rec = c.recommendation?.trim();
