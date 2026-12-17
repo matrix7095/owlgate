@@ -92,7 +92,6 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
   const code = (data: string) => <CodeView code={data} language="json" maxHeight="sm" wrap />;
   const title = (r: DiagnosticRound) => m.review_diag_round({ round: String(r.round), agent: r.agent, time: formatDurationCompact(r.durationMs) }, o);
 
-  // Actions render below the scroll area, so they stay visible however long the body gets.
   function content(): { readonly body: OrcaNode; readonly actions?: OrcaNode } {
     if (state!.loading) return { body: loading };
     if (badScope) return { body: <Muted>{m.review_diag_unknown({}, o)}</Muted> };

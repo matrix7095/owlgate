@@ -55,6 +55,23 @@ describe("host menu", () => {
     } finally { h.dispose(); }
   });
 
+  it("explains a failed current host in words and keeps the machine name in the tooltip", async () => {
+    const h = mount("host_menu_en", { "panel.checkSeed": null });
+    try {
+      h.setup(); await h.flush();
+      expect(trigger(h).props["tooltip"]).toBe("Host · Local (MBP14) · Follow active workspace");
+    } finally { h.dispose(); }
+    const sc = loadPanelCheckScenarios()["host_menu_en"]!;
+    const failing = mountPanel({ locale: "en", initialStorage: { ...sc.storage, "panel.checkSeed": null }, requests: { ...sc.requests,
+      "v1.snapshot": (p: { cachedOnly?: boolean }) => { if (p.cachedOnly) return null; throw new Error("timeout"); },
+    } });
+    try {
+      failing.setup(); await failing.flush();
+      failing.press(trigger(failing));
+      expect(collectText(row(failing, "Local"))).toContain("Sync failed");
+    } finally { failing.dispose(); }
+  });
+
   it("keeps long host lists in a bounded scroll area", async () => {
     const h = mount();
     try {

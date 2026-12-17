@@ -366,7 +366,7 @@ export default function Panel() {
           </Grow>
           <NoShrink>
             <HRow>
-              <HostMenuTrigger label={formatLocalHostLabel(hostId, currentHost?.label ?? hostLabel, locale, true)} follow={follow} locale={locale} />
+              <HostMenuTrigger label={formatLocalHostLabel(hostId, currentHost?.label ?? hostLabel, locale, true)} fullLabel={hostLabel} follow={follow} locale={locale} />
               <GhostIcon
                 icon="refresh" label={m.common_refresh({}, lo)}
                 tooltip={snap?.cliMissing ? `${m.header_refresh_tip({}, lo)} (${m.system_footer_cli_missing({}, lo)})` : m.header_refresh_tip({}, lo)}
@@ -381,7 +381,7 @@ export default function Panel() {
             </HRow>
           </NoShrink>
         </SplitRow>
-        <HostMenu hosts={menuHosts} hostId={hostId} hostReady={hostReady} follow={follow} locale={locale} onFollow={followWorkspace} onPin={selectHost} />
+        <HostMenu hosts={menuHosts} hostId={hostId} currentStatus={headerStatus} follow={follow} locale={locale} onFollow={followWorkspace} onPin={selectHost} />
         {snap && isStaleSnapshot && !persistentNotice && tab === "settings" && lastTimelineSync
           ? <Text muted size="xs">{m.timeline_stale_prior({ clock: formatClockTime(lastTimelineSync, locale) }, lo)}</Text>
           : null}
