@@ -8016,7 +8016,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
-var canonicalDiskPath = (p) => {
+var DEFAULT_GIT_TIMEOUT_MS = 15e3, resolveDefaultGitTimeoutMs = () => {
+  let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
+}, canonicalDiskPath = (p) => {
   try {
     return realpathSync.native(p);
   } catch {
@@ -8124,7 +8127,7 @@ function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = 
 }
 function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
   if (!remoteUrl) return `local/${fallbackName}`;
-  let cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  let cleaned = remoteUrl.trim().replace(/\/+$/, "").replace(/\.git$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
   if (ssh?.[1]) return ssh[1];
   try {
     let parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);
@@ -8135,10 +8138,7 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 }
 
 // src/adapters/git/index.ts
-var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, resolveDefaultGitTimeoutMs = () => {
-  let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
-}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs(), localOnly = !1) => execFileSync2("git", [...args], {
+var GIT_MAX_BUFFER = 64 * 1024 * 1024, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs(), localOnly = !1) => execFileSync2("git", [...args], {
   ...localOnly ? { env: { ...process.env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" } } : {},
   cwd,
   input,
@@ -8258,7 +8258,8 @@ function resolveCurrentBranch(cwd) {
   let info = readHeadInfoFast(cwd);
   return info?.kind === "detached" ? "HEAD" : info?.kind === "branch" && !info.hasTagCollision ? info.branch : runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
 }
-function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = !1) {
+var CONFIG_HEADER_RE = /^\[\s*([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\s*\]\s*(?:[#;].*)?$/, QUOTED_VALUE_RE = /^"([^"\\]*)"\s*(?:[#;].*)?$/;
+function readGitConfigSection(configPath, section, subsection, abortRe, firstWins = !1) {
   let raw = readFileSync2(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
   let active = !1, entries = /* @__PURE__ */ new Map();
@@ -8266,17 +8267,20 @@ function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = !1) {
     let t = line.trim();
     if (!t || t.startsWith("#") || t.startsWith(";")) continue;
     if (t.startsWith("[")) {
-      active = sectionRe.test(t);
+      let header = CONFIG_HEADER_RE.exec(t);
+      if (!header) return null;
+      active = header[1].toLowerCase() === section && (header[2] ?? null) === subsection;
       continue;
     }
     if (!active) continue;
     let eq = t.indexOf("=");
     if (eq === -1) continue;
     let key = t.slice(0, eq).trim().toLowerCase(), val = t.slice(eq + 1).trim();
-    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
-      if (val.includes("\\")) return null;
-      val = val.slice(1, -1);
-    } else val = val.replace(/\s+[#;].*$/, "").trim();
+    if (/["\\]/.test(val)) {
+      let quoted = QUOTED_VALUE_RE.exec(val);
+      if (!quoted) return null;
+      val = quoted[1];
+    } else val = val.replace(/[#;].*$/, "").trim();
     firstWins && (!val || entries.has(key)) || entries.set(key, val);
   }
   return entries;
@@ -8286,7 +8290,7 @@ function isNonBarePrimaryGitDir(dotGitDir, primaryDir) {
     if (!existsSync2(dotGitDir) || !statSync2(dotGitDir).isDirectory() || !existsSync2(join2(dotGitDir, "HEAD"))) return !1;
     let cfgPath = join2(dotGitDir, "config");
     if (!hasGitConfigEnv(!0) && existsSync2(cfgPath)) {
-      let core = readGitConfigSection(cfgPath, /^\[core\]$/i);
+      let core = readGitConfigSection(cfgPath, "core", null);
       if (core) {
         let bareRaw = core.get("bare")?.toLowerCase(), bare = /^(?:true|yes|on|1)$/.test(bareRaw ?? "") ? !0 : /^(?:false|no|off|0)$/.test(bareRaw ?? "") ? !1 : null;
         if (bare === !0) return !1;
@@ -8401,7 +8405,7 @@ function resolveEffectivePrimaryRoot(checkoutPath) {
 function resolveOriginUrl(cwd) {
   if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig())
     try {
-      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join2(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync2(join2(dirs.gitDir, "config.worktree"))) && cfg && existsSync2(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
+      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join2(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync2(join2(dirs.gitDir, "config.worktree"))) && cfg && existsSync2(cfg) ? readGitConfigSection(cfg, "remote", "origin", /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
       if (section !== null) {
         let url = section.get("url");
         if (url !== void 0) return url;
@@ -8430,7 +8434,7 @@ function localBranchExists(repoRoot, branch) {
   }
   let res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
     cwd: repoRoot,
-    timeout: DEFAULT_GIT_TIMEOUT_MS,
+    timeout: resolveDefaultGitTimeoutMs(),
     windowsHide: !0,
     stdio: "ignore"
   });
@@ -10063,7 +10067,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.10.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.10.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

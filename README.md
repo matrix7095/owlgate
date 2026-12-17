@@ -42,7 +42,7 @@ owlgate version
 For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest) instead. If the tag below is still being published, substitute the latest published tag.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.10.1.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.10.2.tar.gz
 ```
 
 **Set up your agents.** Run this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Each detected agent gets the OwlGate skill and session reminders:

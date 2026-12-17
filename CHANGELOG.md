@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.10.2
+
+### Patch Changes
+
+- 7a7ff4b: Forge API reads and the branch-protection update now follow a redirect only within the same origin. Before, a self-hosted GitLab or Gitea server that redirected to another host received the token there too. A redirect elsewhere now counts as a failed request, so `owlgate init` gives the manual steps instead.
+- 82048da: Read the `origin` remote the same way Git does. The fast path that reads `.git/config` now defers to Git for a key on the header line, a legacy `[remote.origin]` header or a partly quoted value, treats `#` and `;` as comments as Git does, and matches the remote name case-sensitively. A remote URL that ends in `.git/` now gives the right `owner/repo`, and `OWLGATE_GIT_TIMEOUT_MS` also applies to the branch and pre-push hook lookups.
+
 ## 4.10.1
 
 ### Patch Changes
