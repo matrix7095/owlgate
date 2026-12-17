@@ -64,7 +64,7 @@ oracle:
 owlgate oracle plan skills/owlgate/examples/plan.md --json
 ```
 
-读取 `data.result`。遇到 `REVISE`，修改阻塞项后重新评审。遇到 `APPROVE`，带着仍需关注的问题进入开发。方案批准不代表代码通过审查。
+读取 `data.result`。遇到 `REVISE`，修改阻塞项后重新评审。遇到 `ASK_OWNER`（退出码 3），把 `data.askOwner` 里的编号选项给负责人看，把回答原话写进方案的 `## Owner decision` 章节，再运行一次 `owlgate oracle plan`。遇到 `APPROVE`，带着仍需关注的问题进入开发。方案批准不代表代码通过审查。
 
 ![Orca 展开的方案意见，切换主机后忽略上一台主机迟到的响应。](../media/plan-zh.png)
 

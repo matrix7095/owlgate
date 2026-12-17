@@ -49,7 +49,7 @@ owlgate oracle decide <options.yaml>
 Before dispatching Oracle, OwlGate evaluates a deterministic PEP:
 - Rejects any `affected_paths`, `commands`, or `change_types` matching `policy/l2-rules.yaml` (exit `3`, zero Oracle dispatch).
 - Rejects when `delegation.enabled` is `false`, when `affected_paths` fall outside `delegation.allowed_paths`, or when the active lease's decision budget is exhausted.
-- When `confidence` is `"low"` or `compensation.command` hits an L2 command pattern, OwlGate overrides the conclusion to `ESCALATE_HUMAN` (exit `3`).
+- When `confidence` is `"low"` or `compensation.command` hits an L2 command pattern, OwlGate overrides the conclusion to `ESCALATE_HUMAN` (exit `3`). An escalation can carry numbered options, a recommendation and trade-offs in `data.askOwner` for the owner ([ADR-0018](../adr/0018-owner-questions.md)).
 
 ### Options File Format (`options.yaml`)
 
