@@ -39,9 +39,10 @@ const makeOutdated = (dir: string, version = "4.0.0") => {
   delete m.files["principles.md"];
   writeFileSync(join(dir, MANIFEST), JSON.stringify(m));
 };
-const remind = (extra: Record<string, string> = {}) => {
-  const repo = join(home, "repo");
-  if (!existsSync(repo)) { mkdirSync(repo); runGit(repo, ["init", "-q", "-b", "main"]); runGit(repo, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]); }
+const remind = (extra: Record<string, string> = {}, git = true) => {
+  const repo = join(home, git ? "repo" : "plain");
+  if (!git) mkdirSync(repo, { recursive: true });
+  else if (!existsSync(repo)) { mkdirSync(repo); runGit(repo, ["init", "-q", "-b", "main"]); runGit(repo, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]); }
   return runCli(["remind", "--client", "codex", "--event", "session_start"], {
     cwd: repo, v1DbPath: join(home, "v1.sqlite"), stateDir: join(home, "state"), cliVersion: "5.0.0",
     stdinText: JSON.stringify({ cwd: repo, session_id: "s", source: "startup" }), env: { HOME: home, ...extra },
@@ -123,6 +124,15 @@ describe("agent skill install", () => {
     for (const dir of [at(".claude"), at(".agents"), at(".gemini", "config")]) expect(existsSync(dir)).toBe(false);
   });
 
+  it("removes our shared copy after another tool adds one in the agent's own directory", async () => {
+    await run("install", "codex");
+    mkdirSync(at(".codex"), { recursive: true });
+    writeFileSync(join(at(".codex"), "SKILL.md"), "from another tool");
+    await run("uninstall", "codex");
+    expect(existsSync(at(".agents"))).toBe(false);
+    expect(read(at(".codex"))).toBe("from another tool");
+  });
+
   it("still installs the hooks when the skill directory cannot be written", async () => {
     writeFileSync(join(home, ".agents"), "a file in the way");
     const res = await run("install", "pi");
@@ -152,6 +162,12 @@ describe("session_start skill refresh", () => {
     expect(readdirSync(join(home, ".agents", "skills"))).toEqual(["owlgate"]);
   });
 
+  it("updates an outdated copy outside a Git repository", async () => {
+    makeOutdated(at(".agents"));
+    expect((await remind({}, false)).output.data).toMatchObject({ emitted: false, reason: "not_git_repo" });
+    expect(skillState("codex")).toBe("ready");
+  });
+
   it("does not install a missing skill, downgrade a newer copy or run in a gate worker", async () => {
     await remind();
     expect(existsSync(at(".agents"))).toBe(false);
@@ -179,6 +195,7 @@ describe("session_start skill refresh", () => {
       });
     } finally { store.close(); }
     await remind({ ORCA_TERMINAL_HANDLE: "term-worker" });
+    await remind({ ORCA_TERMINAL_HANDLE: "term-worker" }, false);
     expect(skillState("codex")).toBe("outdated");
   });
 });

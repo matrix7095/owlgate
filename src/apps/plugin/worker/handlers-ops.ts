@@ -9,7 +9,7 @@ import { parseHostKey } from "../host-key.js";
 import { detectRuntimeLocale, isLocalePreference, m, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
 import { getRuntimePluginVersion } from "../orca-env/state.js";
 import { compareSemver, normalizeVersion, PLUGIN_VERSION } from "../orca-env.js";
-import { flipGuidanceStatusEnabled } from "../policy-utils.js";
+import { flipGuidanceStatusEnabled, isHooksOnlyCli } from "../policy-utils.js";
 import {
   defaultRunRemote, loadRemoteGuidanceStatus, loadRemoteQuotas, runRemoteGuidanceAction,
 } from "../remote-host-service.js";
@@ -200,7 +200,7 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
     if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? m.worker_guidance_remote_failed({}, ctx.lo(locale)) };
     ctx.storage.setGuidanceCache(targetHost, r.status ?? null);
     const warnings = r.warnings ?? [];
-    return { ok: true, hostId: targetHost, ...(r.status ? { status: r.status } : {}), message: formatLocalizedGuidanceActionMessage(okLabel, r.codexTrust ?? null, warnings, locale), ...(warnings.length ? { warnings } : {}) };
+    return { ok: true, hostId: targetHost, ...(r.status ? { status: r.status } : {}), message: formatLocalizedGuidanceActionMessage(action === "install" && isHooksOnlyCli(r.status) ? m.worker_guidance_install_hooks_only({}, ctx.lo(locale)) : okLabel, r.codexTrust ?? null, warnings, locale), ...(warnings.length ? { warnings } : {}) };
   });
 
   ctx.on<{ readonly hostId?: string; readonly reinstall?: boolean; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.installCli", async (req) => {

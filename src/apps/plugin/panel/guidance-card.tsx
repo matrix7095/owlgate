@@ -1,7 +1,7 @@
 import { Box, plugin, Row, Skeleton, Stack, Switch, Text } from "orca";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import type { GuidanceAgentStatus } from "../../../kernel/guidance.js";
-import { flipGuidanceStatusEnabled as applyOptimisticGuidanceEnabled } from "../policy-utils.js";
+import { flipGuidanceStatusEnabled as applyOptimisticGuidanceEnabled, isHooksOnlyCli } from "../policy-utils.js";
 import type {
   GuidanceAgentState, GuidanceStatusPayload, V1GuidanceActionResponse, WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "../v1-panel-service.js";
@@ -157,7 +157,7 @@ export function GuidanceCard(p: {
         </HRow>
       }
     >
-      <Muted>{m.guidance_card_desc({}, lo)}</Muted>
+      <Muted>{gStatus && isHooksOnlyCli(gStatus) ? m.guidance_card_desc_hooks_only({}, lo) : m.guidance_card_desc({}, lo)}</Muted>
       {gState.error && gState.hostId === hostId ? <Text size="xs" tone="warning">{gState.error}</Text>
         : gLoading && !gStatus ? <Skeleton shape="text" lines={2} label={m.guidance_loading_skeleton({}, lo)} />
           : gStatus ? (

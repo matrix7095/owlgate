@@ -8,7 +8,9 @@ Agents need `skills/owlgate` to set up a project, but neither npm nor the plugin
 
 The CLI bundle embeds the skill. `owlgate guidance install` and the Agent Setup card install it together with the reminder hooks. There are three targets: each Claude config directory, the shared `~/.agents/skills` for Codex, OpenCode and Pi, and `~/.gemini/config/skills` for Antigravity.
 
-Each copy carries `.owlgate-managed.json` with the CLI version and file hashes. A copy whose hashes match is ours. A symlink, a copy without a valid manifest or an edited copy is `external`: OwlGate reports it and never changes it. An external copy counts as ready.
+Each copy carries `.owlgate-managed.json` with the CLI version and file hashes. A copy whose hashes match is ours. A symlink, a copy without a valid manifest or an edited copy is `external`: OwlGate reports it and never changes it. An external copy counts as ready. A broken symlink also belongs to another tool and is kept.
+
+A write builds a sibling directory and swaps it in by rename. If the swap fails, the previous copy is restored, unless another session already finished the same refresh; then the backup is dropped.
 
 The `session_start` hook refreshes a managed copy when the CLI is the same version or newer. It never installs a missing skill and never runs in a gate worker. Pausing reminders does not pause this refresh. Uninstall keeps the shared copy while another agent with OwlGate hooks uses it.
 

@@ -189,6 +189,7 @@ export declare const m: {
   readonly guidance_badge_ready_ratio: (params: { readonly active: string | number; readonly supported: string | number }, opts?: I18nOptions) => string;
   readonly guidance_badge_unavailable: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_card_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_card_desc_hooks_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_card_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_enable_switch: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_install_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -820,6 +821,7 @@ export declare const m: {
   readonly worker_decision_updated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_install_agent: (params: { readonly agent: string | number }, opts?: I18nOptions) => string;
   readonly worker_guidance_install_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly worker_guidance_install_hooks_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_invalid_action: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_read_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_guidance_remote_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;

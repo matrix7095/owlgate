@@ -52,6 +52,7 @@ describe("Agent setup card", () => {
     const { button, text } = await openCard([agent("claude", "active")]);
     expect(text()).toContain("1/1 已生效");
     expect(text()).toContain("已安装");
+    expect(text()).toContain("只能安装会话提醒");
     expect(text()).not.toContain("已就绪");
     expect(button("补齐")).toHaveLength(0);
   });

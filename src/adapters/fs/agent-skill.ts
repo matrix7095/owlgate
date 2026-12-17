@@ -22,7 +22,6 @@ const bundledFiles = (): Record<string, string> => {
   return files;
 };
 
-// Unlike existsSync, this also reports a broken symlink, which belongs to another tool.
 const entryExists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 function listFiles(dir: string): string[] {
@@ -54,13 +53,15 @@ function inspectSkillDir(dir: string, cliVersion = "0.0.0"): AgentSkillState {
   } catch { return "external"; }
 }
 
+const sharedSkillDir = (opts?: AgentSkillOptions): string => join(resolveHome(opts), ".agents", "skills", SKILL);
+
 function skillTargets(agent: GuidanceAgentId, opts?: AgentSkillOptions): string[] {
   const at = (...parts: string[]) => join(...parts, "skills", SKILL), withAgent = { ...opts, agentInstalled: true };
   if (agent === "claude") return discoverClaudeSettingsPaths(withAgent).map((p) => at(dirname(p)));
   if (agent === "antigravity") return discoverAntigravityHookPaths(withAgent).map((p) => at(dirname(p)));
   const own = agent === "codex" ? at(dirname(discoverCodexHookLocations(opts).hooksJsonPath))
     : agent === "opencode" ? at(resolveOpenCodeGlobalConfigDir(opts)) : at(resolvePiAgentDir(opts));
-  return [existsSync(join(own, "SKILL.md")) ? own : at(resolveHome(opts), ".agents")];
+  return [existsSync(join(own, "SKILL.md")) ? own : sharedSkillDir(opts)];
 }
 
 const STATE_PRIORITY: readonly AgentSkillState[] = ["missing", "outdated", "external", "ready"];
@@ -87,7 +88,6 @@ function writeSkillDir(dir: string, version: string): void {
     const hadPrevious = entryExists(dir);
     if (hadPrevious) renameSync(dir, backup);
     try { renameSync(staging, dir); } catch (err) {
-      // Another session may have finished the same refresh first.
       if (hadPrevious) { if (entryExists(dir)) rmSync(backup, { recursive: true, force: true }); else renameSync(backup, dir); }
       throw err;
     }
@@ -115,7 +115,8 @@ export function installAgentSkill(agent: GuidanceAgentId, opts?: AgentSkillOptio
 export function uninstallAgentSkill(agent: GuidanceAgentId, stillUsedBy: readonly GuidanceAgentId[], opts?: AgentSkillOptions): AgentSkillMutationResult {
   const updatedPaths: string[] = [], warnings: string[] = [];
   const kept = new Set(stillUsedBy.flatMap((id) => skillTargets(id, opts)).map(realDir));
-  for (const dir of skillTargets(agent, opts)) {
+  const shared = agent === "claude" || agent === "antigravity" ? [] : [sharedSkillDir(opts)];
+  for (const dir of new Set([...skillTargets(agent, opts), ...shared])) {
     const state = inspectSkillDir(dir, opts?.cliVersion);
     if (state === "missing" || state === "external" || kept.has(realDir(dir))) continue;
     try { rmSync(dir, { recursive: true }); updatedPaths.push(dir); }
