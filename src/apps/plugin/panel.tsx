@@ -30,15 +30,15 @@ import {
   activeTab, activeWorktreeAtom, checkingUpdateAtom, clearAllTimers,
   clearTransientReceipt, cliAutoUpdateTipOpenAtom, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
-  expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
+  expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
   guidanceCache, guidanceStateAtom, hostCache, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
-  modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
+  modelsAtom, modelsStateAtom, normalizeListScope,
   normalizeSettingsTab, normalizeTab, noticeAtom, pendingActionAtom, pendingScopeAtom,
   pickerAtom, pingingAtom, quotasCache, quotasStateAtom, readDisplayedSnapshot,
   previewAtom, refreshingAtom, resolveActiveScope, reviewingCaseIdAtom, scopedLoadingAtom, scopedMatches,
-  scopedPolicyAtom, scriptDemoIdAtom, scriptDemoOpenAtom, scriptTestStateAtom,
+  scopedPolicyAtom, scopedRubricsView, scriptDemoIdAtom, scriptDemoOpenAtom, scriptTestStateAtom,
   selectedRepoAtom, selectedWorktreeAtom, seqs, settingsScopeAtom, settingsTabAtom,
   staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
   syncKeepAliveTimer, timerRuntime, worktreeBadgeTipOpenAtom,
@@ -431,15 +431,14 @@ export default function Panel() {
                     fieldSources={activePol?.fieldSources} isGlobalScope={isGlobalScope} hostId={hostId}
                     activeRepoScopeKey={resolvedRepoScope.activeRepoScopeKey}
                     locked={locked} suppressAccentPrimary={hasAnyAccentPrimary}
-                    expandedId={read(expandedRubricIdAtom)} newOpen={read(newRubricOpenAtom)} newSlug={read(newRubricSlugAtom)}
+                    {...scopedRubricsView(hostId, scopeKey)}
+                    confirmPlans={draft.confirmPlans} confirmPlansCliOldHost={hostId !== "local" && cliIsOutdated ? hostLabel : null}
                     locale={locale} renderSourceBadgeOrReset={renderSourceReset}
-                    readLatestRubrics={() => read(draftAtom).rubrics} readNewSlug={() => read(newRubricSlugAtom)}
-                    setExpandedId={(id) => set(expandedRubricIdAtom, id)} setNewOpen={(o) => set(newRubricOpenAtom, o)} setNewSlug={(s) => set(newRubricSlugAtom, s)}
+                    readLatestRubrics={() => read(draftAtom).rubrics}
                     patchDraft={patchDraft} applySnapshot={(s) => applySnapshot(s, false)} setNotice={(n) => set(noticeAtom, n)}
                   />
                 }
                 renderSourceBadgeOrReset={renderSourceReset}
-                confirmPlansCliOldHost={hostId !== "local" && cliIsOutdated ? hostLabel : null}
                 readLatestQuota={() => read(draftAtom).quota} readLatestDelegation={() => read(draftAtom).delegation}
                 readScriptTest={() => read(scriptTestStateAtom)} patchDraft={patchDraft}
                 onSwitchScopeSegment={(next) => { if (next !== scopeKey) { if (isDirty) set(pendingScopeAtom, next); else applyScopeSwitch(next); } }}

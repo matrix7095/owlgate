@@ -50,7 +50,7 @@ const BASE_POLICY: PolicySummaryView = {
 };
 
 describe("Panel delegation UI placement, lease drawer, handover, and P2 remote guard", () => {
-  it("renders 托管 collapsible directly between Oracle and 额度保底 with 2 rows in Global and 1 switch in Repo", async () => {
+  it("renders 托管 collapsible directly between 准则 and 额度保底 with 2 rows in Global and 1 switch in Repo", async () => {
     const savedPatches: unknown[] = [];
     const testScriptCalls: unknown[] = [];
     const snap: V1PanelSnapshot = {
@@ -106,9 +106,9 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
     const collapsibles = findNodes(globalTree, (n) => n.type === "Collapsible");
     const titles = collapsibles.map((c) => c.props["title"]);
-    expect(titles).toEqual(["托管", "额度保底", "循环与轮换"]);
+    expect(titles).toEqual(["准则", "托管", "额度保底", "循环与轮换"]);
 
-    const delegationCol = collapsibles[0]!;
+    const delegationCol = collapsibles[1]!;
     const delInputs = findNodes(delegationCol, (n) => n.type === "Input");
     const delSelects = findNodes(delegationCol, (n) => n.type === "Select");
     expect(delInputs.map((i) => i.props["label"])).toEqual(["默认托管时段", "自定义脚本路径"]);

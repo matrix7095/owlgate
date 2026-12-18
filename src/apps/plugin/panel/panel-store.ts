@@ -20,6 +20,7 @@ import {
   sameScopePath, type DraftState, type ScopedPolicyEntry,
 } from "./policy-draft.js";
 import type { NoticeView } from "./primitives.js";
+import type { RubricGroup } from "./rubrics.js";
 import type { DiagHostState } from "./system-tab.js";
 import type { TimelineScope } from "./timeline.js";
 
@@ -102,9 +103,31 @@ export const scriptTestStateAtom = atom<ScriptTestState>(IDLE_SCRIPT_TEST);
 export const scriptDemoOpenAtom = atom<boolean>(false);
 export const scriptDemoIdAtom = atom<DelegationScriptDemoId>("weekend");
 export const customTzModeAtom = atom<boolean>(false);
-export const expandedRubricIdAtom = atom<string | null>(null);
-export const newRubricOpenAtom = atom<boolean>(false);
-export const newRubricSlugAtom = atom<string>("");
+export interface RubricsView {
+  readonly group: RubricGroup;
+  readonly expandedId: string | null;
+  readonly usageOpen: boolean;
+  readonly helpOpen: boolean;
+  readonly newOpen: boolean;
+  readonly newSlug: string;
+}
+const defaultRubricsView: RubricsView = {
+  group: "reviewer", expandedId: null, usageOpen: false, helpOpen: false, newOpen: false, newSlug: "",
+};
+const rubricsViewAtom = atom<{ key: string; view: RubricsView } | null>(null);
+export function scopedRubricsView(hostId: string, scope: string) {
+  const key = scopedCacheKey(hostId, scope);
+  const current = () => {
+    const stored = read(rubricsViewAtom);
+    return stored?.key === key ? stored.view : defaultRubricsView;
+  };
+  return {
+    view: current(),
+    isCurrentScope: () => curHost() === hostId && resolveActiveScope(curScopeRaw(), readDisplayedSnapshot(), hostId, false).scopeKey === scope,
+    readNewSlug: () => current().newSlug,
+    updateView: (patch: Partial<RubricsView>) => set(rubricsViewAtom, { key, view: { ...current(), ...patch } }),
+  };
+}
 export const worktreeBadgeTipOpenAtom = atom<boolean>(false);
 export const cliAutoUpdateTipOpenAtom = atom<boolean>(false);
 export const guidanceBusyAtom = atom<string | null>(null);
