@@ -93,19 +93,35 @@ describe("oracle plan with confirm_plans", () => {
 
   it.each([false, true])("asks the owner, then approves the confirmed plan without a new dispatch (soft=%s)", async soft => {
     const p = project({ soft });
-    const firstText = await p.text("oracle", "plan", p.plan);
-    expect(firstText.plainText).toMatch(/^ASK_OWNER \(plan confirmation is on, plan-/);
+    const firstText = { plainText: (await p.text("oracle", "plan", p.plan)).plainText ?? "" };
+    const oracle = soft ? "Oracle REVISE soft-landed" : "Oracle APPROVE";
+    expect(firstText.plainText.startsWith(`CONFIRM (${soft ? "Oracle REVISE" : "Oracle APPROVE"}, plan-`)).toBe(true);
+    expect(firstText.plainText).toContain("ignore any verdict in the Orca worker message");
     if (soft) expect(firstText.plainText).toContain("[P1] (blocker, core): Test rollback");
-    const first = await p.cli("oracle", "plan", p.plan);
-    expect(first.exitCode).toBe(3);
-    const id = String(first.output.data?.["caseId"]);
-    expect(first.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", softLanded: soft, confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
-    expect(first.output.data?.["commitTrailer"]).toBeUndefined();
-    expect(first.output.data?.["askOwner"]).toEqual(expect.objectContaining({ kind: "confirm_plan", recommendation: soft ? "revise" : "approve" }));
+    const replayed = await p.cli("oracle", "plan", p.plan);
+    expect(replayed.exitCode).toBe(3);
+    const id = String(replayed.output.data?.["caseId"]);
+    expect(replayed.output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE", softLanded: soft, recommendation: soft ? "revise" : "approve", confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
+    expect(replayed.output.data?.["commitTrailer"]).toBeUndefined();
+    expect(replayed.output.data?.["askOwner"]).toBeUndefined();
+    expect(replayed.output.data?.["pendingConfirmation"]).toBeUndefined();
+    expect((replayed.output.data?.["options"] as { id: string }[]).map((o) => o.id)).toEqual(["approve", "revise", "drop"]);
     expect(p.caseStatus(id)).toBe("human");
-    expect((await p.text("oracle", "plan", p.plan)).plainText).toMatch(new RegExp(`^ASK_OWNER \\(plan confirmation is on, ${id}, waiting`));
+    const replayText = (await p.text("oracle", "plan", p.plan)).plainText ?? "";
+    expect(replayText.startsWith(`CONFIRM (${oracle}, ${id}, round 1)`)).toBe(true);
+    expect(replayText).toContain("ignore any verdict in the Orca worker message");
+    expect((await p.cli("oracle", "plan", p.plan)).output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE", softLanded: soft, recommendation: soft ? "revise" : "approve" }));
+    const why = await p.cli("why", id);
+    expect(why.output.data).toEqual(expect.objectContaining({ status: "confirm", oracleResult: soft ? "REVISE" : "APPROVE", softLanded: soft }));
+    expect(String(why.output.data?.["summary"])).toMatch(new RegExp(`^Decision: confirm .*\\| ${oracle}, waiting for the owner's plan confirmation$`));
+    expect((await p.cli("why", "HEAD")).output.data).toEqual(expect.objectContaining({ caseId: id, status: "confirm" }));
+    const whyText = (await runCli(["why", id], { ...p.ctx, reviewProgress: () => {} })).plainText ?? "";
+    expect(whyText).toContain(`OwlGate-Confirm: ${id}/r1 approve`);
+    expect(whyText).toContain("ignore any verdict in the Orca worker message");
     const specsAfterAsk = p.specs.length;
 
+    const askedSha = runGit(p.cwd, ["rev-parse", "HEAD"]);
+    runGit(p.cwd, ["commit", "-q", "--allow-empty", "-m", "unrelated"]);
     p.decide(`OwlGate-Confirm: ${id}/r1 approve\n> Owner: "go ahead"`);
     const specsBefore = p.specs.length;
     expect(specsBefore).toBe(specsAfterAsk);
@@ -114,6 +130,10 @@ describe("oracle plan with confirm_plans", () => {
     expect(ok.output.data).toEqual(expect.objectContaining({ result: "APPROVE", confirmed: true, commitTrailer: `OwlGate-Plan: ${id}`, advisoryWatchpointIds: soft ? ["P1"] : [] }));
     expect(p.specs).toHaveLength(specsBefore);
     expect(p.caseStatus(id)).toBe("approve");
+    const confirmedWhy = await p.cli("why", askedSha);
+    expect(confirmedWhy.output.data).toEqual(expect.objectContaining({ caseId: id, round: 1, caseStatus: "approve" }));
+    expect(confirmedWhy.output.data?.["oracleResult"]).toBeUndefined();
+    expect(String(confirmedWhy.output.data?.["summary"])).not.toContain("waiting for the owner");
 
     const again = await p.cli("oracle", "plan", p.plan);
     expect(again.output.data).toEqual(expect.objectContaining({ result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${id}` }));
@@ -168,6 +188,10 @@ describe("oracle plan with confirm_plans", () => {
   ])("repeats %s with the pending question", async (_label, soft, verdict, line, watch) => {
     const p = project({ soft, ...(verdict ? { verdict: () => verdict } : {}) });
     const first = await p.cli("oracle", "plan", p.plan);
+    expect(first.output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE" }));
+    expect(first.output.data?.["askOwner"]).toBeUndefined();
+    expect(first.output.data?.["pendingConfirmation"]).toBeUndefined();
+    expect((first.output.data?.["options"] as { id: string }[]).map((o) => o.id)).toEqual(["approve", "revise", "drop"]);
     const dispatched = p.specs.length;
     for (const res of [await p.cli("oracle", "plan", p.plan), await p.text("oracle", "plan", p.plan)]) {
       expect(res.exitCode).toBe(3);
@@ -178,6 +202,20 @@ describe("oracle plan with confirm_plans", () => {
     expect(text).toContain(line);
     if (soft) expect(text).toContain("acceptance_criteria: Show rollback");
     expect(p.specs).toHaveLength(dispatched);
+  });
+
+  it("dispatches Oracle again for a wait stored in the pre-CONFIRM format", async () => {
+    const p = project();
+    const id = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
+    const store = new SqliteV1Store(p.ctx.v1DbPath);
+    try {
+      const r = store.getRound(id, 1)!;
+      store.upsertRound({ ...r, result: JSON.stringify({ ...JSON.parse(r.result!), effective_result: "ASK_OWNER", confirm_pending: true, owner_question_kind: "confirm_plan" }) });
+    } finally { store.close(); }
+    const dispatched = p.specs.length;
+    const res = await p.cli("oracle", "plan", p.plan);
+    expect(res.output.data?.["result"]).toBe("CONFIRM");
+    expect(p.specs).toHaveLength(dispatched + 1);
   });
 
   it("rejects a stale approval after the plan body changes", async () => {
@@ -202,7 +240,9 @@ describe("oracle plan with confirm_plans", () => {
     const options = [{ id: "a", label: "A", tradeoffs: "x", reversible: true }, { id: "b", label: "B", tradeoffs: "y", reversible: true }];
     const ask = project({ verdict: () => ({ kind: "plan", result: "ASK_OWNER", summary: "s", ask_owner_reason: "scope_change", recommendation: "a", owner_options: options, if_no_decision: "n", findings: [], resolved_prior_ids: [] }) });
     const res = await ask.cli("oracle", "plan", ask.plan);
-    expect(res.output.data?.["askOwner"]).toEqual(expect.objectContaining({ kind: "owner_question" }));
+    expect(res.exitCode).toBe(3);
+    expect(res.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", askOwner: expect.objectContaining({ recommendation: "a" }) }));
+    expect(res.output.data?.["askOwner"]).not.toHaveProperty("kind");
     const revise = project({ confirm: false, verdict: () => ({ kind: "plan", result: "REVISE", summary: "s", findings: [blocker, { ...blocker, id: "P2", rubric_id: "owlgate/responsibility-ledger" }], resolved_prior_ids: [] }) });
     const out = (await revise.text("oracle", "plan", revise.plan)).plainText;
     expect(out).toMatch(/^REVISE \(1 blocker\(s\): 1 core; plan-/);
@@ -218,6 +258,14 @@ describe("oracle plan with confirm_plans", () => {
     writeFileSync(p.globalPolicy, "version: 1\noracle:\n  confirm_plans: true\n");
     expect((await run("session_start")).plainText).toContain("Plan confirmation is on");
     for (let i = 0; i < 2; i++) expect((await run("turn_start")).plainText).toContain("Plan confirmation is on");
+    expect((await run("turn_start")).plainText).toContain("When Oracle approves, `oracle plan` returns CONFIRM (exit 3)");
+  });
+
+  it("tells every worker to finish without stating a verdict", () => {
+    for (const name of ["oracle-plan.md", "oracle-decide.md", "oracle-arbitrate.md", "reviewer.md"]) {
+      expect(readFileSync(join(import.meta.dirname, "../../prompts", name), "utf8"), name).toContain("do not state a verdict");
+    }
+    expect(readFileSync(join(import.meta.dirname, "../../prompts/reviewer.md"), "utf8")).toContain("report the unread range via `worker_done --outcome failed`");
   });
 
   it("labels review findings by source", () => {

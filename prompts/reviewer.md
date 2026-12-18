@@ -51,4 +51,4 @@ You are an independent code **Reviewer** inspecting `base_sha..head_sha` in this
 ## Completion Protocol
 If an oversized full diff remains unreadable after checking the pinned comparison, report the unread range via `worker_done --outcome failed` and stop without a conclusion or synthetic finding.
 
-Otherwise write schema-valid JSON to the conclusion path with the exact 40-character `head_sha`. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from the worker preamble and return to idle.
+Otherwise write schema-valid JSON to the conclusion path with the exact 40-character `head_sha`. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from the worker preamble. In its subject and body say only that the conclusion file is written; do not state a verdict (APPROVE, REVISE, ASK_OWNER, DECIDE, PASS, BLOCK). OwlGate applies the owner's settings and reports the effective result. Then return to idle.

@@ -19,8 +19,6 @@ export function validateOwnerQuestion(errors: string[], c: OracleConclusion, all
 }
 
 export interface OwnerQuestionView {
-  /** `confirm_plan`: the plan-confirmation switch is waiting for the owner; `owner_question`: Oracle raised an owner-level question. */
-  readonly kind: "owner_question" | "confirm_plan";
   readonly reason: string | null;
   readonly recommendation: string | null;
   readonly confidence: string | null;
@@ -32,7 +30,7 @@ export interface OwnerQuestionView {
 export function ownerQuestionView(c: OracleConclusion): OwnerQuestionView | null {
   if ((c.result !== "ASK_OWNER" && c.result !== "ESCALATE_HUMAN") || !hasOwnerQuestionFields(c)) return null;
   return {
-    kind: "owner_question", reason: c.ask_owner_reason ?? null, recommendation: c.recommendation?.trim() || null, confidence: c.confidence ?? null,
+    reason: c.ask_owner_reason ?? null, recommendation: c.recommendation?.trim() || null, confidence: c.confidence ?? null,
     options: (c.owner_options ?? []).map((o) => ({ id: o.id.trim(), label: o.label, tradeoffs: o.tradeoffs, reversible: o.reversible })),
     ifNoDecision: c.if_no_decision?.trim() || null, ledger: c.ledger?.trim() || null,
   };
