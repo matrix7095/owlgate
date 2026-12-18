@@ -1,12 +1,13 @@
 import { Box, Button, Code, CodeView, Collapsible, Input, List, ListItem, plugin, Row, Separator, Stack, Switch, Text, type OrcaNode } from "orca";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import type { RubricCatalogItemView, V1OpenFileResponse, V1PanelSnapshot } from "../v1-panel-service.js";
+import type { RubricsView } from "./panel-store.js";
 import type { DraftState } from "./policy-draft.js";
-import { Btn, Grow, HRow, Muted, NoShrink, PICKER_BOX, SplitRow, type NoticeView } from "./primitives.js";
+import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, PICKER_BOX, SplitRow, type NoticeView } from "./primitives.js";
 import {
   computeRubricsBudgetSummary, findDuplicateCustomRubricSlugs, formatRubricDisplay,
   formatRubricsSectionSummary, getEffectiveRubricEnforcement, getEffectiveRubricPaths,
-  groupRubricsCatalog, RUBRIC_NEAR_BUDGET_RATIO, rubricStageLabel, type RubricEnforcement, type RubricsDraftState,
+  formatRubricsBudgetHint, groupRubricsCatalog, rubricStageLabel, type RubricEnforcement, type RubricsDraftState,
 } from "./rubrics.js";
 import { Segmented } from "./timeline.js";
 
@@ -19,29 +20,27 @@ export function RubricsSection(p: {
   readonly activeRepoScopeKey: string | null;
   readonly locked: boolean;
   readonly suppressAccentPrimary: boolean;
-  readonly expandedId: string | null;
-  readonly newOpen: boolean;
-  readonly newSlug: string;
+  readonly view: RubricsView;
+  readonly updateView: (patch: Partial<RubricsView>) => void;
+  readonly confirmPlans: boolean;
+  readonly confirmPlansCliOldHost: string | null;
   readonly locale: SupportedLocale;
   readonly renderSourceBadgeOrReset: (keys: readonly string[], disabled: boolean) => OrcaNode;
   readonly readLatestRubrics: () => RubricsDraftState;
   readonly readNewSlug: () => string;
-  readonly setExpandedId: (id: string | null) => void;
-  readonly setNewOpen: (open: boolean) => void;
-  readonly setNewSlug: (slug: string) => void;
   readonly patchDraft: (update: Partial<DraftState>) => void;
   readonly applySnapshot: (snap: V1PanelSnapshot) => void;
   readonly setNotice: (notice: NoticeView) => void;
 }) {
   const {
     rubricsCatalog, rubricsDraft, fieldSources, isGlobalScope, hostId, activeRepoScopeKey,
-    locked, suppressAccentPrimary, expandedId, newOpen, newSlug, locale,
+    locked, suppressAccentPrimary, view, updateView, locale, confirmPlans, confirmPlansCliOldHost,
     renderSourceBadgeOrReset, readLatestRubrics, readNewSlug,
-    setExpandedId, setNewOpen, setNewSlug, patchDraft, applySnapshot, setNotice,
+    patchDraft, applySnapshot, setNotice,
   } = p;
-  if (rubricsCatalog.length === 0) return null;
+  const { group, expandedId, newOpen, newSlug } = view;
   const lo = { locale };
-  const groupedRubrics = groupRubricsCatalog(rubricsCatalog);
+  const items = groupRubricsCatalog(rubricsCatalog)[group];
   const duplicateCustomSlugs = findDuplicateCustomRubricSlugs(rubricsCatalog);
   const rubricStats = computeRubricsBudgetSummary(rubricsCatalog, rubricsDraft);
   const isLocalHost = hostId === "local";
@@ -57,8 +56,7 @@ export function RubricsSection(p: {
     });
   };
   const stageLabel = (st: string): string => rubricStageLabel(st, locale);
-  const nearStage = rubricStats.overBudget ? undefined
-    : rubricStats.byStage.find((s) => s.tokens >= rubricStats.maxTokensPerStage * RUBRIC_NEAR_BUDGET_RATIO);
+  const hint = formatRubricsBudgetHint(rubricStats, locale);
   const sourceTag = (ns: string): string =>
     ns === "owlgate" ? m.rubrics_source_builtin({}, lo)
       : ns === "user" ? m.rubrics_source_global({}, lo)
@@ -93,7 +91,7 @@ export function RubricsSection(p: {
           onChange={(checked: boolean) => setRubricEnforcement(item.id, checked ? (item.defaultEnforcement === "off" ? "advisory" : item.defaultEnforcement) : "off")}
         />
         <List label={`rubric:${item.id}`}>
-          <ListItem current={isOpen} disabled={locked} onPress={() => setExpandedId(isOpen ? null : item.id)}>
+          <ListItem current={isOpen} disabled={locked} onPress={() => updateView({ expandedId: isOpen ? null : item.id })}>
             <SplitRow align="start">
               <Grow><Text size="xs" muted>{display.description}</Text></Grow>
               <NoShrink>
@@ -155,49 +153,56 @@ export function RubricsSection(p: {
     <>
       <Collapsible
         title={m.rubrics_title({}, lo)}
-        description={formatRubricsSectionSummary(rubricsCatalog, rubricsDraft, locale)}
+        description={formatRubricsSectionSummary(rubricStats.activeCount, confirmPlans, locale)}
         defaultOpen={false}
       >
         <Stack gap="xs">
-          <SplitRow>
-            <Grow><Muted>{m.rubrics_baseline_title({}, lo)}</Muted></Grow>
-            <NoShrink><Muted>{m.rubrics_baseline_always({}, lo)}</Muted></NoShrink>
-          </SplitRow>
-          {rubricStats.byStage.map((s) => (
-            <SplitRow key={`stage:${s.stage}`}>
-              <NoShrink><Box width={44}><Muted>{stageLabel(s.stage)}</Muted></Box></NoShrink>
-              <Grow>
-                <Box background="muted" radius="full" height={4}>
-                  <Box background="neutral" radius="full" height={4} width={`${Math.min(100, Math.round((s.tokens / rubricStats.maxTokensPerStage) * 100))}%`} />
-                </Box>
-              </Grow>
-              <NoShrink><Muted>{`${s.tokens}/${rubricStats.maxTokensPerStage}`}</Muted></NoShrink>
-            </SplitRow>
-          ))}
-          {rubricStats.overBudget ? (
-            <Text size="xs" tone="warning">{m.rubrics_over_budget({ tokens: String(rubricStats.maxStageTokens), max: String(rubricStats.maxTokensPerStage) }, lo)}</Text>
-          ) : nearStage ? <Muted>{m.rubrics_near_budget({ stage: stageLabel(nearStage.stage) }, lo)}</Muted> : null}
-          {groupedRubrics.reviewerBuiltin.length > 0 ? (
+          <Segmented columns={3} items={[
+            { id: "reviewer", label: "Reviewer", active: group === "reviewer", onPress: () => updateView({ group: "reviewer" }) },
+            { id: "oracle", label: "Oracle", active: group === "oracle", onPress: () => updateView({ group: "oracle" }) },
+            { id: "shared", label: m.rubrics_shared({}, lo), active: group === "shared", onPress: () => updateView({ group: "shared" }) },
+          ]} />
+          {group === "oracle" ? (
             <>
+              <SplitRow>
+                <Muted>{m.rubrics_group_oracle({}, lo)}</Muted>
+                <GhostIcon icon="info" label={m.settings_confirm_plans_help({}, lo)} tooltip={m.settings_confirm_plans_desc({}, lo)}
+                  onPress={() => updateView({ helpOpen: !view.helpOpen })} />
+              </SplitRow>
+              <Switch label={m.settings_confirm_plans_label({}, lo)} checked={confirmPlans}
+                disabled={locked || Boolean(confirmPlansCliOldHost)} onChange={(checked: boolean) => patchDraft({ confirmPlans: checked })} />
+              {!isGlobalScope ? <Row>{renderSourceBadgeOrReset(["oracle.confirm_plans"], locked)}</Row> : null}
+              {view.helpOpen ? <Muted>{m.settings_confirm_plans_desc({}, lo)}</Muted> : null}
+              {confirmPlansCliOldHost ? <Text size="xs" tone="warning">{m.settings_confirm_plans_cli_old({ host: confirmPlansCliOldHost }, lo)}</Text> : null}
               <Separator />
-              <Muted>{m.rubrics_group_reviewer({}, lo)}</Muted>
-              {groupedRubrics.reviewerBuiltin.map((item, idx) => renderRubricRow(item, idx))}
             </>
-          ) : null}
-          {groupedRubrics.oracleBuiltin.length > 0 ? (
-            <>
-              <Separator />
-              <Muted>{m.rubrics_group_oracle({}, lo)}</Muted>
-              {groupedRubrics.oracleBuiltin.map((item, idx) => renderRubricRow(item, idx))}
-            </>
-          ) : null}
+          ) : <Muted>{group === "shared" ? m.rubrics_group_shared({}, lo) : m.rubrics_group_reviewer({}, lo)}</Muted>}
+          {items.length ? items.map(renderRubricRow) : <Muted>{m.rubrics_empty_group({}, lo)}</Muted>}
           <Separator />
-          <Muted>{m.rubrics_group_custom({}, lo)}</Muted>
-          {groupedRubrics.custom.length > 0
-            ? groupedRubrics.custom.map((item, idx) => renderRubricRow(item, idx))
-            : <Muted>{m.rubrics_empty_custom({}, lo)}</Muted>}
-          <Separator />
-          {isLocalHost && activeRepoScopeKey ? (
+          <List label={m.rubrics_usage({}, lo)}>
+            <ListItem current={view.usageOpen} onPress={() => updateView({ usageOpen: !view.usageOpen })}>
+              <SplitRow wrap>
+                <Grow>{hint ? <Text size="xs" tone={rubricStats.overBudget ? "warning" : "neutral"} muted={!rubricStats.overBudget}>{hint}</Text> : null}</Grow>
+                <NoShrink><Muted>{m.rubrics_usage({}, lo)} {view.usageOpen ? "▾" : "▸"}</Muted></NoShrink>
+              </SplitRow>
+            </ListItem>
+          </List>
+          {view.usageOpen ? (
+            <Stack gap="xs">
+              <SplitRow>
+                <Grow><Muted>{m.rubrics_baseline_title({}, lo)}</Muted></Grow>
+                <NoShrink><Muted>{m.rubrics_baseline_always({}, lo)}</Muted></NoShrink>
+              </SplitRow>
+              {rubricStats.byStage.map((s) => (
+                <SplitRow key={s.stage}>
+                  <Muted>{stageLabel(s.stage)}</Muted>
+                  <Muted>{`${s.tokens}/${rubricStats.maxTokensPerStage} tok`}</Muted>
+                </SplitRow>
+              ))}
+              <Muted>{m.rubrics_usage_note({}, lo)}</Muted>
+            </Stack>
+          ) : null}
+          {!rubricsCatalog.length ? null : isLocalHost && activeRepoScopeKey ? (
             newOpen ? (
               <Row gap="xs">
                 <Box grow minWidth={0}>
@@ -207,7 +212,7 @@ export function RubricsSection(p: {
                     value={newSlug}
                     placeholder={m.rubrics_new_placeholder({}, lo)}
                     disabled={locked}
-                    onChange={(v: string) => setNewSlug(v)}
+                    onChange={(v: string) => updateView({ newSlug: v })}
                   />
                 </Box>
                 <Btn
@@ -222,8 +227,7 @@ export function RubricsSection(p: {
                       { hostId, repoRoot: activeRepoScopeKey, slug, locale },
                     ).then((res) => {
                       if (res?.ok) {
-                        setNewSlug("");
-                        setNewOpen(false);
+                        updateView({ newSlug: "", newOpen: false });
                         if (res.snapshot) applySnapshot(res.snapshot);
                         setNotice({ tone: "success", text: m.rubrics_created_notice({ id: res.id ?? slug }, lo) });
                       } else {
@@ -236,10 +240,10 @@ export function RubricsSection(p: {
                 >
                   {m.rubrics_new_create({}, lo)}
                 </Btn>
-                <Btn onPress={() => { setNewOpen(false); setNewSlug(""); }}>{m.common_cancel({}, lo)}</Btn>
+                <Btn onPress={() => updateView({ newOpen: false, newSlug: "" })}>{m.common_cancel({}, lo)}</Btn>
               </Row>
             ) : (
-              <Btn disabled={locked} onPress={() => setNewOpen(true)}>{m.rubrics_new_template({}, lo)}</Btn>
+              <Btn disabled={locked} onPress={() => updateView({ newOpen: true })}>{m.rubrics_new_template({}, lo)}</Btn>
             )
           ) : (
             <Muted>{`${m.rubrics_new_template({}, lo)} · ${m.rubrics_remote_local_only({}, lo)}`}</Muted>

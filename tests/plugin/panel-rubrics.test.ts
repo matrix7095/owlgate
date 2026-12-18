@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import {
   computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay,
-  formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft,
+  formatRubricsBudgetHint, formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft,
 } from "../../src/apps/plugin/panel/rubrics.js";
 import type { PolicySummaryView, RubricCatalogItemView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel, type VNode } from "./helpers/panel-harness.js";
@@ -58,11 +58,26 @@ function makeSnapshot(hostId: string): V1PanelSnapshot {
 }
 
 describe("Orca panel rubrics helpers & bilingual formatting", () => {
-  it("groups rubrics by Reviewer built-in, Oracle built-in, and Custom tiers", () => {
-    const g = groupRubricsCatalog(SAMPLE_CATALOG);
-    expect(g.reviewerBuiltin.map((r) => r.id)).toEqual(["owlgate/reviewer-lean-diff", "owlgate/reviewer-new-comments"]);
-    expect(g.oracleBuiltin.map((r) => r.id)).toEqual(["owlgate/oracle-plan-sharpen"]);
-    expect(g.custom.map((r) => r.id)).toEqual(["repo/adr-discipline"]);
+  it("groups by actual roles, regardless of origin or role order, without duplicate switches", () => {
+    const ledger = { ...SAMPLE_CATALOG[3]!, id: "owlgate/responsibility-ledger", namespace: "owlgate" as const, roles: ["reviewer", "oracle"] as const };
+    const custom = { ...SAMPLE_CATALOG[0]!, id: "user/check", namespace: "user" as const };
+    const g = groupRubricsCatalog([...SAMPLE_CATALOG, ledger, custom]);
+    expect(g.reviewer.map((r) => r.id)).toEqual(["owlgate/reviewer-lean-diff", "owlgate/reviewer-new-comments", "user/check"]);
+    expect(g.oracle.map((r) => r.id)).toEqual(["owlgate/oracle-plan-sharpen"]);
+    expect(g.shared.map((r) => r.id)).toEqual(["repo/adr-discipline", "owlgate/responsibility-ledger"]);
+  });
+
+  it("reports only the highest severity across the full catalog and combines tied stages", () => {
+    const base = normalizeRubricsDraft({ max_tokens_per_stage: 800, items: {} });
+    const hint = (review: number, plan: number) => formatRubricsBudgetHint(computeRubricsBudgetSummary([
+      { ...SAMPLE_CATALOG[0]!, estimatedTokens: review }, { ...SAMPLE_CATALOG[2]!, estimatedTokens: plan },
+      SAMPLE_CATALOG[3]!, // 110 tokens in both stages
+    ], base), "zh-CN");
+    expect(hint(609, 0)).toBeNull();
+    expect(hint(610, 620)).toBe("审查、方案用量接近上限");
+    expect(hint(610, 690)).toBe("方案用量达到上限");
+    expect(hint(691, 690)).toBe("审查用量超过上限");
+    expect(hint(691, 693)).toBe("审查、方案用量超过上限");
   });
 
   it("formats purpose-first bilingual rubric titles, disambiguates duplicate custom slugs, and falls back for blank descriptions", () => {
@@ -79,6 +94,9 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
       "zh-CN",
     ).title).toBe("确保决策可回滚");
 
+    const behavior = { ...SAMPLE_CATALOG[0]!, id: "owlgate/reviewer-behavior" };
+    expect(formatRubricDisplay(behavior, "zh-CN").title).toBe("检查改动影响");
+    expect(formatRubricDisplay(behavior, "en").title).toBe("Check affected callers");
     const customCollision = [
       { id: "repo/sql-safety", namespace: "repo" as const, description: "Check repo SQL" },
       { id: "user/sql-safety", namespace: "user" as const, description: "   " },
@@ -105,8 +123,8 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
     expect(stats.overBudget).toBe(false);
 
     expect(stats.byStage.map((s) => s.stage)).toEqual(["review", "plan"]);
-    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "en")).toBe("4 active · 800 tok cap per stage");
-    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "zh-CN")).toBe("4 条启用 · 每阶段上限 800 tok");
+    expect(formatRubricsSectionSummary(stats.activeCount, false, "en")).toBe("4 active · Plan confirmation off");
+    expect(formatRubricsSectionSummary(stats.activeCount, true, "zh-CN")).toBe("4 条启用 · 改前需确认");
 
     const edited = {
       ...base,
@@ -163,16 +181,28 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
 
         const rubricsSection = collapsibles[0]!;
         const sectionText = collectText(rubricsSection);
-        expect(sectionText).toContain(locale === "zh-CN" ? "系统底座" : "Core baseline");
+        expect(sectionText).not.toContain(locale === "zh-CN" ? "系统底座" : "Core baseline");
         expect(sectionText).toContain(locale === "zh-CN" ? "减少过度设计" : "Avoid over-engineering");
         expect(sectionText).toContain(locale === "zh-CN" ? "挑出死代码、多余封装与重复造轮子" : "Flag dead code, extra abstractions, and duplicate helpers");
-        expect(sectionText).toContain(locale === "zh-CN" ? "确保方案精简可测" : "Keep plans lean & testable");
-        expect(sectionText).toContain("adr-discipline");
-        expect(sectionText).toContain("ADR check");
+        const oracleTitle = locale === "zh-CN" ? "确保方案精简可测" : "Keep plans lean & testable";
+        expect(sectionText).not.toContain(oracleTitle);
+        expect(sectionText).not.toContain("adr-discipline");
+        const select = (label: string) => {
+          const section = () => findNodes(h.render(), (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle)[0]!;
+          h.press(findNodes(section(), (n) => n.type === "Button" && collectText(n) === label)[0]!);
+          return collectText(section());
+        };
+        expect(select("Oracle")).toContain(oracleTitle);
+        const shared = select(locale === "zh-CN" ? "共用" : "Shared");
+        expect(shared).toContain("adr-discipline");
+        expect(shared).toContain("ADR check");
+        expect(shared).not.toContain(oracleTitle);
+        expect(select("Reviewer")).toBe(sectionText);
+        expect(savedPatches).toEqual([]);
         expect(sectionText).toContain(locale === "zh-CN" ? "+ 新建准则模板" : "+ New rubric template");
 
         const rubricSwitches = findNodes(rubricsSection, (n) => n.type === "Switch");
-        expect(rubricSwitches.length).toBe(SAMPLE_CATALOG.length);
+        expect(rubricSwitches).toHaveLength(2);
         for (const sw of rubricSwitches) {
           expect(String(sw.props["label"] ?? "")).not.toMatch(/^(owlgate|repo|user)\//);
         }

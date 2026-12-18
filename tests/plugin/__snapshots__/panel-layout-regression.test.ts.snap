@@ -38,13 +38,6 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Separator
         Stack
           Row
-            Switch[label="先出方案，等我确认"]
-            Box
-              Text[muted] "继承全局"
-          Text[muted] "代理改代码前，方案先交给你确认。也可以在对话里说“先出方案”来开关。"
-        Separator
-        Stack
-          Row
             Row
               Text[weight="semibold"] "Reviewer"
               Text[muted] "审查代码"
@@ -161,40 +154,11 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Separator
         Collapsible[title="准则"]
           Stack
-            Row
-              Box
-                Text[muted] "系统底座 · 核心门禁与防误报"
-              Box
-                Text[muted] "始终生效"
-            Row
-              Box
-                Box
-                  Text[muted] "审查"
-              Box
-                Box[background="muted" radius="full"]
-                  Box[background="neutral" radius="full"]
-              Box
-                Text[muted] "400/800"
-            Row
-              Box
-                Box
-                  Text[muted] "方案"
-              Box
-                Box[background="muted" radius="full"]
-                  Box[background="neutral" radius="full"]
-              Box
-                Text[muted] "240/800"
-            Row
-              Box
-                Box
-                  Text[muted] "决策"
-              Box
-                Box[background="muted" radius="full"]
-                  Box[background="neutral" radius="full"]
-              Box
-                Text[muted] "125/800"
-            Separator
-            Text[muted] "Reviewer · 审查代码"
+            Box[background="muted" radius="md" columns=3]
+              Button[tone="accent" variant="solid"] "Reviewer"
+              Button[tone="neutral" variant="ghost"] "Oracle"
+              Button[tone="neutral" variant="ghost"] "共用"
+            Text[muted] "审查代码"
             Stack
               Switch[checked label="减少过度设计"]
               List[label="rubric:owlgate/reviewer-lean-diff"]
@@ -219,45 +183,14 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Text[tone="neutral" muted] "仅提醒"
                         Text[muted] "▸"
             Separator
-            Text[muted] "Oracle · 方案与决策"
-            Stack
-              Switch[checked label="确保方案精简可测"]
-              List[label="rubric:owlgate/oracle-plan-sharpen"]
-                ListItem
-                  Row
-                    Box
-                      Text[muted] "核对是否范围最小、依据真实代码且有明确验证"
-                    Box
-                      Row
-                        Text[tone="neutral" muted] "仅提醒"
-                        Text[muted] "▸"
-            Stack
-              Separator
-              Switch[checked label="确保决策可回滚"]
-              List[label="rubric:owlgate/oracle-decide-premortem"]
-                ListItem
-                  Row
-                    Box
-                      Text[muted] "代为决策前确认意图，优先最小可逆方案并演练回滚"
-                    Box
-                      Row
-                        Text[tone="neutral" muted] "仅提醒"
-                        Text[muted] "▸"
-            Separator
-            Text[muted] "自定义 · repo/* · user/*"
-            Stack
-              Switch[checked label="adr-discipline"]
-              List[label="rubric:repo/adr-discipline"]
-                ListItem
-                  Row
-                    Box
-                      Text[muted] "Require ADRs for port or contract changes"
-                    Box
-                      Row
-                        Text[muted] "本仓库"
-                        Text[tone="neutral" muted] "仅提醒"
-                        Text[muted] "▸"
-            Separator
+            List[label="用量详情"]
+              ListItem
+                Row
+                  Box
+                  Box
+                    Text[muted]
+                      "用量详情"
+                      "▸"
             Button[variant="ghost"] "+ 新建准则模板"
         Separator
         Collapsible[title="托管"]

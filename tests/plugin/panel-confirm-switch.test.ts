@@ -46,7 +46,7 @@ describe("confirm-plans switch in the settings panel", () => {
   });
 });
 
-const ZH_LABEL = "先出方案，等我确认";
+const ZH_LABEL = "改代码前确认方案";
 const openSettings = async (opts: { host?: string; cli?: string; scope?: string; policy?: (p: PolicySummaryView) => PolicySummaryView; catalog?: readonly RubricCatalogItemView[]; afterUnset?: (p: PolicySummaryView) => PolicySummaryView } = {}) => {
   const sc = loadPanelCheckScenarios()["settings_policy"]!;
   const base = sc.requests!["v1.snapshot"] as V1PanelSnapshot;
@@ -71,22 +71,60 @@ const openSettings = async (opts: { host?: string; cli?: string; scope?: string;
 };
 const view2 = (h: { render: (label?: string) => unknown }) => h.render("settings");
 const confirmSwitch = (panel: unknown) => findNodes(panel, (n) => n.type === "Switch" && n.props["label"] === ZH_LABEL)[0]!;
-const confirmRow = (panel: unknown) => findNodes(panel, (n) => n.type === "Row" && findNodes(n.props["children"], (c) => c.type === "Switch" && c.props["label"] === ZH_LABEL).length > 0).at(-1)!;
+const section = (h: ReturnType<typeof mountPanel>) =>
+  findNodes(view2(h), (n) => n.type === "Collapsible" && n.props["title"] === "准则")[0]!;
+const select = (h: ReturnType<typeof mountPanel>, label: string) =>
+  h.press(findNodes(section(h), (n) => n.type === "Button" && collectText(n) === label)[0]!);
 
 describe("confirm-plans switch, mounted", () => {
   it.each([["/repo"], [GLOBAL_SCOPE]])("is read-only with an upgrade hint on a remote host with an older CLI (%s)", async (scope) => {
     const old = await openSettings({ host: "env:Gcp", cli: "1.9.0", scope });
     try {
+      select(old, "Oracle");
       expect(confirmSwitch(view2(old)).props["disabled"]).toBe(true);
       expect(collectText(view2(old))).toContain("Gcp 的 CLI 版本过旧，升级后才能在这里切换。");
     } finally { old.dispose(); }
     for (const [host, cli] of [["env:Gcp", "1.10.5"], ["local", "1.9.0"]] as const) {
       const ok = await openSettings({ host, cli, scope });
       try {
+        select(ok, "Oracle");
         expect(confirmSwitch(view2(ok)).props["disabled"]).toBe(false);
         expect(collectText(view2(ok))).not.toContain("CLI 版本过旧，升级后才能在这里切换");
       } finally { ok.dispose(); }
     }
+  });
+
+  it("keeps confirmation available without a catalog and preserves unsaved edits when switching groups", async () => {
+    const h = await openSettings({ catalog: [], scope: GLOBAL_SCOPE });
+    try {
+      expect(section(h).props["defaultOpen"]).toBe(false);
+      expect(confirmSwitch(view2(h))).toBeUndefined();
+      select(h, "Oracle");
+      expect(collectText(section(h))).not.toContain("新建准则模板");
+      expect(findNodes(section(h), (n) => n.type === "Row" && Boolean(confirmSwitch(n)))).toHaveLength(0);
+      h.change(confirmSwitch(view2(h)), true);
+      select(h, "共用");
+      expect(section(h).props["description"]).toBe("0 条启用 · 改前需确认");
+      expect(confirmSwitch(view2(h))).toBeUndefined();
+      select(h, "Oracle");
+      expect(confirmSwitch(view2(h)).props["checked"]).toBe(true);
+      expect(h.requestsSent.some((r) => r.method === "v1.config.save")).toBe(false);
+    } finally { h.dispose(); }
+  });
+
+  it("keeps group and detail choices local to the selected scope without creating a draft", async () => {
+    const h = await openSettings({ scope: "/repo" });
+    try {
+      select(h, "Oracle");
+      h.press(findNodes(section(h), (n) => n.type === "IconButton" && n.props["label"] === "方案确认说明")[0]!);
+      expect(collectText(section(h))).toContain("先出方案");
+      h.press(findNodes(view2(h), (n) => n.type === "Button" && collectText(n) === "全局默认")[0]!);
+      await h.flush();
+      expect(confirmSwitch(view2(h))).toBeUndefined();
+      select(h, "Oracle");
+      expect(collectText(section(h))).not.toContain("先出方案");
+      expect(h.requestsSent.some((r) => r.method === "v1.config.save")).toBe(false);
+    } finally { h.dispose(); }
   });
 
   it("resets only its own repo override", async () => {
@@ -94,9 +132,10 @@ describe("confirm-plans switch, mounted", () => {
     const after = (p: PolicySummaryView): PolicySummaryView => ({ ...p, oracle: { confirm_plans: false } });
     const h = await openSettings({ policy: withOverride, afterUnset: after });
     try {
+      select(h, "Oracle");
       expect(confirmSwitch(view2(h)).props["checked"]).toBe(true);
       expect(collectText(view2(h))).toContain("本仓库覆盖 4 项");
-      const reset = findNodes(confirmRow(view2(h)), (n) => n.type === "Button")[0]!;
+      const reset = findNodes(section(h), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
       h.press(reset); await h.flush();
       const unset = h.requestsSent.filter((r) => r.method === "v1.config.unset");
       expect(unset).toHaveLength(1);
@@ -119,19 +158,26 @@ const SEVEN = [
 ];
 
 describe("per-stage rubric budget, mounted", () => {
-  const rows = (panel: unknown) => findNodes(panel, (n) => n.type === "Row").map(collectText).filter((t) => /^\S+ \d+\/\d+$/.test(t));
-
-  it("shows the cap in the summary and one row per populated stage", async () => {
+  it("keeps the stage warning visible across groups and shows numbers only on demand", async () => {
     const h = await openSettings({ catalog: SEVEN, policy: (p) => ({ ...p, rubrics: { max_tokens_per_stage: 800, items: {} } }) });
     try {
-      expect(rows(view2(h))).toEqual(["审查 793/800", "方案 533/800", "决策 370/800"]);
-      expect(collectText(view2(h))).toContain("7 条启用 · 每阶段上限 800 tok");
-      expect(collectText(view2(h))).toContain("审查阶段接近单阶段上限");
+      const toggleUsage = () => h.press(findNodes(section(h), (n) => n.type === "ListItem" && collectText(n).includes("用量详情"))[0]!);
+      expect(collectText(section(h))).toContain("7 条启用");
+      for (const label of ["Reviewer", "Oracle", "共用"]) {
+        select(h, label);
+        expect(collectText(section(h))).toContain("审查用量接近上限");
+        expect(collectText(section(h))).not.toContain("/800");
+      }
+      toggleUsage();
+      const text = collectText(section(h));
+      for (const row of ["审查 793/800 tok", "方案 533/800 tok", "决策 370/800 tok", "系统底座"]) expect(text).toContain(row);
+      toggleUsage();
+      expect(collectText(section(h))).not.toContain("/800");
     } finally { h.dispose(); }
-    const one = await openSettings({ catalog: [rubric("lean", ["review"], 150)], policy: (p) => ({ ...p, rubrics: { max_tokens_per_stage: 800, items: {} } }) });
+    const one = await openSettings({ catalog: [rubric("lean", ["review"], 150)] });
     try {
-      expect(rows(view2(one))).toEqual(["审查 150/800"]);
-      expect(collectText(view2(one))).not.toContain("接近单阶段上限");
+      expect(collectText(section(one))).not.toContain("接近上限");
+      expect(collectText(section(one))).not.toContain("150/");
     } finally { one.dispose(); }
   });
 });

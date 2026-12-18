@@ -126,20 +126,20 @@ export const rubricStageLabel = (st: string, locale: SupportedLocale = DEFAULT_L
 /** A stage at or above this share of the cap gets a near-limit note. */
 export const RUBRIC_NEAR_BUDGET_RATIO = 0.9;
 
-export function formatRubricsSectionSummary(
-  catalog: readonly RubricCatalogItemView[],
-  draft: RubricsDraftState,
-  locale: SupportedLocale = DEFAULT_LOCALE,
-): string {
+export function formatRubricsSectionSummary(active: number, confirmPlans: boolean, locale: SupportedLocale): string {
   const o = { locale };
-  const stats = computeRubricsBudgetSummary(catalog, draft);
-  if (stats.activeCount === 0) {
-    return m.rubrics_summary_empty({ max: String(stats.maxTokensPerStage) }, o);
-  }
-  return m.rubrics_summary({
-    active: String(stats.activeCount),
-    max: String(stats.maxTokensPerStage),
-  }, o);
+  const confirmation = confirmPlans ? m.rubrics_confirm_on({}, o) : m.rubrics_confirm_off({}, o);
+  return m.rubrics_summary({ active: String(active), confirmation }, o);
+}
+
+export function formatRubricsBudgetHint(stats: ReturnType<typeof computeRubricsBudgetSummary>, locale: SupportedLocale): string | null {
+  const { byStage, maxTokensPerStage: cap, maxStageTokens: peak } = stats;
+  if (!byStage.length || peak < cap * RUBRIC_NEAR_BUDGET_RATIO) return null;
+  const stages = byStage.filter(({ tokens }) =>
+    peak > cap ? tokens > cap : peak === cap ? tokens === cap : tokens >= cap * RUBRIC_NEAR_BUDGET_RATIO);
+  const stage = stages.map((s) => rubricStageLabel(s.stage, locale)).join(locale === "zh-CN" ? "、" : ", ");
+  const message = peak > cap ? m.rubrics_over_budget : peak === cap ? m.rubrics_at_budget : m.rubrics_near_budget;
+  return message({ stage }, { locale });
 }
 
 export interface RubricDisplayCopy {
@@ -164,6 +164,7 @@ export function findDuplicateCustomRubricSlugs(
 }
 
 const BUILTIN_RUBRIC_COPY: Readonly<Record<string, readonly [(p: Record<string, never>, o: { locale: SupportedLocale }) => string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string]>> = {
+  "owlgate/reviewer-behavior": [m.rubrics_builtin_behavior_title, m.rubrics_builtin_behavior_desc],
   "owlgate/reviewer-lean-diff": [m.rubrics_builtin_lean_diff_title, m.rubrics_builtin_lean_diff_desc],
   "owlgate/reviewer-new-comments": [m.rubrics_builtin_new_comments_title, m.rubrics_builtin_new_comments_desc],
   "owlgate/oracle-plan-sharpen": [m.rubrics_builtin_plan_sharpen_title, m.rubrics_builtin_plan_sharpen_desc],
@@ -201,24 +202,16 @@ export function formatRubricTitleById(
   return formatRubricDisplay({ id: rubricId, namespace: ns, description: "" }, locale, dupes).title;
 }
 
-export interface GroupedRubricsCatalog {
-  readonly reviewerBuiltin: readonly RubricCatalogItemView[];
-  readonly oracleBuiltin: readonly RubricCatalogItemView[];
-  readonly custom: readonly RubricCatalogItemView[];
-}
+export type RubricGroup = "reviewer" | "oracle" | "shared";
 
-export function groupRubricsCatalog(catalog: readonly RubricCatalogItemView[]): GroupedRubricsCatalog {
-  const reviewerBuiltin: RubricCatalogItemView[] = [];
-  const oracleBuiltin: RubricCatalogItemView[] = [];
-  const custom: RubricCatalogItemView[] = [];
+export function groupRubricsCatalog(catalog: readonly RubricCatalogItemView[]): Record<RubricGroup, RubricCatalogItemView[]> {
+  const groups: Record<RubricGroup, RubricCatalogItemView[]> = { reviewer: [], oracle: [], shared: [] };
   for (const item of catalog) {
-    if (item.namespace !== "owlgate") {
-      custom.push(item);
-    } else if (item.roles.includes("reviewer") && !item.roles.includes("oracle")) {
-      reviewerBuiltin.push(item);
-    } else {
-      oracleBuiltin.push(item);
-    }
+    const reviewer = item.roles.includes("reviewer");
+    const oracle = item.roles.includes("oracle");
+    if (reviewer && oracle) groups.shared.push(item);
+    else if (reviewer) groups.reviewer.push(item);
+    else if (oracle) groups.oracle.push(item);
   }
-  return { reviewerBuiltin, oracleBuiltin, custom };
+  return groups;
 }

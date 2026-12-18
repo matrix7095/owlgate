@@ -336,6 +336,21 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
     const sourceMeta = p.find({ type: "Text", text: /policy\/rubrics\/reviewer-lean-diff\.md/ });
     assert.ok(sourceMeta, "expanded rubric should show its sourcePath metadata");
 
+    for (const [label, expected] of [["Oracle", "改代码前确认方案"], ["共用", "adr-discipline"], ["Reviewer", "减少过度设计"]]) {
+      const group = p.find({ type: "Button", text: label });
+      assert.ok(group, `missing rubric group ${label}`);
+      await p.press(group);
+      await settle(p);
+      assertClean(p, `rubric group ${label}`);
+      assert.ok(p.find({ type: "Switch", label: expected }), `missing switch for ${label}`);
+    }
+    const usage = p.find({ type: "ListItem", text: /用量详情/ });
+    assert.ok(usage);
+    await p.press(usage);
+    await settle(p);
+    assertClean(p, "rubric usage");
+    assert.ok(p.find({ type: "Text", text: /260\/800 tok/ }));
+
     const sysBtn = p.find({ type: "Button", text: /^主机与系统$/ });
     assert.ok(sysBtn, "settings host & system tab button should exist");
     await p.press(sysBtn);
