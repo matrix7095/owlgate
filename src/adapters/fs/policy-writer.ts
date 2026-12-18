@@ -94,7 +94,19 @@ const excludeCallbackFor = (repoRoot?: string) =>
 
 const RENAME_RETRY_WAITS_MS = [25, 50, 100, 200] as const;
 
-function writePolicyFileAtomic(filePath: string, content: string, repoRootForExclude?: string): void {
+/** File operations behind an atomic policy write; tests swap them to simulate failures. */
+export interface AtomicWriteIo {
+  readonly writeFile: (path: string, content: string, mode: number | null) => void;
+  readonly rename: (from: string, to: string) => void;
+  readonly sleepMs: (ms: number) => void;
+}
+const NODE_ATOMIC_WRITE_IO: AtomicWriteIo = {
+  writeFile: (path, content, mode) => writeFileSync(path, content, mode !== null ? { encoding: "utf8", mode } : "utf8"),
+  rename: (from, to) => renameSync(from, to),
+  sleepMs: sleepSyncMs,
+};
+
+export function writePolicyFileAtomic(filePath: string, content: string, repoRootForExclude?: string, io: AtomicWriteIo = NODE_ATOMIC_WRITE_IO): void {
   mkdirSync(dirname(filePath), { recursive: true });
   let mode: number | null = null;
   if (existsSync(filePath)) {
@@ -104,14 +116,14 @@ function writePolicyFileAtomic(filePath: string, content: string, repoRootForExc
   }
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmpPath, content, mode !== null ? { encoding: "utf8", mode } : "utf8"); tryChmod(tmpPath, mode);
+    io.writeFile(tmpPath, content, mode); tryChmod(tmpPath, mode);
     // Windows virus scanners and indexers briefly hold freshly written files; give them time to let go.
     for (let attempt = 0; ; attempt++) {
-      try { renameSync(tmpPath, filePath); return; }
+      try { io.rename(tmpPath, filePath); return; }
       catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if ((code !== "EPERM" && code !== "EBUSY") || attempt >= RENAME_RETRY_WAITS_MS.length) throw err;
-        sleepSyncMs(RENAME_RETRY_WAITS_MS[attempt]!);
+        io.sleepMs(RENAME_RETRY_WAITS_MS[attempt]!);
       }
     }
   } catch (err) { try { rmSync(tmpPath, { force: true }); } catch {} throw err; }

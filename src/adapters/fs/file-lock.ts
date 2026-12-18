@@ -11,8 +11,12 @@ function readLockOwner(lockPath: string): { readonly pid?: number; readonly toke
   try { const p = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown; token?: unknown }; return { ...(typeof p.pid === "number" ? { pid: p.pid } : {}), ...(typeof p.token === "string" ? { token: p.token } : {}) }; } catch { return null; }
 }
 
+/** Stamps a freshly created lock file; tests swap it to simulate a failed write. */
+export type LockStampFn = (fd: number, text: string) => void;
+const stampLock: LockStampFn = (fd, text) => { writeSync(fd, text); };
+
 export function withPolicyFileLocks<T>(
-  targetPaths: readonly string[], onTargetDirReady: ((targetPath: string) => void) | undefined, fn: () => T,
+  targetPaths: readonly string[], onTargetDirReady: ((targetPath: string) => void) | undefined, fn: () => T, stamp: LockStampFn = stampLock,
 ): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: "POLICY_CONFLICT" | "IO_ERROR"; readonly error: string } {
   const uniqueSorted = [...new Set(targetPaths.map((p) => resolve(p)))].sort();
   const acquired: Array<{ readonly lockPath: string; readonly fd: number; readonly token: string }> = [];
@@ -25,7 +29,7 @@ export function withPolicyFileLocks<T>(
       const token = randomBytes(8).toString("hex");
       let fd: number | null = null;
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
-        try { fd = openSync(lockPath, "wx"); writeSync(fd, JSON.stringify({ pid: process.pid, token })); break; }
+        try { fd = openSync(lockPath, "wx"); stamp(fd, JSON.stringify({ pid: process.pid, token })); break; }
         catch (err) {
           // A lock we created but could not stamp would otherwise block every writer until it goes stale.
           if (fd !== null) { try { closeSync(fd); } catch {} fd = null; try { rmSync(lockPath, { force: true }); } catch {} }
