@@ -15,7 +15,7 @@ import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
 export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
 export const REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"] as const;
-export const ORACLE_SCALAR_KEYS = ["plan_max_rounds"] as const;
+export const ORACLE_SCALAR_KEYS = ["plan_max_rounds", "confirm_plans"] as const;
 export const DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"] as const;
 
 export type PolicyLayerSource = "default" | "global" | "repo";

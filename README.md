@@ -80,6 +80,8 @@ Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGat
 
 > Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview.
 
+To see every plan before your agent edits code, tell it: "From now on, show me the plan and wait for my confirmation before editing." It turns on `oracle.confirm_plans`; say "stop confirming plans" to turn it off.
+
 When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
 ## Keep work within project scope

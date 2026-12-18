@@ -16,7 +16,7 @@ import {
   formatHookRemindOutput, isOwlgateSpecPrompt, type GuidanceClient, type GuidanceEvent,
 } from "../../../kernel/guidance.js";
 import { listOrcaEnvHandles, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
-import { decide, type ChangedFileStat } from "../../../kernel/policy.js";
+import { decide, resolveOracleConfig, type ChangedFileStat } from "../../../kernel/policy.js";
 import { isRunningCaseFresh, STARTUP_SUPPRESSION_WINDOW_MS } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import { okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -161,6 +161,9 @@ export function handleRemind(
     if (paused) return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
     if (activeWorker) return empty("active_worker_terminal", suppressedPlain);
 
+    let confirmPlans = false;
+    try { const pol = loadPolicy(repoRoot, { env }); confirmPlans = pol.ok && resolveOracleConfig(pol.policy).confirm_plans; } catch {}
+    const CONFIRM_NOTE = "Plan confirmation is on (oracle.confirm_plans): before any edit, even a small one, write a plan, run `owlgate oracle plan`, show the owner the result and stop until the owner approves.";
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(resolveV1StateDir(ctx), "remind-state", `${debKey}.json`);
     if (event === "session_start") {
@@ -175,6 +178,7 @@ export function handleRemind(
         const scope = readProjectScope(repoRoot).status;
         if (scope === "missing" || scope === "invalid") note += "\n- This project has no valid Project Scope. Offer the owner to initialize it before improvement work.";
       } catch {}
+      if (confirmPlans) note += `\n- ${CONFIRM_NOTE}`;
       return emit(buildSessionStartPrimerText() + note, { kind: "primer", source });
     }
 
@@ -187,14 +191,16 @@ export function handleRemind(
     const hasDirty = dirtyPaths && hasNonExemptChanges(repoRoot, dirtyPaths.map((p) => ({ path: p, added: 1, deleted: 0 })), env);
     const hasCommitted = committedFiles && hasNonExemptChanges(repoRoot, committedFiles, env);
     const branchKey = branch || "HEAD";
+    const turnEmit = (text: string, extra: Record<string, unknown>) => emit(confirmPlans ? `${text}\n${CONFIRM_NOTE}` : text, { ...extra, confirmPlans });
     if ((hasDirty || hasCommitted) && !dbState?.approvedPlanCaseId && !debounce.planReminded[branchKey]) {
       debounce.planReminded[branchKey] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
-      return emit(buildMissingPlanReminderText(branch), { kind: "missing_plan", branch });
+      return turnEmit(buildMissingPlanReminderText(branch), { kind: "missing_plan", branch });
     }
     if (headSha && hasCommitted && !debounce.reviewReminded[headSha]) {
       debounce.reviewReminded[headSha] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
-      return emit(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7)), { kind: "unreviewed_commits", headSha });
+      return turnEmit(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7)), { kind: "unreviewed_commits", headSha });
     }
+    if (confirmPlans) return emit(CONFIRM_NOTE, { kind: "confirm_plans", branch });
     return empty(dirtyPaths === null || committedFiles === null ? "git_state_unknown" : "nothing_to_remind");
   } catch { return empty("error_fail_open"); }
 }

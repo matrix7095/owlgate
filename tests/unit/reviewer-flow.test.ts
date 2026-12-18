@@ -1307,7 +1307,7 @@ describe("Phase 3: Reviewer conclusion validation (src/kernel/roles.ts)", () => 
     expect(formatted).toContain("Blockers (must fix");
     expect(formatted).toContain("acceptance_criteria: Handle empty array and add unit test.");
     expect(formatted).toContain("Non-blocking notes (major/minor — DO NOT modify");
-    expect(formatted).toContain("[F2] (minor)");
+    expect(formatted).toContain("[F2] (minor, core)");
   });
 });
 

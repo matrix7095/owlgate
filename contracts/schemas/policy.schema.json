@@ -87,6 +87,9 @@
         "plan_max_rounds": {
           "type": "integer",
           "minimum": 1
+        },
+        "confirm_plans": {
+          "type": "boolean"
         }
       }
     },
