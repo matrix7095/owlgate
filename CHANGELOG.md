@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.11.1
+
+### Patch Changes
+
+- 7928c1b: Settings panel: a "Confirm plans before edits" switch for `oracle.confirm_plans`, a host picker that shows only the host name and explains follow vs pinned in the list, and per-stage rubric budgets with a near-cap note.
+
 ## 4.11.0
 
 ### Minor Changes
