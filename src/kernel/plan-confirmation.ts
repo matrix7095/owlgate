@@ -22,13 +22,15 @@ const withoutFences = (body: string): string[] => {
   });
 };
 
-/** The latest confirm record wins: an `approve` of this exact pending request followed by the owner's own words. */
+/** The latest confirm record wins: an `approve` of this exact pending request followed, in the same section, by the owner's own words. */
 export function isPlanConfirmed(plan: string, pending: PendingConfirmation, currentBodyHash: string): boolean {
-  const lines = parsePlanMarkdownSections(plan).filter((s) => s.normalizedHeading === DECISION).flatMap((s) => withoutFences(s.body));
-  const last = lines.findLastIndex((l) => CONFIRM_LINE.test(l));
-  if (last < 0 || currentBodyHash !== pending.bodyHash) return false;
+  const sections = parsePlanMarkdownSections(plan).filter((s) => s.normalizedHeading === DECISION).map((s) => withoutFences(s.body));
+  const at = sections.findLastIndex((lines) => lines.some((l) => CONFIRM_LINE.test(l)));
+  if (at < 0 || currentBodyHash !== pending.bodyHash) return false;
+  const lines = sections[at]!, last = lines.findLastIndex((l) => CONFIRM_LINE.test(l));
   const m = CONFIRM_LINE.exec(lines[last]!)!;
-  return m[1] === pending.caseId && Number(m[2]) === pending.round && m[3]!.toLowerCase() === "approve" && lines.slice(last + 1).some((l) => l.trim());
+  const words = lines.slice(last + 1).some((l) => l.replace(/^\s*(?:>\s*)*/, "").trim());
+  return m[1] === pending.caseId && Number(m[2]) === pending.round && m[3]!.toLowerCase() === "approve" && words;
 }
 
 export const confirmLine = (caseId: string, round: number): string => `OwlGate-Confirm: ${caseId}/r${round} approve`;

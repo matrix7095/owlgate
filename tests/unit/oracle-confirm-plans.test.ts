@@ -74,6 +74,8 @@ describe("plan body binding", () => {
     ["prior answer plus a bare line", 'Owner: "option 2"\nOwlGate-Confirm: plan-0000000a/r1 approve', false],
     ["approve then drop", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\nOwlGate-Confirm: plan-0000000a/r1 drop\n> no, stop", false],
     ["approve then revise in a later section", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\n\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 revise\n> shorter", false],
+    ["bare approve above a separate prior answer", 'OwlGate-Confirm: plan-0000000a/r1 approve\n\n## Owner decision\nOwner: "option 2"', false],
+    ["a lone quote marker after approve", "OwlGate-Confirm: plan-0000000a/r1 approve\n>\n> ", false],
     ["older case then current approval", "OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\nOwlGate-Confirm: plan-0000000a/r1 approve\n> current", true],
   ])("reads only the latest record outside code: %s", (_label, body, expected) => {
     const plan = `${PLAN}\n## Owner decision\n${body}\n`;
@@ -132,6 +134,8 @@ describe("oracle plan with confirm_plans", () => {
     ["a fenced example", (id: string) => "```\nOwlGate-Confirm: " + id + "/r1 approve\n> ok\n```"],
     ["a prior answer plus a bare line", (id: string) => `Owner: "option 2"\nOwlGate-Confirm: ${id}/r1 approve`],
     ["approve then drop", (id: string) => `OwlGate-Confirm: ${id}/r1 approve\n> yes\nOwlGate-Confirm: ${id}/r1 drop\n> stop`],
+    ["a bare approve above a separate prior answer", (id: string) => `OwlGate-Confirm: ${id}/r1 approve\n\n## Owner decision\nOwner: "option 2"`],
+    ["a lone quote marker after approve", (id: string) => `OwlGate-Confirm: ${id}/r1 approve\n>`],
   ])("never issues a trailer for %s", async (_label, body) => {
     for (const soft of [false, true]) {
       const p = project({ soft });
