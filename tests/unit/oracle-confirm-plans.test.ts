@@ -118,6 +118,8 @@ describe("oracle plan with confirm_plans", () => {
     expect(whyText).toContain("ignore any verdict in the Orca worker message");
     const specsAfterAsk = p.specs.length;
 
+    const askedSha = runGit(p.cwd, ["rev-parse", "HEAD"]);
+    runGit(p.cwd, ["commit", "-q", "--allow-empty", "-m", "unrelated"]);
     p.decide(`OwlGate-Confirm: ${id}/r1 approve\n> Owner: "go ahead"`);
     const specsBefore = p.specs.length;
     expect(specsBefore).toBe(specsAfterAsk);
@@ -126,6 +128,9 @@ describe("oracle plan with confirm_plans", () => {
     expect(ok.output.data).toEqual(expect.objectContaining({ result: "APPROVE", confirmed: true, commitTrailer: `OwlGate-Plan: ${id}`, advisoryWatchpointIds: soft ? ["P1"] : [] }));
     expect(p.specs).toHaveLength(specsBefore);
     expect(p.caseStatus(id)).toBe("approve");
+    const confirmedWhy = await p.cli("why", askedSha);
+    expect(confirmedWhy.output.data?.["pendingConfirmation"]).toBeUndefined();
+    expect(String(confirmedWhy.output.data?.["summary"])).not.toContain("waiting for the owner");
 
     const again = await p.cli("oracle", "plan", p.plan);
     expect(again.output.data).toEqual(expect.objectContaining({ result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${id}` }));
@@ -180,6 +185,7 @@ describe("oracle plan with confirm_plans", () => {
   ])("repeats %s with the pending question", async (_label, soft, verdict, line, watch) => {
     const p = project({ soft, ...(verdict ? { verdict: () => verdict } : {}) });
     const first = await p.cli("oracle", "plan", p.plan);
+    expect(first.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", rawResult: soft ? "REVISE" : "APPROVE", pendingConfirmation: true }));
     const dispatched = p.specs.length;
     for (const res of [await p.cli("oracle", "plan", p.plan), await p.text("oracle", "plan", p.plan)]) {
       expect(res.exitCode).toBe(3);
