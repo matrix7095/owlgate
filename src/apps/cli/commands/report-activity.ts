@@ -1,3 +1,4 @@
+import { phaseSummary } from "./review-timing.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
@@ -62,7 +63,7 @@ function estimateUsage(sessions: Map<string, Session>, home?: string) {
     }
   }
   return {
-    basis: "whole_session_estimate", sessions: counted, totalTokens: counted ? total : null,
+    basis: "whole_session_estimate", matchedPercent: sessions.size ? Math.round(1000 * counted / sessions.size) / 10 : null, sessions: counted, totalTokens: counted ? total : null,
     ambiguousModelSessions: mixed, unmatchedSessions: sessions.size - counted - mixed,
     models: [...byModel.values()].sort((a, b) => b.tokens - a.tokens),
   };
@@ -72,6 +73,8 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
   const models = new Map<string, { model: string; rounds: number; timedRounds: number; durationMs: number | null }>();
   const blocks = new Map<string, { caseId: string; status: string; blocks: number }>();
   const sessions = new Map<string, Session>();
+  const timings = phaseSummary();
+  let recoveredReviews = 0, retries = 0;
   let dispatchedReviewerRounds = 0, reusedSessions = 0, carriedForward = 0, policySkips = 0, manualSkips = 0, unidentifiedRounds = 0;
   for (const row of rows) {
     const { round: r, role, status, prevSession, prevTerminal } = row;
@@ -88,7 +91,11 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
         item.blocks++;
         blocks.set(r.caseId, item);
       }
+      timings.add(result?.["timing_ms"]);
+      if (result?.["recovered_from"]) { recoveredReviews++; continue; }
       if (r.agent) {
+        const attempts = result?.["attempts"];
+        if (typeof attempts === "number" && Number.isSafeInteger(attempts) && attempts > 1) retries += attempts - 1;
         dispatchedReviewerRounds++;
         const reused = r.sessionId && prevSession ? r.sessionId === prevSession : r.terminalHandle && r.terminalHandle === prevTerminal;
         if (reused) reusedSessions++;
@@ -110,6 +117,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
     sessions.set(key, session);
   }
   const activity = {
+    recoveredReviews, retries, timings: timings.totals,
     dispatchedReviewerRounds, reusedSessions, carriedForward, manualSkips, policySkips,
     repeatedBlocks: [...blocks.values()].filter((b) => b.blocks > 1).sort((a, b) => b.blocks - a.blocks),
     models: [...models.values()].sort((a, b) => (b.durationMs ?? 0) - (a.durationMs ?? 0)),

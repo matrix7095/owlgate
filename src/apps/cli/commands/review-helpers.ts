@@ -1,3 +1,5 @@
+import { pinInterruptedReview, readInterruptedReview, type ReviewRecovery } from "./review-recovery.js";
+import type { ReviewTiming } from "./review-timing.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -544,7 +546,7 @@ export async function watchCompletion(
 export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
 type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined };
 export type WorkerSessionResult<TConclusion> =
-  | (SessionBase & { readonly ok: true; readonly conclusion: TConclusion; readonly sessionId: string | null })
+  | (SessionBase & { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: TConclusion; readonly sessionId: string | null })
   | { readonly ok: false; readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }
   | { readonly ok: false; readonly kind: "budget_exhausted" }
   | (SessionBase & { readonly ok: false; readonly kind: "tampered" | "timeout" })
@@ -552,6 +554,8 @@ export type WorkerSessionResult<TConclusion> =
   | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
 
 export async function runWorkerSessionLoop<TConclusion>(input: {
+  readonly timing?: ReviewTiming;
+  readonly recovery?: ReviewRecovery;
   readonly orca: OrcaPort; readonly startWorker: (req: OrcaWorkerStartRequest) => Promise<OrcaWorkerStartResult>; readonly store: SqliteV1Store;
   readonly repoRoot: string; readonly roundDir: string; readonly caseId: string; readonly round: number;
   readonly headSha: string | null; readonly trigger: RoundTrigger; readonly ruleIndex: number | null; readonly reason: string;
@@ -580,6 +584,26 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
 
   const effectiveDeadlineMs = input.deadlineMs ?? (Date.now() + Math.round(input.timeoutMinutes * 60_000));
   let lastBase: SessionBase | null = null;
+  if (input.recovery) {
+    const prior = await readInterruptedReview(input.store, input.orca, input.recovery, {
+      ...input.pick, headSha: input.headSha, cliVersion: input.cliVersion, promptHash: input.promptHash,
+    });
+    if (prior && Date.now() < effectiveDeadlineMs) {
+      const checked = input.validateConclusion(prior.parsed);
+      if (checked.ok) {
+        input.timing?.enter("validation");
+        const r = prior.source;
+        input.progress?.(`Revalidating interrupted review ${r.caseId}`);
+        const roundRecord = makeRoundRecord({
+          caseId: input.caseId, round: input.round, headSha: input.headSha, trigger: input.trigger, ruleIndex: input.ruleIndex,
+          reason: input.reason, agent: r.agent, model: r.model, family: r.family, effort: r.effort,
+          cliVersion: input.cliVersion, promptHash: input.promptHash, startedAt: input.startedAt,
+        });
+        return { ok: true, recoveredFrom: r.caseId, conclusion: checked.conclusion, sessionId: null,
+          terminalHandle: r.terminalHandle!, roundRecord, dispatchId: r.orcaDispatchId!, ownedDispatchIds: [], runId: undefined };
+      }
+    }
+  }
 
   while (true) {
     if (effectiveDeadlineMs - Date.now() <= 0) {
@@ -587,9 +611,11 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       return { ok: false, kind: "budget_exhausted" };
     }
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
-    writeFileSync(specPath, input.renderSpec(conclusionPath, retryErrors), "utf8");
+    const rendered = input.renderSpec(conclusionPath, retryErrors);
+    writeFileSync(specPath, rendered, "utf8");
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
     input.progress?.(retryCount ? "Retrying an invalid response in the same round" : `Starting ${label}`);
+    input.timing?.enter("start");
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
       ...(input.workerTitle ? { taskTitle: input.workerTitle } : {}),
@@ -629,6 +655,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     }
     const onExit = () => {
       controller.abort();
+      if (input.recovery && !retryCount) pinInterruptedReview(input.store, input.recovery, roundRecord, rendered);
       if (input.orca instanceof OrcaCliPort) input.orca.stopOnExit(dispatchId);
     };
     process.once("exit", onExit);
@@ -636,11 +663,13 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       ? watchCompletion(input.orca, activeRunId, input.fromTerminal, new Set(ownedDispatchIds), controller.signal, Math.min(timeoutMs, 2_000_000)).catch(() => {})
       : undefined;
     input.progress?.(`Waiting for ${label} · timeout ${input.timeoutMinutes} min`);
+    input.timing?.enter("worker");
     const poll = await pollWorkerUntilDone({
       ...(input.progress ? { onWait: waitingProgress(input.progress, label) } : {}),
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
     }).finally(async () => { process.off("exit", onExit); controller.abort(); await watcher; });
+    input.timing?.enter("validation");
     if (poll.kind === "settled") await drain();
     const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord, workerWorktreePath);
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;

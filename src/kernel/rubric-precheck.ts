@@ -24,6 +24,7 @@ export function parseRubricPrecheck(
     return { ok: false, error: `${sourcePath}: rubric "${rawId}" precheck must be a mapping with a string kind.` };
   }
   const kind = rawKind.trim();
+  if (kind === "review_behavior" && expectedNamespace === "owlgate") return { ok: true, precheck: { kind } };
   if (kind === "diff_new_comments") {
     if (expectedNamespace !== "owlgate") {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" cannot declare diff_new_comments precheck outside built-in owlgate/* rubrics.` };
@@ -101,6 +102,27 @@ export function countNonGeneratedAddedLines(
   return total;
 }
 
+const behaviorSignals = [
+  ["Delivery", /send|deliver|notify|acknowledg|retry|retries|webhook|alert/i],
+  ["State", /persist|state|cache|store|save|rollback|restart|snapshot|pending|session/i],
+  ["Inputs", /config|default|parse|normaliz|currency|amount|\bunits?\b|format|validat|options?|exitCode/i],
+  ["UI", /setState|useEffect|render|onClick|onPress|navigate|selected|setView|setData/i],
+] as const;
+
+function behaviorChecks(body: string, diff: string, extra: readonly string[] | undefined, glob: GlobMatcher) {
+  const hits = new Set<string>();
+  for (const section of splitUnifiedDiffSections(diff)) {
+    const path = extractDiffPath(section);
+    if (!path || isGeneratedArtifactPath(path, extra, glob) || /\.(mdx?|rst)$/i.test(path)) continue;
+    for (const line of section.split("\n")) {
+      if (!/^[+-]/.test(line) || /^(\+\+\+|---) /.test(line)) continue;
+      for (const [key, pattern] of behaviorSignals) if (pattern.test(line)) hits.add(key);
+    }
+    if (hits.size === behaviorSignals.length) break;
+  }
+  return hits.size ? body.split("\n").filter(line => !line.startsWith("- ") || hits.has(line.slice(2, line.indexOf(":")))).join("\n") : null;
+}
+
 export function evaluateRubricPrechecks(
   input: EvaluateRubricPrechecksInput,
   glob: GlobMatcher,
@@ -118,6 +140,13 @@ export function evaluateRubricPrechecks(
     if (!precheck) continue;
 
     switch (precheck.kind) {
+      case "review_behavior": {
+        if (input.unifiedDiff === undefined) break;
+        const checks = behaviorChecks(doc.body, input.unifiedDiff, input.extraGeneratedPaths, glob);
+        if (checks) sections.set(doc.id, checks);
+        else skippedIds.add(doc.id);
+        break;
+      }
       case "diff_new_comments": {
         if (input.unifiedDiff === undefined) break;
         if (commentScan === null) commentScan = scanUnifiedDiffNewComments(input.unifiedDiff);

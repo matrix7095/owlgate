@@ -287,8 +287,8 @@ export class SqliteV1Store implements StorePort {
 
   tryBeginRunningCaseWithSlot(
     record: CaseRecord,
-    opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string },
-  ): { readonly acquired: true } | { readonly acquired: false; readonly activeCount: number; readonly limit: number } {
+    opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string; readonly observed?: CaseRecord | null },
+  ): { readonly acquired: true } | { readonly acquired: false; readonly activeCount: number; readonly limit: number; readonly busyCaseId?: string; readonly changedCaseId?: string } {
     const { caseId, round, updatedAt } = record;
     const key = "round-owner:" + caseId;
     const agentKey = opts.agent.trim().toLowerCase();
@@ -297,6 +297,22 @@ export class SqliteV1Store implements StorePort {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
+      if (record.kind === "review" && record.repo && record.branch && record.worktreePath) {
+        const busy = this.findLatestCase({ kind: "review", repo: record.repo, branch: record.branch,
+          worktreePath: record.worktreePath, status: "running", sinceIso: opts.freshCutoffIso });
+        if (busy) {
+          this.db.exec("COMMIT");
+          return { acquired: false, activeCount, limit, busyCaseId: busy.caseId };
+        }
+        if (opts.observed !== undefined) {
+          const latest = this.findLatestCase({ kind: "review", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath });
+          if (latest && (latest.caseId !== opts.observed?.caseId || latest.round !== opts.observed.round ||
+              latest.status !== opts.observed.status || latest.updatedAt !== opts.observed.updatedAt)) {
+            this.db.exec("COMMIT");
+            return { acquired: false, activeCount, limit, changedCaseId: latest.caseId };
+          }
+        }
+      }
       if (activeCount >= limit) {
         this.db.exec("COMMIT");
         return { acquired: false, activeCount, limit };
@@ -394,6 +410,15 @@ export class SqliteV1Store implements StorePort {
     const caseRecord = this.getCase(String(row["case_id"]));
     const round = optNum(row, "round");
     return caseRecord ? { caseRecord, round: round === null ? null : this.getRound(caseRecord.caseId, round) } : null;
+  }
+
+  pinInterruptedDigest(r: RoundRecord, digest: string): void {
+    this.runCached("UPDATE rounds SET result=? WHERE case_id=? AND round=1 AND started_at=? AND orca_dispatch_id=? AND result IS NULL AND ended_at IS NOT NULL AND reason=?",
+      JSON.stringify({ interrupted_digest: digest }), r.caseId, r.startedAt, r.orcaDispatchId, r.reason + " [coordinator interrupted]");
+  }
+
+  recordPublishTime(caseId: string, round: number, duration: number): void {
+    this.runCached("UPDATE rounds SET result=json_set(result,'$.timing_ms.publish',?) WHERE case_id=? AND round=? AND json_valid(result) AND json_type(result,'$.timing_ms')='object'", duration, caseId, round);
   }
 
   upsertRound(r: RoundRecord): void {

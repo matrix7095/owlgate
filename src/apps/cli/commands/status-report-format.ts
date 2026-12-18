@@ -200,10 +200,12 @@ export function formatReportPlainText(summary: ReportSummaryData, warnings: read
         `  · [error -> ${item.supersededByCaseId} r${item.supersededByRound}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
     ] : []),
     `- Rounds started since cutoff: ${activity.dispatchedReviewerRounds} dispatched reviewer rounds, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
+    `- Recovered reviews: ${activity.recoveredReviews} · recorded retries: ${activity.retries}`,
+    ...activity.timings.map(t => `  · ${t.phase} · ${t.samples ? (t.totalMs / t.samples / 1000).toFixed(2) + "s average" : "unknown"} · ${t.samples} timed rounds`),
     ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
     ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),
     ...(usage ? [
-      `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions`,
+      `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions · ${usage.matchedPercent === null ? "unknown" : usage.matchedPercent + "%"} of identified sessions`,
       ...usage.models.map((m) => `  · ${m.model} · ${m.tokens} tokens across ${m.sessions} sessions`),
       `  · Excluded: ${usage.ambiguousModelSessions} sessions with mixed or missing models, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
     ] : []),

@@ -11,6 +11,7 @@ const PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts")
   : resolve(CURRENT_DIR, "..");
 
 export const BUILTIN_RUBRIC_ASSET_REL_PATHS = [
+  "policy/rubrics/reviewer-behavior.md",
   "policy/rubrics/reviewer-lean-diff.md",
   "policy/rubrics/reviewer-new-comments.md",
   "policy/rubrics/oracle-plan-sharpen.md",
