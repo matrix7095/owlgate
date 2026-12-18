@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
+import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, hostOptions, pickHostRow, shownHost } from "./helpers/panel-harness.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 
@@ -33,19 +33,19 @@ it("protects a dirty draft on manual host switch and never saves to the new host
   const h = mountPanel({ initialStorage: fixture.storage!, requests: { ...fixture.requests,
     "v1.snapshot": (p: { hostId?: string }) => ({ ...base, hostId: p.hostId ?? "local" }),
   } });
-  const shown = () => collectText(findNodes(h.Panel(), n => n.type === "Button" && String(n.props["tooltip"]).startsWith("主机 · "))[0]);
+  const shown = () => shownHost(h.Panel());
   try {
     h.setup(); await h.flush();
     pickHostRow(h, "Gcp"); await h.flush();
-    expect(shown()).toBe("本地 ▾");
+    expect(shown()).toBe("本地 · 跟随当前活动工作区");
     const confirm = () => findNodes(h.render("draft guard"), n => n.type === "Button" && collectText(n) === "放弃并切换");
     expect(confirm()).toHaveLength(1);
     h.press(findNodes(h.Panel(), n => n.type === "Button" && collectText(n) === "取消")[0]!);
     expect(confirm()).toHaveLength(0);
-    expect(shown()).toBe("本地 ▾");
+    expect(shown()).toBe("本地 · 跟随当前活动工作区");
     pickHostRow(h, "Gcp");
     h.press(confirm()[0]!); await h.flush();
-    expect(shown()).toBe("Gcp ▾");
+    expect(shown()).toBe("Gcp");
     expect(h.requestsSent.some(r => r.method === "v1.config.save")).toBe(false);
   } finally { h.dispose(); }
 });
@@ -59,8 +59,8 @@ it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the na
     h.setup(); await h.flush();
     const panel = h.render("host label");
     const label = locale === "en" ? "Local" : "本地";
-    expect(findNodes(panel, n => n.type === "Button" && collectText(n) === `${label} ▾`)).toHaveLength(1);
-    expect(collectText(panel)).toContain(label + " (BuildPC)");
+    expect(shownHost(panel)).toMatch(new RegExp(`^${label} · `));
+    expect(hostOptions(panel).map((o) => o.label)).toContain(label + " (BuildPC)");
   } finally { h.dispose(); }
 });
 

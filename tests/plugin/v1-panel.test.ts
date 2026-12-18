@@ -219,28 +219,21 @@ function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" 
   if (backBtn) (backBtn.props["onPress"] as () => void)();
 }
 
-function pressHostMenuRow(panel: () => unknown, match: (text: string) => boolean): void {
-  const trigger = findNodes(panel(), (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").startsWith("主机 · "))[0]!;
-  (trigger.props["onPress"] as () => void)();
-  const row = findNodes(panel(), (n) => n.type === "ListItem" && /^[●○] /.test(collectText(n)) && match(collectText(n).slice(2)))[0];
-  if (!row) throw new Error(`host menu row not found in: ${collectText(panel())}`);
-  (row.props["onPress"] as () => void)();
+function pickHostOption(panel: () => unknown, match: (o: { value: string; label: string }) => boolean): void {
+  const sel = findNodes(panel(), (n) => n.type === "Select" && n.props["label"] === "主机")[0]!;
+  const option = (sel.props["options"] as { value: string; label: string }[]).find(match);
+  if (!option) throw new Error(`host option not found in: ${JSON.stringify(sel.props["options"])}`);
+  (sel.props["onChange"] as (v: string) => void)(option.value);
 }
-const pickFollow = (panel: () => unknown): void => pressHostMenuRow(panel, (t) => t.startsWith("跟随当前活动工作区"));
-const pickHost = (panel: () => unknown, hostId: string): void =>
-  pressHostMenuRow(panel, (t) => hostId === "local" ? /^(?:本地|Local)|本机/.test(t) : t.split(" ")[0] === hostId.replace(/^env:/, ""));
+const pickFollow = (panel: () => unknown): void => pickHostOption(panel, (o) => o.value === "@follow");
+const pickHost = (panel: () => unknown, hostId: string): void => pickHostOption(panel, (o) => o.value === hostId);
 /** For follow-event tests that need another host on screen first: picking a host pins it, so resume following without a sync. */
 const pickHostThenFollow = (h: { readonly Panel: () => unknown; readonly atoms: Map<string, { value: unknown }> }, hostId: string): void => {
   pickHost(h.Panel, hostId);
   h.atoms.get("followWorkspace")!.value = true;
 };
-const followRowChecked = (panel: () => unknown): boolean => {
-  const toggle = () => (findNodes(panel(), (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").startsWith("主机 · "))[0]!.props["onPress"] as () => void)();
-  toggle();
-  const checked = findNodes(panel(), (n) => n.type === "ListItem" && collectText(n).startsWith("○"))[0]!.props["current"] === true;
-  toggle();
-  return checked;
-};
+const followRowChecked = (panel: () => unknown): boolean =>
+  findNodes(panel(), (n) => n.type === "Select" && n.props["label"] === "主机")[0]!.props["value"] === "@follow";
 
 function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void {
   if (target === "repo") {

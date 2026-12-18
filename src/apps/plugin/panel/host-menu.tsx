@@ -1,88 +1,42 @@
-import { Box, Button, List, ListItem, read, Separator, set, Text } from "orca";
+import { Box, Select } from "orca";
 import { formatLocalHostLabel, m, type SupportedLocale } from "../i18n/index.js";
 import { syncBadge } from "../sync-state.js";
 import type { HostOptionView } from "../v1-panel-service.js";
-import { hostCache, hostMenuOpenAtom, leaseDrawerOpenAtom } from "./panel-store.js";
-import { Grow, HRow, NoShrink, type Tone } from "./primitives.js";
-import { closeReviewDrawer } from "./review-drawer.js";
-import { Chip } from "./timeline.js";
+import { hostCache } from "./panel-store.js";
+import type { Tone } from "./primitives.js";
 
-const TRIGGER_MAX_CHARS = 9;
+/** Never a host id: those are `local` or `env:<name>`. */
+export const FOLLOW_VALUE = "@follow";
 
-function toggleHostMenu(): void {
-  const next = !read(hostMenuOpenAtom);
-  if (next) { closeReviewDrawer(); set(leaseDrawerOpenAtom, false); }
-  set(hostMenuOpenAtom, next);
-}
-
-export function HostMenuTrigger({ label, fullLabel, follow, locale }: { readonly label: string; readonly fullLabel: string; readonly follow: boolean; readonly locale: SupportedLocale }) {
-  const lo = { locale };
-  const chars = [...label];
-  const short = chars.length > TRIGGER_MAX_CHARS ? `${chars.slice(0, TRIGGER_MAX_CHARS - 1).join("")}…` : label;
-  const tip = [m.header_host_select_label({}, lo), fullLabel, ...(follow ? [m.header_host_follow({}, lo)] : [])].join(" · ");
-  return (
-    <Button variant="outline" size="sm" tooltip={tip} onPress={toggleHostMenu}>
-      {`${short} ${read(hostMenuOpenAtom) ? "▴" : "▾"}`}
-    </Button>
-  );
-}
-
-interface HostStatus { readonly tone: Tone; readonly text: string }
-
-function otherHostStatus(host: HostOptionView, locale: SupportedLocale): HostStatus {
+function otherHostStatus(host: HostOptionView, locale: SupportedLocale): { readonly tone: Tone; readonly text: string } {
   const cached = hostCache.get(host.hostId)?.snapshot;
-  const badge = syncBadge(locale, host, cached?.hostError, false);
-  if (badge.tone === "warning") return badge;
-  return { tone: cached && !cached.cliMissing && !cached.dataStale ? "success" : "neutral", text: "" };
+  return syncBadge(locale, host, cached?.hostError, false);
 }
 
-function MenuRow(p: {
-  readonly key?: string; readonly mark: string; readonly tone: Tone; readonly name: string; readonly note?: string | null;
-  readonly tags?: readonly string[]; readonly checked: boolean; readonly onPress: () => void;
-}) {
-  return (
-    <ListItem current={p.checked} onPress={p.onPress}>
-      <HRow>
-        <Box width={14} shrink={false}><Text size="xs" tone={p.tone} muted={p.tone === "neutral"}>{p.mark}</Text></Box>
-        <Grow><Text size="sm" truncate>{p.name}</Text></Grow>
-        {p.note ? <NoShrink><Text size="xs" tone={p.tone}>{p.note}</Text></NoShrink> : null}
-        {p.tags?.map((tag) => <Chip key={tag} label={tag} background="card" />)}
-        <Box width={14} shrink={false}>{p.checked ? <Text size="xs">✓</Text> : null}</Box>
-      </HRow>
-    </ListItem>
-  );
-}
-
-export function HostMenu({ hosts, hostId, currentStatus, follow, locale, onFollow, onPin }: {
-  readonly hosts: readonly HostOptionView[]; readonly hostId: string; readonly currentStatus: HostStatus; readonly follow: boolean;
+/** Orca plugins have no popover, so the host picker is the native `Select`: its list floats over the panel, but options are text only. */
+export function HostSelect({ hosts, hostId, follow, locale, onFollow, onPin }: {
+  readonly hosts: readonly HostOptionView[]; readonly hostId: string; readonly follow: boolean;
   readonly locale: SupportedLocale; readonly onFollow: () => void; readonly onPin: (hostId: string) => void;
 }) {
-  if (!read(hostMenuOpenAtom)) return null;
   const lo = { locale };
-  const pick = (run: () => void) => () => { set(hostMenuOpenAtom, false); run(); };
+  const followText = m.header_host_follow({}, lo);
+  const current = hosts.find((h) => h.hostId === hostId);
+  const options = [
+    // The closed control shows the selected label, so while following it still names the host.
+    { value: FOLLOW_VALUE, label: follow ? `${formatLocalHostLabel(hostId, current?.label, locale, true)} · ${followText}` : followText },
+    ...hosts.map((host) => {
+      const name = formatLocalHostLabel(host.hostId, host.label, locale);
+      // The current host's problem is already in the header status chip beside the control.
+      const status = host.hostId === hostId ? null : otherHostStatus(host, locale);
+      return { value: host.hostId, label: status?.tone === "warning" ? `${name} · ${status.text}` : name };
+    }),
+  ];
   return (
-    <Box direction="column" gap="xs" padding="xs" radius="md" background="card" border>
-      <List label={m.header_host_follow({}, lo)}>
-        <MenuRow mark="○" tone="neutral" name={m.header_host_follow({}, lo)} checked={follow} onPress={pick(onFollow)} />
-      </List>
-      <Separator />
-      <Box direction="column" maxHeight={220} scroll="y">
-        <List label={m.header_host_select_label({}, lo)}>
-          {hosts.map((host) => {
-            const isCurrent = host.hostId === hostId, isLocal = host.hostId === "local";
-            const status = isCurrent ? currentStatus : otherHostStatus(host, locale);
-            const full = formatLocalHostLabel(host.hostId, host.label, locale);
-            const name = (isLocal && /^.+?\s*[（(](.+)[）)]$/.exec(full)?.[1]) || full;
-            return (
-              <MenuRow
-                key={host.hostId} mark="●" tone={status.tone} note={status.tone === "warning" ? status.text : null} name={name}
-                tags={[...(isLocal && name !== m.common_local({}, lo) ? [m.header_host_this_device({}, lo)] : []), ...(isCurrent ? [m.common_current({}, lo)] : [])]}
-                checked={!follow && isCurrent} onPress={pick(() => onPin(host.hostId))}
-              />
-            );
-          })}
-        </List>
-      </Box>
+    <Box maxWidth={140} shrink={false}>
+      <Select
+        label={m.header_host_select_label({}, lo)} labelHidden value={follow ? FOLLOW_VALUE : hostId} options={options}
+        onChange={(value) => (value === FOLLOW_VALUE ? onFollow() : onPin(value))}
+      />
     </Box>
   );
 }

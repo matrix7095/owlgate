@@ -12,7 +12,7 @@ import { closeReviewDrawer, drawerHost, resetReviewDetail, ReviewDrawer, toggleR
 import { PanelFooter } from "./panel/footer.js";
 import { formatClockTime } from "./panel/format.js";
 import { DEFAULT_BADGE_CFG, GuidanceCard, WorktreeBadgeCard } from "./panel/guidance-card.js";
-import { HostMenu, HostMenuTrigger } from "./panel/host-menu.js";
+import { HostSelect } from "./panel/host-menu.js";
 import { computePersistentStatusNotice, PanelNoticeSlots } from "./panel/notice.js";
 import {
   changePanelLocale, checkHostCliUpdate, copyTextWithNotice, grantDelegationLease,
@@ -31,7 +31,7 @@ import {
   clearTransientReceipt, cliAutoUpdateTipOpenAtom, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
-  guidanceCache, guidanceStateAtom, hostCache, hostMenuOpenAtom, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
+  guidanceCache, guidanceStateAtom, hostCache, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
   modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
@@ -159,7 +159,7 @@ function versionAction(hostId: string, scope: ReturnType<typeof normalizeListSco
   return {
     open: drawerHost() === hostId,
     tip: m.review_diag_tip({ scope: scope === "host" ? m.scope_host({}, lo) : scope === "project" ? m.scope_project({}, lo) : m.scope_worktree({}, lo) }, lo),
-    toggle: () => { set(leaseDrawerOpenAtom, false); set(hostMenuOpenAtom, false); void toggleReviewDrawer(hostId); },
+    toggle: () => { set(leaseDrawerOpenAtom, false); void toggleReviewDrawer(hostId); },
   };
 }
 
@@ -366,7 +366,7 @@ export default function Panel() {
           </Grow>
           <NoShrink>
             <HRow>
-              <HostMenuTrigger label={formatLocalHostLabel(hostId, currentHost?.label ?? hostLabel, locale, true)} fullLabel={hostLabel} follow={follow} locale={locale} />
+              <HostSelect hosts={menuHosts} hostId={hostId} follow={follow} locale={locale} onFollow={followWorkspace} onPin={selectHost} />
               <GhostIcon
                 icon="refresh" label={m.common_refresh({}, lo)}
                 tooltip={snap?.cliMissing ? `${m.header_refresh_tip({}, lo)} (${m.system_footer_cli_missing({}, lo)})` : m.header_refresh_tip({}, lo)}
@@ -381,7 +381,6 @@ export default function Panel() {
             </HRow>
           </NoShrink>
         </SplitRow>
-        <HostMenu hosts={menuHosts} hostId={hostId} currentStatus={headerStatus} follow={follow} locale={locale} onFollow={followWorkspace} onPin={selectHost} />
         {snap && isStaleSnapshot && !persistentNotice && tab === "settings" && lastTimelineSync
           ? <Text muted size="xs">{m.timeline_stale_prior({ clock: formatClockTime(lastTimelineSync, locale) }, lo)}</Text>
           : null}
@@ -545,7 +544,7 @@ export default function Panel() {
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}
-        onToggleLeaseDrawer={() => { closeReviewDrawer(); set(hostMenuOpenAtom, false); const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
+        onToggleLeaseDrawer={() => { closeReviewDrawer(); const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}
         onSelectLeasePreset={(id) => set(leaseTtlPresetAtom, id)}
         onSelectLeaseScope={(sc) => set(leaseScopeAtom, sc)}

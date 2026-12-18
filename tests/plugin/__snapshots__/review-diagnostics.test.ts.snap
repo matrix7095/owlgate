@@ -12,7 +12,8 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
             Text[tone="success" weight="medium"] "Active"
       Box
         Row
-          Button[variant="outline"] "Local ▾"
+          Box
+            Select[label="Host"]
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
