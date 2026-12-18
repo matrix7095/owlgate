@@ -98,6 +98,27 @@ export const buildWorkerStartArgs = (req: OrcaWorkerStartRequest): string[] => [
   ...(req.keepOpen ?? true ? ["--keep-open"] : []), ...(req.fromTerminal ? ["--from", req.fromTerminal] : []), "--json",
 ];
 
+export const buildWorkerShowArgs = (dispatchId: string): string[] => [
+  "orchestration", "worker-show", "--environment", "local", "--dispatch", dispatchId, "--full", "--json",
+];
+
+export interface WorkerStatus {
+  readonly dispatch?: { id?: string };
+  readonly projection?: {
+    stage?: { dispatch?: string; worker?: string };
+    outcome?: string;
+    attention?: { categories?: unknown[]; requiresAction?: boolean };
+  };
+}
+
+export function confirmedWorkerSuccess(status: WorkerStatus | null, id: string): boolean {
+  const p = status?.projection;
+  return status?.dispatch?.id === id && p?.stage?.dispatch === "completed" &&
+    (p.stage.worker === "succeeded" || p.stage.worker === "completed") && p.outcome === "succeeded" &&
+    p.attention?.requiresAction === false && Array.isArray(p.attention.categories) &&
+    p.attention.categories.every(category => category === "root_completion");
+}
+
 export const buildWorkerReadArgs = (req: OrcaWorkerReadRequest): string[] => [
   "orchestration", "worker-read", "--environment", req.environment ?? "local", "--dispatch", req.dispatchId, "--json",
   ...(req.source ? ["--source", req.source] : []), ...(req.cursor !== undefined ? ["--cursor", String(req.cursor)] : []),

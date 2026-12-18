@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaModelListOutcome, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModelsOutcome, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
-import { buildCheckMessagesArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerStartArgs, buildWorkerStopArgs, classifyReceipt, isRecoverableStartUnknown } from "./receipt.js";
+import { buildWorkerShowArgs, confirmedWorkerSuccess, type WorkerStatus, buildCheckMessagesArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerStartArgs, buildWorkerStopArgs, classifyReceipt, isRecoverableStartUnknown } from "./receipt.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_BUFFER = 16 * 1024 * 1024, DEFAULT_KILL_GRACE_MS = 2_000;
@@ -167,6 +167,10 @@ export class OrcaCliPort implements OrcaPort {
       ...(typeof res?.["keptOpen"] === "boolean" ? { keptOpen: res["keptOpen"] } : {}),
       ...(errorCode ? { errorCode } : {}), ...(errorMessage ? { errorMessage } : {}), notes: classification.notes,
     };
+  }
+
+  async workerSucceeded(dispatchId: string): Promise<boolean> {
+    return confirmedWorkerSuccess(await this.runJsonOk<WorkerStatus>(buildWorkerShowArgs(dispatchId)), dispatchId);
   }
 
   async workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult> {

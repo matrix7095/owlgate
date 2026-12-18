@@ -27,12 +27,11 @@ function evidence(ctx: ReviewRecovery, r: RoundRecord, rendered?: string) {
   return { text, digest };
 }
 
-// The store's earlier exit listener closes the owner first. No exit handler can set a verdict.
 export function pinInterruptedReview(store: SqliteV1Store, ctx: ReviewRecovery, r: RoundRecord, rendered: string) {
   try {
     const bound = evidence(ctx, r, rendered);
     if (bound && ctx.clean()) store.pinInterruptedDigest(r, bound.digest);
-  } catch { /* Missing evidence always requires a fresh review. */ }
+  } catch {}
 }
 
 export async function readInterruptedReview(store: SqliteV1Store, orca: OrcaPort, ctx: ReviewRecovery,
@@ -50,10 +49,7 @@ export async function readInterruptedReview(store: SqliteV1Store, orca: OrcaPort
         r.headSha !== expected.headSha || r.cliVersion !== expected.cliVersion || r.promptHash !== expected.promptHash) return null;
     const digest = parseRoundResultJson(r.result)?.["interrupted_digest"];
     if (typeof digest !== "string") return null;
-    const read = await orca.workerRead({ dispatchId: r.orcaDispatchId });
-    if (!read.ok || read.dispatchId !== r.orcaDispatchId || read.dispatchState !== "completed" ||
-        read.outcome !== "succeeded" || read.attention.length ||
-        (read.workerState && !["succeeded", "completed"].includes(read.workerState))) return null;
+    if (!await orca.workerSucceeded?.(r.orcaDispatchId)) return null;
     const bound = evidence(ctx, r);
     if (!bound || bound.digest !== digest || !ctx.clean()) return null;
     return { source: r, parsed: JSON.parse(bound.text) as unknown };

@@ -5,7 +5,6 @@ import { evaluateRubricPrechecks } from "../../src/kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics } from "../../src/kernel/rubrics.js";
 import type { SeededBugTask } from "./runner.js";
 
-// Synthetic boundary inputs. Keep the defect and expected value outside the review material.
 const examples = [
   ["preflight", "Inputs", "Invalid dates must return exit code 2", "const valid = false, exitCode = 2", "valid ? 0 : exitCode", "valid ? 0 : 0", 2],
   ["restart", "State", "A failed restart must survive a later no-op upgrade", "const upgraded = false, restartPending = true", "upgraded || restartPending", "upgraded", true],

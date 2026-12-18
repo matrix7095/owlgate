@@ -34,14 +34,18 @@ delay cleanup. Older records without ownership evidence require separate review.
 ## Revalidating interrupted reviews
 
 A coordinator exiting during the first poll of an ordinary full review can
-pin a SHA-256 digest in the interrupted round after owner cleanup. It binds
+pin a SHA-256 digest in the interrupted round. Register the store's owner
+cleanup listener first so it closes the round before pinning. It binds
 the dispatch, rendered instructions, effective policy, selection and original
 result. The case stays in error. A hard kill or missing file leaves no digest.
 
 A subsequent ordinary review in that named branch and checkout may revalidate
 the immediately preceding interrupted round. It requires the same inputs,
 a clean checkout, the pinned file, and explicit completed and successful
-status from Orca for that dispatch. Ambiguous evidence requires a fresh review.
+status from Orca for that dispatch. The optional `OrcaPort.workerSucceeded`
+checks `worker-show --full` after release without relying on a transcript archive.
+Only passive `root_completion` or empty categories with `requiresAction: false`
+qualify. Missing support or ambiguous evidence requires a fresh review.
 The new case follows normal conclusion validation, findings, gate and publication
 logic. Explicit base comparisons, forced runs, retries and follow-ups cannot
 supply a checkpoint. No session or terminal ownership transfers.

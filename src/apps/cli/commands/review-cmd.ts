@@ -628,7 +628,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const status = await writeCommitStatusSafe(forge, headSha, state, description);
         timing.enter();
         forgeFinalized = true;
-        try { store.recordPublishTime(caseId, round, timing.ms.publish!); } catch { /* Telemetry must not invalidate a verdict. */ }
+        try { store.recordPublishTime(caseId, round, timing.ms.publish!); } catch {}
         return status;
       };
       if (!session.ok) {

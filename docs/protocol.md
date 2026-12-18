@@ -77,6 +77,6 @@ Worker measures the wait for completion, including Orca overhead. Validation
 includes response collection and retry preparation. Publish measures the final
 status request separately from round duration. Samples include only recorded
 phases. Missing phases and legacy rounds contribute no zero-duration samples.
-These intervals omit other setup and cleanup. Revalidation adds no dispatch.
+A failed publication timing write preserves the verdict. These intervals omit other setup and cleanup. Revalidation adds no dispatch.
 With `--usage`, `usage.matchedPercent` covers identified sessions, including
 ambiguous sessions in the denominator. It is null without identified sessions.

@@ -8,7 +8,7 @@ import { pinInterruptedReview, readInterruptedReview } from "../../src/apps/cli/
 import { ReviewTiming } from "../../src/apps/cli/commands/review-timing.js";
 import { summarizeActivity } from "../../src/apps/cli/commands/report-activity.js";
 import { validateReviewerConclusionSemantics } from "../../src/kernel/roles.js";
-import type { OrcaWorkerReadResult } from "../../src/ports/orca.js";
+import { buildWorkerShowArgs, confirmedWorkerSuccess, type WorkerStatus } from "../../src/adapters/orca-cli/receipt.js";
 
 const first = makeCaseRecord({ caseId: "rev-12345678", repo: "org/repo", branch: "test", role: "reviewer", kind: "review",
   status: "running", worktreePath: "/work", round: 1, baseSha: "a".repeat(40) });
@@ -48,20 +48,29 @@ it("requires an intact pinned result, the same context and a confirmed successfu
     const path = join(dir, "conclusion.json");
     const text = JSON.stringify({ verdict: "PASS", head_sha: headSha, summary: "checked", findings: [], resolved_prior_ids: [] });
     writeFileSync(path, text);
-    const success: OrcaWorkerReadResult = { ok: true, dispatchId: "dispatch", outcome: "succeeded", dispatchState: "completed", attention: [] };
-    let read = success;
-    const { orca } = resolveOrcaPort({ cwd: stateDir, orca: { workerRead: async () => read } }, stateDir);
+    const attention = { requiresAction: false, categories: ["root_completion"] };
+    const stage = { worker: "succeeded", dispatch: "completed" };
+    const projection = { outcome: "succeeded", stage, attention };
+    const success = { dispatch: { id: "dispatch" }, projection };
+    let status: WorkerStatus | null = success;
+    const { orca } = resolveOrcaPort({ cwd: stateDir, orca: {
+      workerRead: async ({ dispatchId }) => ({ ok: false, dispatchId, errorMessage: "archive_unavailable", attention: [] }),
+      workerSucceeded: async id => confirmedWorkerSuccess(status, id),
+    } }, stateDir);
+    expect(buildWorkerShowArgs("dispatch")).toEqual(["orchestration", "worker-show", "--environment", "local", "--dispatch", "dispatch", "--full", "--json"]);
     store.beginRunningCase(current);
     const recover = (input = ctx) => readInterruptedReview(store, orca, input, round);
     expect(await recover()).toBeNull();
     pinInterruptedReview(store, { ...ctx, current: first }, round, "spec");
     expect(store.getCase(first.caseId)?.status).toBe("error");
-    for (const patch of [{ ok: false }, { dispatchId: "other" }, { outcome: "failed" }, { outcome: null },
-      { dispatchState: "dispatched" }, { workerState: "lost" }, { attention: ["input"] }]) {
-      read = { ...success, ...patch };
+    for (status of [null, {}, { ...success, dispatch: { id: "other" } }, ...[
+      { outcome: "failed" }, { stage: { ...stage, worker: "stopped" } }, { stage: { ...stage, dispatch: "dispatched" } },
+      { attention: { ...attention, requiresAction: true } }, { attention: { ...attention, categories: ["input"] } },
+      { attention: { categories: [] } }, { attention: { ...attention, categories: ["root_completion", "escalation"] } },
+    ].map(patch => ({ ...success, projection: { ...projection, ...patch } }))]) {
       expect(await recover()).toBeNull();
     }
-    read = success;
+    status = success;
     expect(await recover({ ...ctx, clean: () => false })).toBeNull();
     expect(await recover({ ...ctx, policy: "different" })).toBeNull();
     expect(await recover({ ...ctx, render: () => "changed" })).toBeNull();
