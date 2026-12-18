@@ -12,6 +12,10 @@ The plan gate could only approve or request revision. Unresolved blockers soft-l
 
 The CLI exposes the fields as `data.askOwner` and prints numbered options. The agent asks the owner in the conversation that started the work. OwlGate adds no notification, session tracking or panel view; the existing `human` status already surfaces the case.
 
+### Plan confirmation (2026-12-18)
+
+`oracle.confirm_plans: true` (global or repository policy, default `false`) makes every plan that Oracle would approve, including a round-cap soft-land, return `ASK_OWNER` with `askOwner.kind: "confirm_plan"` and fixed options `approve`, `revise` and `drop`. The decision is deterministic, not a model instruction. Only an `OwlGate-Confirm: <case>/r<round> approve` line with the owner's words under `## Owner decision` confirms; it binds to the pending case, round and the plan body without that section. The confirmed round is written as an ordinary approval, so `OwlGate-Plan` evidence works unchanged. An approval made while the switch was off never counts as confirmed. Oracle-raised questions keep `kind: "owner_question"` and their previous behavior.
+
 ## Consequences
 
 The schema widens an enum and adds optional properties; older consumers that switch on `data.result` see the new value only for new behavior. Recording owner choices for statistics is a separate change.

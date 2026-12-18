@@ -95,6 +95,7 @@ export interface OwlGatePolicyOverlay {
      */
     require_plan_for?: [string, ...string[]];
     plan_max_rounds?: number;
+    confirm_plans?: boolean;
   };
   quota?: {
     agents?: {
@@ -196,6 +197,7 @@ export interface OwlGatePolicy {
      */
     require_plan_for?: [string, ...string[]];
     plan_max_rounds?: number;
+    confirm_plans?: boolean;
   };
   quota?: {
     agents?: {

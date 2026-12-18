@@ -52,11 +52,12 @@ export const DEFAULT_REVIEW_CONFIG: ResolvedReviewConfig = {
   arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30,
   max_concurrent_per_agent: 2, generated_paths: [],
 };
-export interface ResolvedOracleConfig { readonly plan_max_rounds: number; }
-export const DEFAULT_ORACLE_CONFIG: ResolvedOracleConfig = { plan_max_rounds: 2 };
+export interface ResolvedOracleConfig { readonly plan_max_rounds: number; readonly confirm_plans: boolean; }
+export const DEFAULT_ORACLE_CONFIG: ResolvedOracleConfig = { plan_max_rounds: 2, confirm_plans: false };
 
 export const resolveOracleConfig = (policy: OwlGatePolicy): ResolvedOracleConfig => ({
   plan_max_rounds: policy.oracle?.plan_max_rounds ?? DEFAULT_ORACLE_CONFIG.plan_max_rounds,
+  confirm_plans: policy.oracle?.confirm_plans ?? DEFAULT_ORACLE_CONFIG.confirm_plans,
 });
 export const resolveCrossFamilyConfig = (policy: OwlGatePolicy): ResolvedCrossFamilyConfig => ({
   reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,

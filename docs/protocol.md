@@ -24,7 +24,7 @@ A missing plan, invalid base or unavailable evidence is a review precondition fa
 
 ### Owner questions
 
-`oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`. See [ADR-0018](adr/0018-owner-questions.md).
+`oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`. `askOwner.kind` is `owner_question` when Oracle raised the question and `confirm_plan` when `oracle.confirm_plans` is on and the plan waits for the owner; a `confirm_plan` stop also returns `data.confirmLine`. Plain-text results name the cause on the first line (`plan confirmation is on`, `owner question`, or the blocker count per source, `core` or a rubric id), and each finding shows `(severity, source)`. See [ADR-0018](adr/0018-owner-questions.md).
 
 ## Unified CLI Exit Codes
 
