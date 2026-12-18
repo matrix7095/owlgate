@@ -18,7 +18,7 @@ import {
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
-import { confirmLine, confirmNextHint, confirmPlanQuestion, confirmWaitLabel, isPlanConfirmed, planBody } from "../../../kernel/plan-confirmation.js";
+import { confirmLine, confirmNextHint, confirmPlanQuestion, isConfirmPending, isPlanConfirmed, oracleVerdictLabel, planBody } from "../../../kernel/plan-confirmation.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
@@ -549,13 +549,13 @@ export async function handleOracle(
         };
       }
 
-      if (confirmOn && !forcePlan && latestPlan?.status === "human" && roStore && latestResult?.["confirm_pending"] === true &&
+      if (confirmOn && !forcePlan && latestPlan?.status === "human" && roStore && isConfirmPending(latestResult) &&
         isPlanConfirmed(planContent, { caseId: latestPlan.caseId, round: latestPlan.round, bodyHash: String(latestResult["confirm_body_hash"] ?? "") }, bodyHash)) {
         const store = getStore(true), caseId = latestPlan.caseId, from = latestPlan.round, round = from + 1, now = new Date().toISOString();
         const roundDir = join(stateDir, "cases", caseId, `round-${round}`);
         mkdirSync(roundDir, { recursive: true });
         writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
-        const { confirm_pending: _pending, owner_question_kind: _kind, ...verdict } = latestResult;
+        const verdict = latestResult;
         const softLanded = verdict["soft_landed"] === true;
         store.upsertRound({
           ...roStore.getRound(caseId, from)!, round, headSha, startedAt: now, endedAt: now, reason: `Owner confirmed ${caseId}/r${from}`,
@@ -573,17 +573,17 @@ export async function handleOracle(
         };
       }
 
-      if (confirmOn && !forcePlan && !authorNote && latestPlan?.status === "human" && latestResult?.["confirm_pending"] === true && latestResult["confirm_body_hash"] === bodyHash) {
-        const caseId = latestPlan.caseId, round = latestPlan.round, softLanded = latestResult["soft_landed"] === true;
-        const findings = (Array.isArray(latestResult["findings"]) ? latestResult["findings"] : []) as OraclePlanFinding[];
+      if (confirmOn && !forcePlan && !authorNote && latestPlan?.status === "human" && isConfirmPending(latestResult) && latestResult["confirm_body_hash"] === bodyHash) {
+        const pending = latestResult, caseId = latestPlan.caseId, round = latestPlan.round, softLanded = pending["soft_landed"] === true;
+        const findings = (Array.isArray(pending["findings"]) ? pending["findings"] : []) as OraclePlanFinding[];
         const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
-        const ownerView = confirmPlanQuestion(caseId, round, advisoryWatchpointIds.length);
-        const summary = nonEmptyString(latestResult["summary"]);
+        const confirmView = confirmPlanQuestion(caseId, round, advisoryWatchpointIds.length);
+        const summary = nonEmptyString(pending["summary"]);
         const findingsText = formatPlanFindingsForDisplay(findings, { softLanded });
         return {
           exitCode: 3,
-          output: okOutput("oracle plan", { caseId, round, result: "ASK_OWNER", rawResult: latestResult["result"] ?? null, pendingConfirmation: true, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, askOwner: ownerView, confirmLine: confirmLine(caseId, round) }).output,
-          plainText: `ASK_OWNER (${confirmWaitLabel(latestResult["result"], softLanded)}, ${caseId}, round ${round})\n${formatOwnerQuestion(ownerView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\n${confirmNextHint(caseId, round, target!)}\n`,
+          output: okOutput("oracle plan", { caseId, round, result: "CONFIRM", rawResult: pending["result"] ?? null, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, recommendation: confirmView.recommendation, options: confirmView.options, confirmLine: confirmLine(caseId, round) }).output,
+          plainText: `CONFIRM (${oracleVerdictLabel(pending["result"], softLanded)}, ${caseId}, round ${round})\n${formatOwnerQuestion(confirmView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\n${confirmNextHint(caseId, round, target!)}\n`,
         };
       }
 
@@ -646,7 +646,7 @@ export async function handleOracle(
       const askOwner = oracleAsk || confirmAsk, approved = oracleApproved && !confirmAsk;
       const blockerFindings = findings.filter((f) => f.severity === "blocker");
       const ownerView = oracleAsk ? ownerQuestionView(conclusion) : confirmAsk ? confirmPlanQuestion(caseId, round, softLanded ? blockerFindings.length : 0) : null;
-      const effectiveResult = askOwner ? "ASK_OWNER" : approved ? "APPROVE" : "REVISE";
+      const effectiveResult = confirmAsk ? "CONFIRM" : oracleAsk ? "ASK_OWNER" : approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
       const rubricDowngradeNotes = capped.downgraded.length > 0
         ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
@@ -659,7 +659,7 @@ export async function handleOracle(
         result: JSON.stringify({
           ...conclusion, plan_hash: planHash, plan_max_rounds: planMaxRounds,
           ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
-          ...(confirmAsk ? { effective_result: "ASK_OWNER", confirm_pending: true, confirm_body_hash: bodyHash, owner_question_kind: "confirm_plan" } : {}),
+          ...(confirmAsk ? { effective_result: "CONFIRM", confirm_body_hash: bodyHash } : {}),
           ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
           ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
           ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
@@ -674,14 +674,14 @@ export async function handleOracle(
         : ownerView ? formatOwnerQuestion(ownerView, summary) : formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
       const nextHint = confirmAsk ? `\n${confirmNextHint(caseId, round, target!)}` : askOwner ? `\nNext: ask the owner, record the owner's choice and words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.` : !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const sources = [...blockerFindings.reduce((m, f) => m.set(f.rubric_id ?? "core", (m.get(f.rubric_id ?? "core") ?? 0) + 1), new Map<string, number>())].map(([k, n]) => `${n} ${k}`).join(", ");
-      const cause = confirmAsk ? `${confirmWaitLabel(conclusion.result, softLanded)}, ` : oracleAsk ? "owner question, " : !approved && blockerFindings.length > 0 ? `${blockerFindings.length} blocker(s): ${sources}; ` : "";
+      const cause = confirmAsk ? `${oracleVerdictLabel(conclusion.result, false)}, ` : oracleAsk ? "owner question, " : !approved && blockerFindings.length > 0 ? `${blockerFindings.length} blocker(s): ${sources}; ` : "";
       const head = `${effectiveResult} (${cause}${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
         exitCode: askOwner ? 3 : approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
           summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
-          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk ? { pendingConfirmation: true, confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
+          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(oracleAsk && ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk && ownerView ? { recommendation: ownerView.recommendation, options: ownerView.options, confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
         }).output,
         plainText: `${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };

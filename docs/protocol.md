@@ -24,7 +24,9 @@ A missing plan, invalid base or unavailable evidence is a review precondition fa
 
 ### Owner questions
 
-`oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`. `askOwner.kind` is `owner_question` when Oracle raised the question and `confirm_plan` when `oracle.confirm_plans` is on and the plan waits for the owner; a `confirm_plan` stop also returns `data.confirmLine`. Plain-text results name the cause on the first line (`plan confirmation is on`, `owner question`, or the blocker count per source, `core` or a rubric id), and each finding shows `(severity, source)`. See [ADR-0018](adr/0018-owner-questions.md).
+`oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`.
+
+When `oracle.confirm_plans` is on and Oracle approves (or soft-lands at the round cap), `oracle plan` returns `CONFIRM` (exit 3) instead: `data.rawResult` is Oracle's verdict, and `data.recommendation`, `data.options[]` (`approve`, `revise`, `drop`) and `data.confirmLine` describe the owner's answer. `owlgate why` reports such a case with `status: "confirm"` and `oracleResult`. Plain-text results name the cause on the first line (`Oracle APPROVE`, `owner question`, or the blocker count per source, `core` or a rubric id), and each finding shows `(severity, source)`. An Orca worker message is not the result; only `owlgate` output is. See [ADR-0018](adr/0018-owner-questions.md).
 
 ## Unified CLI Exit Codes
 
@@ -33,7 +35,7 @@ A missing plan, invalid base or unavailable evidence is a review precondition fa
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
 | `1` | `BLOCK` or `REVISE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
 | `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, `INVALID_TIMEOUT`, `NOT_A_GIT_REPO`, `NO_ORCA_TERMINAL`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
-| `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `SCOPE_OWNER_REQUIRED`) |
+| `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `CONFIRM` / `SCOPE_OWNER_REQUIRED`) |
 | `4` | No available model matched candidate chain |
 | `5` | Post-review worktree or `HEAD` tamper detected (round voided) |
 | `10` | Internal / Orca dispatch failure |

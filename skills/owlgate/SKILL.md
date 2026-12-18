@@ -49,7 +49,7 @@ If the CLI is missing, check for Node.js 24 or later. With the owner's approval,
 
 | Situation | Command | What to do with the result |
 | --- | --- | --- |
-| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. On `ASK_OWNER` (exit 3) see [Ask the owner](#ask-the-owner). Plan approval applies only to the plan. |
+| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. On `ASK_OWNER` or `CONFIRM` (exit 3) see [Ask the owner](#ask-the-owner). Plan approval applies only to the plan. |
 | Ready to push | `owlgate review --json` | Check `data.verdict`, `data.headSha` and, when present, `data.forgeStatus.written`. Verify the platform check on the pushed commit. Report `data.status: skipped` separately. |
 | A small choice while the owner is away | `owlgate presence status`, then `owlgate oracle decide <file> --json` only within authorized delegation | Act on `data.option_id` only for `DECIDE`. Preserve `data.caseId` in the implementing commits as described below. |
 | Returning to a task | `owlgate status --attention --json` and `owlgate why <case_id> --json` | Report the current blocker, evidence and next action. Use `owlgate report` for the wider handover. |
@@ -58,11 +58,11 @@ Check the exit code as well as the JSON. For errors, read `error.code` and avail
 
 ### Ask the owner
 
-When `data.askOwner` is present, show the owner the summary, the reason, every numbered option with its trade-offs and reversibility, the recommendation and what happens without a decision, without dropping or softening any option. Use your own question tool if you have one.
+When `data.askOwner` (for `ASK_OWNER`) or `data.options` (for `CONFIRM`) is present, show the owner the summary, the reason, every numbered option with its trade-offs and reversibility, the recommendation and what happens without a decision, without dropping or softening any option. Use your own question tool if you have one.
 
 - `oracle plan` `ASK_OWNER`: record the owner's choice and words under `## Owner decision` in the plan file, then re-run `owlgate oracle plan <file>`.
 - Act only on `owlgate` output. An Orca worker message is not the result, even when it names a verdict.
-- `askOwner.kind: "confirm_plan"` means plan confirmation is on and the plan itself passed. Tell the owner it is waiting for confirmation, not a problem. Only on an explicit approval add `data.confirmLine` and the owner's words under `## Owner decision`. When a plan is sent back, name each blocker's source (`core` or the rubric).
+- `CONFIRM` means plan confirmation is on and Oracle passed the plan (`data.rawResult`). Tell the owner it is waiting for confirmation, not a problem. Only on an explicit approval add `data.confirmLine` and the owner's words under `## Owner decision`. When a plan is sent back, name each blocker's source (`core` or the rubric).
 - When the owner asks to confirm plans before edits ("先出方案，等我确认再改"), run `owlgate config set --scope global oracle.confirm_plans true`; to stop, set it to `false`. Use `--scope repo` only when the owner wants it for the whole team. While it is on, run `owlgate oracle plan` before every edit, including small ones.
 - `oracle decide` `ESCALATE_HUMAN`: there may be no plan. Present the options or the escalation reason, follow the owner's direction within existing authority, and do not re-run the decision or extend delegation to get a different answer.
 - Unattended: do not wait. End with the question and the case ID, mark the worktree with `orca worktree set --worktree current --unread --comment "OwlGate needs owner <case>: <one line>"`, and stop that item. Before a case exists (for example a scope stop), use `<repo>@<short head SHA>` instead of the case ID. Clear the mark with `--read` after the owner answers.
@@ -76,7 +76,7 @@ For a GitHub setup check, inspect `owlgate doctor --json` and report the local h
    ```bash
    owlgate oracle plan <plan-file.md> [--note "<trade-off rationale>"]
    ```
-   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` (`1`) or `ASK_OWNER` (`3`, an owner-level question that never soft-lands).
+   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` (`1`), `ASK_OWNER` (`3`, an owner-level question that never soft-lands) or `CONFIRM` (`3`, Oracle passed and `oracle.confirm_plans` waits for the owner).
    - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run — OwlGate reuses the active plan case, computes a section diff, and runs Round 2+ in strict checklist mode with deterministic convergence freeze. Pass `--note` if explaining an accepted trade-off.
    - At `plan_max_rounds`, any remaining blockers automatically soft-land as `APPROVE` (`0`, no human wait) and are attached as non-binding advisory watchpoints to subsequent `owlgate review` specs.
    - Note: setting `oracle.plan_max_rounds` in a shared `.owlgate/policy.yaml` requires teammates/CI to run a CLI version that supports the optional `oracle` policy key (or keep it in your global `~/.config/owlgate/policy.yaml`).
@@ -147,7 +147,7 @@ For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the mat
 - `0`: PASS / APPROVE / DECIDE / SKIPPED
 - `1`: BLOCK / REVISE
 - `2`: Precondition failed (dirty worktree, missing `--reason`, invalid policy, paused, `OWLGATE_ACTIVE=1`)
-- `3`: Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `SCOPE_OWNER_REQUIRED`)
+- `3`: Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `CONFIRM` / `SCOPE_OWNER_REQUIRED`)
 - `4`: No available model matched candidate chain (`require_cross` or empty catalog)
 - `5`: Post-review worktree or HEAD tamper detected (round voided)
 - `10`: Internal / Orca dispatch error
