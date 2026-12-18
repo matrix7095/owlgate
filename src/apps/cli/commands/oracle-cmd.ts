@@ -8,7 +8,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
+import { resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
@@ -31,7 +31,7 @@ import { filterGeneratedUnifiedDiff } from "../../../kernel/roles.js";
 import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
-import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
+import { isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
 import { inspectPlanGate, hasPlanReceipt, PLAN_RECOVERY, OWNER_REQUIRED, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -283,7 +283,7 @@ export async function runOracleArbitration(input: {
     const basePol = loadPolicyForRef(input.repoRoot, reviewCase.baseSha, input.env ? { env: input.env } : undefined);
     const trustedGeneratedPaths = basePol.ok ? resolveReviewConfig(basePol.policy).generated_paths : [];
     const glob = trustedGeneratedPaths.length > 0 ? new PicomatchGlobMatcher() : undefined;
-    try { diffExcerpt = filterGeneratedUnifiedDiff(runGitRaw(input.repoRoot, ["diff", reviewCase.baseSha, reviewCase.lastReviewedSha]), trustedGeneratedPaths, glob); } catch {}
+    try { diffExcerpt = filterGeneratedUnifiedDiff(runPinnedDiff(input.repoRoot, reviewCase.baseSha, reviewCase.lastReviewedSha), trustedGeneratedPaths, glob); } catch {}
   }
   const template = loadOracleTemplate(input.repoRoot, "oracle-arbitrate.md"), reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFam = sameFamilySuffix(resolveCrossFamilyConfig(loadedPolicy.policy).oracle, pick, "arbitrate");
