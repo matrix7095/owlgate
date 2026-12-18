@@ -520,6 +520,12 @@ export async function drainOwnedRunInbox(
         if (input.onForeignConsumed) input.onForeignConsumed(foreignIds, runId);
         else process.stderr.write(`[owlgate] consumed non-owlgate orchestration message(s) (${foreignIds.join(", ")}) from run ${runId}; inspect with: orca orchestration inbox --terminal run:${runId} --full\n`);
       }
+      // Orca may push its reminder between the delivery check and this consume (ADR 0013); tell the caller why its check is empty.
+      const ownedIds = new Set(consumed.messages.filter(isOwned).map((m) => m.id));
+      if (ownedIds.size > 0 && orca.readInbox) {
+        const reminded = (await orca.readInbox(`run:${runId}`).catch(() => [])).filter((m) => ownedIds.has(m.id) && m.deliveredAt).map((m) => m.id);
+        if (reminded.length > 0) process.stderr.write(`[owlgate] Orca already sent this terminal a reminder for reviewer mail (${reminded.join(", ")}); OwlGate collected it, so \`orca orchestration check\` may print "No messages." No action needed.\n`);
+      }
       count += consumed.messages.length;
       if (consumed.messages.length === 0) break;
     }
