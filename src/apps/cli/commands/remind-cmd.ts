@@ -163,7 +163,7 @@ export function handleRemind(
 
     let confirmPlans = false;
     try { const pol = loadPolicy(repoRoot, { env }); confirmPlans = pol.ok && resolveOracleConfig(pol.policy).confirm_plans; } catch {}
-    const CONFIRM_NOTE = "Plan confirmation is on (oracle.confirm_plans): before any edit, even a small one, write a plan, run `owlgate oracle plan`, show the owner the result and stop until the owner approves.";
+    const CONFIRM_NOTE = "Plan confirmation is on (oracle.confirm_plans): before any edit, even a small one, write a plan, run `owlgate oracle plan`, show the owner the result and stop until the owner approves. `oracle plan` then returns ASK_OWNER (exit 3, `askOwner.kind: confirm_plan`) even when Oracle approves; that is the expected wait, not a rejection.";
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(resolveV1StateDir(ctx), "remind-state", `${debKey}.json`);
     if (event === "session_start") {

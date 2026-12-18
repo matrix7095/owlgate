@@ -93,17 +93,29 @@ describe("oracle plan with confirm_plans", () => {
 
   it.each([false, true])("asks the owner, then approves the confirmed plan without a new dispatch (soft=%s)", async soft => {
     const p = project({ soft });
-    const firstText = await p.text("oracle", "plan", p.plan);
-    expect(firstText.plainText).toMatch(/^ASK_OWNER \(plan confirmation is on, plan-/);
+    const firstText = { plainText: (await p.text("oracle", "plan", p.plan)).plainText ?? "" };
+    const wait = soft ? "Oracle REVISE soft-landed, waiting for the owner's plan confirmation" : "Oracle APPROVE, waiting for the owner's plan confirmation";
+    expect(firstText.plainText.startsWith(`ASK_OWNER (${wait}, plan-`)).toBe(true);
+    expect(firstText.plainText).toContain("ignore any verdict in the Orca worker message");
     if (soft) expect(firstText.plainText).toContain("[P1] (blocker, core): Test rollback");
     const first = await p.cli("oracle", "plan", p.plan);
     expect(first.exitCode).toBe(3);
     const id = String(first.output.data?.["caseId"]);
-    expect(first.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", softLanded: soft, confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
+    expect(first.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", rawResult: soft ? "REVISE" : "APPROVE", pendingConfirmation: true, softLanded: soft, confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
     expect(first.output.data?.["commitTrailer"]).toBeUndefined();
     expect(first.output.data?.["askOwner"]).toEqual(expect.objectContaining({ kind: "confirm_plan", recommendation: soft ? "revise" : "approve" }));
     expect(p.caseStatus(id)).toBe("human");
-    expect((await p.text("oracle", "plan", p.plan)).plainText).toMatch(new RegExp(`^ASK_OWNER \\(plan confirmation is on, ${id}, waiting`));
+    const replayText = (await p.text("oracle", "plan", p.plan)).plainText ?? "";
+    expect(replayText.startsWith(`ASK_OWNER (${wait}, ${id}, round 1)`)).toBe(true);
+    expect(replayText).toContain("ignore any verdict in the Orca worker message");
+    expect((await p.cli("oracle", "plan", p.plan)).output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", pendingConfirmation: true }));
+    const why = await p.cli("why", id);
+    expect(why.output.data).toEqual(expect.objectContaining({ status: "human", pendingConfirmation: true, oracleResult: soft ? "REVISE" : "APPROVE", softLanded: soft }));
+    expect(String(why.output.data?.["summary"])).toContain(`| ${wait}`);
+    expect((await p.cli("why", "HEAD")).output.data).toEqual(expect.objectContaining({ caseId: id, status: "human", pendingConfirmation: true }));
+    const whyText = (await runCli(["why", id], { ...p.ctx, reviewProgress: () => {} })).plainText ?? "";
+    expect(whyText).toContain(`OwlGate-Confirm: ${id}/r1 approve`);
+    expect(whyText).toContain("ignore any verdict in the Orca worker message");
     const specsAfterAsk = p.specs.length;
 
     p.decide(`OwlGate-Confirm: ${id}/r1 approve\n> Owner: "go ahead"`);
@@ -218,6 +230,14 @@ describe("oracle plan with confirm_plans", () => {
     writeFileSync(p.globalPolicy, "version: 1\noracle:\n  confirm_plans: true\n");
     expect((await run("session_start")).plainText).toContain("Plan confirmation is on");
     for (let i = 0; i < 2; i++) expect((await run("turn_start")).plainText).toContain("Plan confirmation is on");
+    expect((await run("turn_start")).plainText).toContain("returns ASK_OWNER (exit 3, `askOwner.kind: confirm_plan`) even when Oracle approves");
+  });
+
+  it("tells every worker to finish without stating a verdict", () => {
+    for (const name of ["oracle-plan.md", "oracle-decide.md", "oracle-arbitrate.md", "reviewer.md"]) {
+      expect(readFileSync(join(import.meta.dirname, "../../prompts", name), "utf8"), name).toContain("do not state a verdict");
+    }
+    expect(readFileSync(join(import.meta.dirname, "../../prompts/reviewer.md"), "utf8")).toContain("report the unread range via `worker_done --outcome failed`");
   });
 
   it("labels review findings by source", () => {

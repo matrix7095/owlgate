@@ -18,7 +18,7 @@ import {
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
-import { confirmLine, confirmPlanQuestion, isPlanConfirmed, planBody } from "../../../kernel/plan-confirmation.js";
+import { confirmLine, confirmNextHint, confirmPlanQuestion, confirmWaitLabel, isPlanConfirmed, planBody } from "../../../kernel/plan-confirmation.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
@@ -47,7 +47,7 @@ import {
 
 const PLAN_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const loadOracleTemplate = (repoRoot: string, name: "oracle-plan.md" | "oracle-decide.md" | "oracle-arbitrate.md"): string =>
-  loadPromptTemplate(repoRoot, name, `# OwlGate Oracle (${name})\nStay read-only, write valid JSON to conclusion_path, and run worker_done.`);
+  loadPromptTemplate(repoRoot, name, `# OwlGate Oracle (${name})\nStay read-only, write valid JSON to conclusion_path, and run worker_done without stating a verdict.`);
 
 function sameFamilySuffix(oracleMode: string, pick: { readonly family: string; readonly model: string; readonly crossFamily: boolean | null }, style: "arbitrate" | "reason" | "tag"): string {
   if (oracleMode !== "prefer_cross" || pick.crossFamily !== false) return "";
@@ -582,8 +582,8 @@ export async function handleOracle(
         const findingsText = formatPlanFindingsForDisplay(findings, { softLanded });
         return {
           exitCode: 3,
-          output: okOutput("oracle plan", { caseId, round, result: "ASK_OWNER", pendingConfirmation: true, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, askOwner: ownerView, confirmLine: confirmLine(caseId, round) }).output,
-          plainText: `ASK_OWNER (plan confirmation is on, ${caseId}, waiting for the owner)\n${formatOwnerQuestion(ownerView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\nNext: show the owner this plan and the options, then stop. Only if the owner approves, add the line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.\n`,
+          output: okOutput("oracle plan", { caseId, round, result: "ASK_OWNER", rawResult: latestResult["result"] ?? null, pendingConfirmation: true, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, askOwner: ownerView, confirmLine: confirmLine(caseId, round) }).output,
+          plainText: `ASK_OWNER (${confirmWaitLabel(latestResult["result"], softLanded)}, ${caseId}, round ${round})\n${formatOwnerQuestion(ownerView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\n${confirmNextHint(caseId, round, target!)}\n`,
         };
       }
 
@@ -672,16 +672,16 @@ export async function handleOracle(
       const bodyText = confirmAsk && ownerView
         ? [formatOwnerQuestion(ownerView, summary), formatPlanFindingsForDisplay(findings, { softLanded, notes: rubricDowngradeNotes })].filter(Boolean).join("\n\n")
         : ownerView ? formatOwnerQuestion(ownerView, summary) : formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
-      const nextHint = confirmAsk ? `\nNext: show the owner this plan and the options, then stop. Only if the owner approves, add the line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`. On revise, edit the plan and re-run; on drop, make no changes.` : askOwner ? `\nNext: ask the owner, record the owner's choice and words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.` : !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
+      const nextHint = confirmAsk ? `\n${confirmNextHint(caseId, round, target!)}` : askOwner ? `\nNext: ask the owner, record the owner's choice and words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.` : !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const sources = [...blockerFindings.reduce((m, f) => m.set(f.rubric_id ?? "core", (m.get(f.rubric_id ?? "core") ?? 0) + 1), new Map<string, number>())].map(([k, n]) => `${n} ${k}`).join(", ");
-      const cause = confirmAsk ? "plan confirmation is on, " : oracleAsk ? "owner question, " : !approved && blockerFindings.length > 0 ? `${blockerFindings.length} blocker(s): ${sources}; ` : "";
+      const cause = confirmAsk ? `${confirmWaitLabel(conclusion.result, softLanded)}, ` : oracleAsk ? "owner question, " : !approved && blockerFindings.length > 0 ? `${blockerFindings.length} blocker(s): ${sources}; ` : "";
       const head = `${effectiveResult} (${cause}${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
         exitCode: askOwner ? 3 : approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
           summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
-          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk ? { confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
+          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk ? { pendingConfirmation: true, confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
         }).output,
         plainText: `${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };

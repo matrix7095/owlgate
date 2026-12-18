@@ -13,6 +13,7 @@ import {
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { extractRoundRiskDetails, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { confirmNextHint, confirmWaitLabel } from "../../../kernel/plan-confirmation.js";
 import { assessRisk, collectUniqueMatchedPaths, type RiskRuleMatch } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
@@ -333,8 +334,9 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       if (!byId && c.role === "reviewer") {
         status = skipped ? "skipped" : verdict === "PASS" || verdict === "BLOCK" ? verdict.toLowerCase() : "unknown";
       } else if (!byId && c.kind === "plan") {
-        status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : "unknown";
+        status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : planResult === "ASK_OWNER" ? "human" : "unknown";
       }
+      const pendingConfirmation = c.kind === "plan" && result?.["confirm_pending"] === true;
       const headSha = r?.headSha ?? c.lastReviewedSha;
       const riskDetails = extractRoundRiskDetails(result);
       const riskWarnings = riskDetails ? riskDetails.matches.filter((m) => m.reviewMode === "warn") : [];
@@ -344,6 +346,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(!byId ? { caseStatus: c.status } : {}),
         ...(isPlainRecord(result?.["plan_evidence"]) ? { planEvidence: result["plan_evidence"] } : {}),
         ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
+        ...(pendingConfirmation ? { pendingConfirmation: true, oracleResult: result?.["result"] ?? null, softLanded: result?.["soft_landed"] === true } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(riskDetails ? {
           risk: riskDetails.tier, reviewBlocking: riskDetails.reviewBlocking,
@@ -356,7 +359,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
       };
       const current = status !== c.status ? ` | Current case: ${c.status}` : "";
-      const summary = buildHumanSummary(payload) + current;
+      const summary = buildHumanSummary(payload) + current + (pendingConfirmation ? ` | ${confirmWaitLabel(result?.["result"], result?.["soft_landed"] === true)}` : "");
       const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
       const riskLines = riskDetails
         ? formatWhyRiskLines(
@@ -373,6 +376,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(byId && !r ? ["No round details recorded."] : []),
         ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
         ...(byId && status === "tampered" ? ["Next: Run `git status` and verify HEAD before retrying."] : []),
+        ...(pendingConfirmation && r && c.planPath ? confirmNextHint(c.caseId, r.round, c.planPath).split("\n") : []),
         ...("blockers" in found && found.blockers.length ? [
           `Open blockers (${found.blockers.length})`,
           ...found.blockers.map(f => `  ${f.findingId}  ${f.file ? f.file + (f.line ? ":" + f.line : "") + "  " : ""}${f.claim}`),

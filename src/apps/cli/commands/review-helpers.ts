@@ -199,7 +199,7 @@ export function resolveApprovedPlanPath(stateDir: string, plan: CaseRecord): str
 
 export const hashPromptTemplate = (template: string): string => createHash("sha256").update(template).digest("hex").slice(0, 12);
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
-  loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
+  loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done without stating a verdict.");
 
 const FAKE_OPTIONAL_ORCA_METHODS = new Set(["workerSucceeded", "checkMessages", "listModelsDetailed", "workerKeepOpen", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
 
