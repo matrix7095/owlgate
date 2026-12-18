@@ -409,11 +409,23 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
   };
 }
 
-/** Opens the header host menu and presses the row whose name matches; "follow" presses the follow row. */
+type HostOption = { readonly value: string; readonly label: string };
+/** The header host `Select`. */
+export function hostSelect(panel: unknown): VNode {
+  const node = findNodes(panel, (n) => n.type === "Select" && /^(?:主机|Host)$/.test(String(n.props["label"])))[0];
+  if (!node) throw new Error("host select not found");
+  return node;
+}
+export const hostOptions = (panel: unknown): HostOption[] => hostSelect(panel).props["options"] as HostOption[];
+/** The label the closed host `Select` shows. */
+export const shownHost = (panel: unknown): string => {
+  const sel = hostSelect(panel);
+  return hostOptions(panel).find((o) => o.value === sel.props["value"])!.label;
+};
+
+/** Picks the header host option whose label starts with `name`; "follow" picks the follow option. */
 export function pickHostRow(h: MountedPanel, name: string | "follow"): void {
-  const trigger = findNodes(h.Panel(), (n) => n.type === "Button" && /^(?:主机|Host) · /.test(String(n.props["tooltip"] ?? "")))[0]!;
-  h.press(trigger);
-  const row = findNodes(h.Panel(), (n) => n.type === "ListItem" && (name === "follow" ? collectText(n).startsWith("○") : collectText(n).startsWith(`● ${name}`)))[0];
-  if (!row) throw new Error(`host menu row "${name}" not found`);
-  h.press(row);
+  const option = hostOptions(h.Panel()).find((o) => (name === "follow" ? o.value === "@follow" : o.value !== "@follow" && o.label.startsWith(name)));
+  if (!option) throw new Error(`host option "${name}" not found`);
+  h.change(hostSelect(h.Panel()), option.value);
 }

@@ -355,7 +355,7 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     })) },
   );
   const mkHostMenuScenario = (en: boolean) => mkScenario(
-    { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local", "panel.checkSeed": { hostMenuOpen: true } },
+    { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" },
     {
       ...(en ? populatedSnapshotEn : populatedSnapshot),
       hosts: [

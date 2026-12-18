@@ -18,7 +18,7 @@ import {
   cachedDiagByHost, checkSeedAtom, clearAutoFollowRefresh, clearMemorySnapshotAtom, clearRemoteAgentRefresh,
   conflictRetryAtom, curHost, curLocale, curLocalePref, curScopeRaw, customTzModeAtom,
   diagStateAtom, displayOverlaySnapshotAtom, draftAtom, expandedStepAtom,
-  followWorkspaceAtom, guidanceCache, guidanceStateAtom, hostCache, hostMenuOpenAtom, isFreshAge,
+  followWorkspaceAtom, guidanceCache, guidanceStateAtom, hostCache, isFreshAge,
   invalidateNavigation, isHostSnap, isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   leaseDrawerOpenAtom, liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy,
   modelsAtom, modelsCache, modelsStateAtom, noticeAtom, normalizeSettingsTab,
@@ -397,7 +397,6 @@ function applyCheckSeed(snap: V1PanelSnapshot | null): void {
   if (!seed) return;
   if (seed.reviewDrawerOpen && snap && !drawerHost()) void toggleReviewDrawer(snap.hostId);
   if (seed.leaseDrawerOpen) set(leaseDrawerOpenAtom, true);
-  if (seed.hostMenuOpen) set(hostMenuOpenAtom, true);
   if (seed.draftPatch) {
     const h = curHost(), sc = curScopeRaw(), cur = read(draftAtom);
     const pol = cur.baseline?.policy ?? (sc === GLOBAL_SCOPE ? (snap?.globalPolicy ?? snap?.policy) : snap?.policy) ?? null;
