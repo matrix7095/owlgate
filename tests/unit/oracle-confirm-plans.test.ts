@@ -98,14 +98,14 @@ describe("oracle plan with confirm_plans", () => {
     expect(firstText.plainText.startsWith(`CONFIRM (${soft ? "Oracle REVISE" : "Oracle APPROVE"}, plan-`)).toBe(true);
     expect(firstText.plainText).toContain("ignore any verdict in the Orca worker message");
     if (soft) expect(firstText.plainText).toContain("[P1] (blocker, core): Test rollback");
-    const first = await p.cli("oracle", "plan", p.plan);
-    expect(first.exitCode).toBe(3);
-    const id = String(first.output.data?.["caseId"]);
-    expect(first.output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE", softLanded: soft, recommendation: soft ? "revise" : "approve", confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
-    expect(first.output.data?.["commitTrailer"]).toBeUndefined();
-    expect(first.output.data?.["askOwner"]).toBeUndefined();
-    expect(first.output.data?.["pendingConfirmation"]).toBeUndefined();
-    expect((first.output.data?.["options"] as { id: string }[]).map((o) => o.id)).toEqual(["approve", "revise", "drop"]);
+    const replayed = await p.cli("oracle", "plan", p.plan);
+    expect(replayed.exitCode).toBe(3);
+    const id = String(replayed.output.data?.["caseId"]);
+    expect(replayed.output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE", softLanded: soft, recommendation: soft ? "revise" : "approve", confirmLine: `OwlGate-Confirm: ${id}/r1 approve` }));
+    expect(replayed.output.data?.["commitTrailer"]).toBeUndefined();
+    expect(replayed.output.data?.["askOwner"]).toBeUndefined();
+    expect(replayed.output.data?.["pendingConfirmation"]).toBeUndefined();
+    expect((replayed.output.data?.["options"] as { id: string }[]).map((o) => o.id)).toEqual(["approve", "revise", "drop"]);
     expect(p.caseStatus(id)).toBe("human");
     const replayText = (await p.text("oracle", "plan", p.plan)).plainText ?? "";
     expect(replayText.startsWith(`CONFIRM (${oracle}, ${id}, round 1)`)).toBe(true);
@@ -189,6 +189,9 @@ describe("oracle plan with confirm_plans", () => {
     const p = project({ soft, ...(verdict ? { verdict: () => verdict } : {}) });
     const first = await p.cli("oracle", "plan", p.plan);
     expect(first.output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE" }));
+    expect(first.output.data?.["askOwner"]).toBeUndefined();
+    expect(first.output.data?.["pendingConfirmation"]).toBeUndefined();
+    expect((first.output.data?.["options"] as { id: string }[]).map((o) => o.id)).toEqual(["approve", "revise", "drop"]);
     const dispatched = p.specs.length;
     for (const res of [await p.cli("oracle", "plan", p.plan), await p.text("oracle", "plan", p.plan)]) {
       expect(res.exitCode).toBe(3);
