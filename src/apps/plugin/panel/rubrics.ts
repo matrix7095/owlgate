@@ -89,7 +89,7 @@ export function computeRubricsBudgetSummary(
   catalog: readonly RubricCatalogItemView[],
   draft: RubricsDraftState,
 ): {
-  readonly activeCount: number; readonly maxStageTokens: number; readonly maxStage: string | null; readonly maxTokensPerStage: number; readonly overBudget: boolean;
+  readonly activeCount: number; readonly maxStageTokens: number; readonly maxTokensPerStage: number; readonly overBudget: boolean;
   readonly byStage: readonly { readonly stage: string; readonly tokens: number }[];
 } {
   let activeCount = 0;
@@ -105,12 +105,10 @@ export function computeRubricsBudgetSummary(
   const order = ["review", "plan", "decide", "arbitrate"];
   const byStage = [...tokensByStage].map(([stage, tokens]) => ({ stage, tokens }))
     .sort((a, b) => (order.indexOf(a.stage) + 1 || 99) - (order.indexOf(b.stage) + 1 || 99));
-  let maxStageTokens = 0, maxStage: string | null = null;
-  for (const s of byStage) if (s.tokens > maxStageTokens) { maxStageTokens = s.tokens; maxStage = s.stage; }
+  const maxStageTokens = Math.max(0, ...byStage.map((s) => s.tokens));
   return {
     activeCount,
     maxStageTokens,
-    maxStage,
     byStage,
     maxTokensPerStage: draft.maxTokensPerStage,
     overBudget: maxStageTokens > draft.maxTokensPerStage,
@@ -140,8 +138,6 @@ export function formatRubricsSectionSummary(
   }
   return m.rubrics_summary({
     active: String(stats.activeCount),
-    stage: rubricStageLabel(stats.maxStage ?? "review", locale),
-    tokens: String(stats.maxStageTokens),
     max: String(stats.maxTokensPerStage),
   }, o);
 }

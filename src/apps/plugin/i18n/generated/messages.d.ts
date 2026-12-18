@@ -428,8 +428,7 @@ export declare const m: {
   readonly rubrics_stage_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_stage_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_stage_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly rubrics_stage_usage: (params: { readonly max: string | number; readonly stage: string | number; readonly tokens: string | number }, opts?: I18nOptions) => string;
-  readonly rubrics_summary: (params: { readonly active: string | number; readonly max: string | number; readonly stage: string | number; readonly tokens: string | number }, opts?: I18nOptions) => string;
+  readonly rubrics_summary: (params: { readonly active: string | number; readonly max: string | number }, opts?: I18nOptions) => string;
   readonly rubrics_summary_empty: (params: { readonly max: string | number }, opts?: I18nOptions) => string;
   readonly rubrics_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly scope_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -471,6 +470,7 @@ export declare const m: {
   readonly settings_cand_unavail_renewal: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_cand_unavail_signed_out: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_clear_overrides: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_confirm_plans_cli_old: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly settings_confirm_plans_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_confirm_plans_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_discard_btn: (params?: Record<string, never>, opts?: I18nOptions) => string;

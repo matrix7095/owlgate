@@ -800,7 +800,7 @@
   "worker_session_ws_err": "Failed to open running workspace: {detail}",
   "worker_target_conflict": "Policy target file changed; reloaded effective policy",
   "rubrics_title": "Rubrics",
-  "rubrics_summary": "{active} active · {stage} {tokens}/{max} tok",
+  "rubrics_summary": "{active} active · {max} tok cap per stage",
   "rubrics_summary_empty": "None active · 0/{max} tok",
   "rubrics_baseline_title": "Core baseline · Gate & filter",
   "rubrics_baseline_always": "Always on",
@@ -870,6 +870,6 @@
   "header_host_group_pinned": "Pinned · stays when you switch workspaces",
   "settings_confirm_plans_label": "Confirm plans before edits",
   "settings_confirm_plans_desc": "Agents show you each plan and wait for your approval before editing. You can also say \"show me the plan first\" in the conversation.",
-  "rubrics_stage_usage": "{stage} {tokens}/{max} tok",
-  "rubrics_near_budget": "{stage} is near the per-stage cap; adding rubrics there trims advisory ones"
+  "rubrics_near_budget": "{stage} is near the per-stage cap; adding rubrics there trims advisory ones",
+  "settings_confirm_plans_cli_old": "Upgrade the CLI on {host} to change this here."
 }

@@ -26,7 +26,6 @@ export function HostSelect({ hosts, hostId, follow, locale, onFollow, onPin }: {
     return (host.hostId === "local" && /^.+?\s*[（(](.+)[）)]$/.exec(full)?.[1]) || full;
   };
   const current = hosts.find((h) => h.hostId === hostId);
-  // The closed Select shows the selected label, so the selected option is the bare host name; the disabled headers explain follow vs pinned.
   const options = [
     { value: HEADER_FOLLOW, label: m.header_host_group_follow({}, lo), disabled: true },
     { value: FOLLOW_VALUE, label: follow && current ? nameOf(current) : followText },

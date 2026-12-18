@@ -163,9 +163,17 @@ export function RubricsSection(p: {
             <Grow><Muted>{m.rubrics_baseline_title({}, lo)}</Muted></Grow>
             <NoShrink><Muted>{m.rubrics_baseline_always({}, lo)}</Muted></NoShrink>
           </SplitRow>
-          {rubricStats.byStage.length > 1 ? (
-            <Muted>{rubricStats.byStage.map((s) => m.rubrics_stage_usage({ stage: stageLabel(s.stage), tokens: String(s.tokens), max: String(rubricStats.maxTokensPerStage) }, lo)).join(" · ")}</Muted>
-          ) : null}
+          {rubricStats.byStage.map((s) => (
+            <SplitRow key={`stage:${s.stage}`}>
+              <NoShrink><Box width={44}><Muted>{stageLabel(s.stage)}</Muted></Box></NoShrink>
+              <Grow>
+                <Box background="muted" radius="full" height={4}>
+                  <Box background="neutral" radius="full" height={4} width={`${Math.min(100, Math.round((s.tokens / rubricStats.maxTokensPerStage) * 100))}%`} />
+                </Box>
+              </Grow>
+              <NoShrink><Muted>{`${s.tokens}/${rubricStats.maxTokensPerStage}`}</Muted></NoShrink>
+            </SplitRow>
+          ))}
           {rubricStats.overBudget ? (
             <Text size="xs" tone="warning">{m.rubrics_over_budget({ tokens: String(rubricStats.maxStageTokens), max: String(rubricStats.maxTokensPerStage) }, lo)}</Text>
           ) : nearStage ? <Muted>{m.rubrics_near_budget({ stage: stageLabel(nearStage.stage) }, lo)}</Muted> : null}

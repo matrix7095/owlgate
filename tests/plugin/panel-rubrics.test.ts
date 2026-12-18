@@ -104,10 +104,9 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
     expect(stats.maxStageTokens).toBe(400);
     expect(stats.overBudget).toBe(false);
 
-    expect(stats.maxStage).toBe("review");
     expect(stats.byStage.map((s) => s.stage)).toEqual(["review", "plan"]);
-    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "en")).toBe("4 active · Review 400/800 tok");
-    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "zh-CN")).toBe("4 条启用 · 审查 400/800 tok");
+    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "en")).toBe("4 active · 800 tok cap per stage");
+    expect(formatRubricsSectionSummary(SAMPLE_CATALOG, base, "zh-CN")).toBe("4 条启用 · 每阶段上限 800 tok");
 
     const edited = {
       ...base,
