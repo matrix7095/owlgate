@@ -223,6 +223,7 @@ const CATALOG = {
   guidance_updated: ["Agent setup updated", "已更新 Agent 接入"],
   header_host_follow: ["Follow active workspace", "跟随当前活动工作区"],
   header_host_select_label: ["Host", "主机"],
+  header_host_this_device: ["This device", "本机"],
   header_refresh_tip: ["Refresh current host status", "刷新当前主机状态"],
   header_settings_back_tip: ["Back to timeline", "返回时间线"],
   header_settings_open_tip: ["Open settings", "打开设置"],

@@ -21,7 +21,7 @@ describe("host select", () => {
     const h = mount();
     try {
       h.setup(); await h.flush();
-      expect(labels(h)).toEqual(["Local · Follow active workspace", "Local (MBP14)", "Gcp", "BuildPC", "WinNas · Offline"]);
+      expect(labels(h)).toEqual(["Local · Follow active workspace", "MBP14 · This device · Current", "Gcp", "BuildPC", "WinNas · Offline"]);
       expect(shownHost(h.Panel())).toBe("Local · Follow active workspace");
     } finally { h.dispose(); }
   });
@@ -31,7 +31,7 @@ describe("host select", () => {
     try {
       h.setup(); await h.flush();
       const before = h.requestsSent.filter((r) => r.method === "v1.snapshot").length;
-      pickHostRow(h, "Local"); await h.flush();
+      pickHostRow(h, "MBP14"); await h.flush();
       expect(h.requestsSent.filter((r) => r.method === "v1.snapshot")).toHaveLength(before);
       expect(hostSelect(h.Panel()).props["value"]).toBe("local");
       expect(labels(h)[0]).toBe("Follow active workspace");
@@ -39,7 +39,19 @@ describe("host select", () => {
       pickHostRow(h, "follow"); await h.flush();
       expect(h.requestsSent.filter((r) => r.method === "v1.workspaceHost")).toHaveLength(lookups + 1);
       pickHostRow(h, "Gcp"); await h.flush();
-      expect(shownHost(h.Panel())).toBe("Gcp");
+      expect(shownHost(h.Panel())).toBe("Gcp · Current");
+      expect(labels(h)).toContain("MBP14 · This device");
+    } finally { h.dispose(); }
+  });
+
+  it("marks this device and the current host in Chinese, and moves Current after pinning a remote host", async () => {
+    const sc = loadPanelCheckScenarios()["host_menu"]!;
+    const h = mountPanel({ locale: "zh-CN", requests: sc.requests!, initialStorage: sc.storage! });
+    try {
+      h.setup(); await h.flush();
+      expect(labels(h).slice(0, 2)).toEqual(["本地 · 跟随当前活动工作区", "MBP14 · 本机 · 当前"]);
+      pickHostRow(h, "Gcp"); await h.flush();
+      expect(labels(h).slice(0, 3)).toEqual(["跟随当前活动工作区", "MBP14 · 本机", "Gcp · 当前"]);
     } finally { h.dispose(); }
   });
 
@@ -51,7 +63,7 @@ describe("host select", () => {
       expect(hostSelect(h.Panel()).props["value"]).toBe("@follow");
       h.press(findNodes(h.render(), (n) => n.type === "Button" && n.props["tone"] === "warning" && n.props["variant"] === "outline")[0]!);
       await h.flush();
-      expect(shownHost(h.Panel())).toBe("Gcp");
+      expect(shownHost(h.Panel())).toBe("Gcp · Current");
     } finally { h.dispose(); }
   });
 
@@ -62,7 +74,7 @@ describe("host select", () => {
     } });
     try {
       failing.setup(); await failing.flush();
-      expect(hostOptions(failing.Panel()).find((o) => o.value === "local")!.label).not.toContain("Sync failed");
+      expect(hostOptions(failing.Panel()).find((o) => o.value === "local")!.label).toBe("Local · Current");
     } finally { failing.dispose(); }
   });
 });

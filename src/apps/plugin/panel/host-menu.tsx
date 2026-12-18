@@ -22,13 +22,19 @@ export function HostSelect({ hosts, hostId, follow, locale, onFollow, onPin }: {
   const followText = m.header_host_follow({}, lo);
   const current = hosts.find((h) => h.hostId === hostId);
   const options = [
-    // The closed control shows the selected label, so while following it still names the host.
     { value: FOLLOW_VALUE, label: follow ? `${formatLocalHostLabel(hostId, current?.label, locale, true)} · ${followText}` : followText },
     ...hosts.map((host) => {
-      const name = formatLocalHostLabel(host.hostId, host.label, locale);
-      // The current host's problem is already in the header status chip beside the control.
-      const status = host.hostId === hostId ? null : otherHostStatus(host, locale);
-      return { value: host.hostId, label: status?.tone === "warning" ? `${name} · ${status.text}` : name };
+      const isCurrent = host.hostId === hostId, isLocal = host.hostId === "local";
+      const full = formatLocalHostLabel(host.hostId, host.label, locale);
+      const name = (isLocal && /^.+?\s*[（(](.+)[）)]$/.exec(full)?.[1]) || full;
+      const status = isCurrent ? null : otherHostStatus(host, locale);
+      const parts = [
+        name,
+        ...(isLocal && name !== m.common_local({}, lo) ? [m.header_host_this_device({}, lo)] : []),
+        ...(isCurrent ? [m.common_current({}, lo)] : []),
+        ...(status?.tone === "warning" ? [status.text] : []),
+      ];
+      return { value: host.hostId, label: parts.join(" · ") };
     }),
   ];
   return (

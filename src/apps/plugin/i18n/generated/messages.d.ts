@@ -223,6 +223,7 @@ export declare const m: {
   readonly guidance_updated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_host_follow: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_host_select_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly header_host_this_device: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_refresh_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_settings_back_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_settings_open_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;

@@ -252,6 +252,7 @@
   "guidance_update_failed": "Failed to update Agent setup",
   "guidance_updated": "Agent setup updated",
   "header_host_follow": "Follow active workspace",
+  "header_host_this_device": "This device",
   "header_host_select_label": "Host",
   "header_refresh_tip": "Refresh current host status",
   "header_settings_open_tip": "Open settings",

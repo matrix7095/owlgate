@@ -45,7 +45,7 @@ it("protects a dirty draft on manual host switch and never saves to the new host
     expect(shown()).toBe("本地 · 跟随当前活动工作区");
     pickHostRow(h, "Gcp");
     h.press(confirm()[0]!); await h.flush();
-    expect(shown()).toBe("Gcp");
+    expect(shown()).toBe("Gcp · 当前");
     expect(h.requestsSent.some(r => r.method === "v1.config.save")).toBe(false);
   } finally { h.dispose(); }
 });
@@ -60,7 +60,7 @@ it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the na
     const panel = h.render("host label");
     const label = locale === "en" ? "Local" : "本地";
     expect(shownHost(panel)).toMatch(new RegExp(`^${label} · `));
-    expect(hostOptions(panel).map((o) => o.label)).toContain(label + " (BuildPC)");
+    expect(hostOptions(panel).map((o) => o.label)).toContain(`BuildPC · ${locale === "en" ? "This device · Current" : "本机 · 当前"}`);
   } finally { h.dispose(); }
 });
 

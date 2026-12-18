@@ -252,6 +252,7 @@
   "guidance_update_failed": "更新 Agent 接入失败",
   "guidance_updated": "已更新 Agent 接入",
   "header_host_follow": "跟随当前活动工作区",
+  "header_host_this_device": "本机",
   "header_host_select_label": "主机",
   "header_refresh_tip": "刷新当前主机状态",
   "header_settings_open_tip": "打开设置",
