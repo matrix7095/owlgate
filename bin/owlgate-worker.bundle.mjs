@@ -7747,8 +7747,10 @@ var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cr
   timeout_minutes: 30,
   max_concurrent_per_agent: 2,
   generated_paths: []
-};
-var resolveCrossFamilyConfig = (policy) => ({
+}, DEFAULT_ORACLE_CONFIG = { plan_max_rounds: 2, confirm_plans: !1 }, resolveOracleConfig = (policy) => ({
+  plan_max_rounds: policy.oracle?.plan_max_rounds ?? DEFAULT_ORACLE_CONFIG.plan_max_rounds,
+  confirm_plans: policy.oracle?.confirm_plans ?? DEFAULT_ORACLE_CONFIG.confirm_plans
+}), resolveCrossFamilyConfig = (policy) => ({
   reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
   oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle
 }), resolveReviewConfig = (policy) => {
@@ -9373,6 +9375,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   guidance_update_failed: ["Failed to update Agent setup", "\u66F4\u65B0 Agent \u63A5\u5165\u5931\u8D25"],
   guidance_updated: ["Agent setup updated", "\u5DF2\u66F4\u65B0 Agent \u63A5\u5165"],
   header_host_follow: ["Follow active workspace", "\u8DDF\u968F\u5F53\u524D\u6D3B\u52A8\u5DE5\u4F5C\u533A"],
+  header_host_group_follow: ["Follow \xB7 switches with the Orca workspace", "\u81EA\u52A8\u8DDF\u968F \xB7 \u968F Orca \u5DE6\u680F\u7684\u5DE5\u4F5C\u533A\u5207\u6362\u4E3B\u673A"],
+  header_host_group_pinned: ["Pinned \xB7 stays when you switch workspaces", "\u56FA\u5B9A\u4E3B\u673A \xB7 \u5207\u6362\u5DE5\u4F5C\u533A\u65F6\u4E0D\u53D8"],
   header_host_select_label: ["Host", "\u4E3B\u673A"],
   header_host_this_device: ["This device", "\u672C\u673A"],
   header_refresh_tip: ["Refresh current host status", "\u5237\u65B0\u5F53\u524D\u4E3B\u673A\u72B6\u6001"],
@@ -9560,6 +9564,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   rubrics_meta_paths_nondiff: ["Paths: ignored on Plan/Decide", "\u8DEF\u5F84\uFF1A\u65B9\u6848\u4E0E\u51B3\u7B56\u9636\u6BB5\u4E0D\u6309\u8DEF\u5F84\u8FC7\u6EE4"],
   rubrics_meta_roles_tokens: ["Roles: {roles} \xB7 {tokens} tok", "\u89D2\u8272\uFF1A{roles} \xB7 {tokens} tok"],
   rubrics_meta_source: ["Source: {path}", "\u6765\u6E90\uFF1A{path}"],
+  rubrics_near_budget: ["{stage} is near the per-stage cap; adding rubrics there trims advisory ones", "{stage}\u9636\u6BB5\u63A5\u8FD1\u5355\u9636\u6BB5\u4E0A\u9650\uFF0C\u518D\u52A0\u51C6\u5219\u4F1A\u88C1\u6389\u63D0\u9192\u7EA7\u51C6\u5219"],
   rubrics_new_create: ["Create", "\u521B\u5EFA"],
   rubrics_new_placeholder: ["Rubric ID (e.g. sql-safety)", "\u51C6\u5219\u540D\u79F0\uFF08\u5982 sql-safety\uFF09"],
   rubrics_new_template: ["+ New rubric template", "+ \u65B0\u5EFA\u51C6\u5219\u6A21\u677F"],
@@ -9576,7 +9581,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   rubrics_stage_decide: ["Decide", "\u51B3\u7B56"],
   rubrics_stage_plan: ["Plan", "\u65B9\u6848"],
   rubrics_stage_review: ["Review", "\u5BA1\u67E5"],
-  rubrics_summary: ["{active} active \xB7 {tokens}/{max} tok", "{active} \u542F\u7528 \xB7 {tokens}/{max} tok"],
+  rubrics_summary: ["{active} active \xB7 {max} tok cap per stage", "{active} \u6761\u542F\u7528 \xB7 \u6BCF\u9636\u6BB5\u4E0A\u9650 {max} tok"],
   rubrics_summary_empty: ["None active \xB7 0/{max} tok", "\u672A\u542F\u7528 \xB7 0/{max} tok"],
   rubrics_title: ["Rubrics", "\u51C6\u5219"],
   scope_host: ["Host", "\u673A\u5668"],
@@ -9618,6 +9623,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   settings_cand_unavail_renewal: ["Login renewal due", "\u767B\u5F55\u51ED\u8BC1\u9700\u5237\u65B0"],
   settings_cand_unavail_signed_out: ["Not signed in", "\u672A\u767B\u5F55"],
   settings_clear_overrides: ["Clear overrides", "\u6E05\u9664\u8986\u76D6"],
+  settings_confirm_plans_cli_old: ["Upgrade the CLI on {host} to change this here.", "{host} \u7684 CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u5347\u7EA7\u540E\u624D\u80FD\u5728\u8FD9\u91CC\u5207\u6362\u3002"],
+  settings_confirm_plans_desc: ['Agents show you each plan and wait for your approval before editing. You can also say "show me the plan first" in the conversation.', "\u4EE3\u7406\u6539\u4EE3\u7801\u524D\uFF0C\u65B9\u6848\u5148\u4EA4\u7ED9\u4F60\u786E\u8BA4\u3002\u4E5F\u53EF\u4EE5\u5728\u5BF9\u8BDD\u91CC\u8BF4\u201C\u5148\u51FA\u65B9\u6848\u201D\u6765\u5F00\u5173\u3002"],
+  settings_confirm_plans_label: ["Confirm plans before edits", "\u5148\u51FA\u65B9\u6848\uFF0C\u7B49\u6211\u786E\u8BA4"],
   settings_discard_btn: ["Discard", "\u653E\u5F03\u4FEE\u6539"],
   settings_discard_prompt: ["Unsaved edits in current scope. Discard?", "\u5F53\u524D\u8303\u56F4\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u653E\u5F03\u4FEE\u6539\uFF1F"],
   settings_editing_repo: ["Editing: {name}", "\u5F53\u524D\u7F16\u8F91\uFF1A{name}"],
@@ -10084,7 +10092,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.11.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.11.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10662,7 +10670,8 @@ function patchedPolicyKeys(patch) {
     ...Object.keys(patch.quota?.agents ?? {}).map((ag) => `quota.agents.${ag}`),
     ...Object.keys(patch.delegation ?? {}).map((k) => `delegation.${k}`),
     ...patch.rubrics?.max_tokens_per_stage !== void 0 ? ["rubrics.max_tokens_per_stage"] : [],
-    ...Object.keys(patch.rubrics?.items ?? {}).map((id) => `rubrics.items.${id}`)
+    ...Object.keys(patch.rubrics?.items ?? {}).map((id) => `rubrics.items.${id}`),
+    ...Object.keys(patch.oracle ?? {}).map((k) => `oracle.${k}`)
   ];
 }
 function mergePolicySavePatch(base, next) {
@@ -10676,6 +10685,7 @@ function mergePolicySavePatch(base, next) {
     ...next.review ? { review: { ...base.review ?? {}, ...next.review } } : {},
     ...next.cross_family ? { cross_family: { ...base.cross_family ?? {}, ...next.cross_family } } : {},
     ...next.roles ? { roles: { ...base.roles ?? {}, ...next.roles } } : {},
+    ...next.oracle ? { oracle: { ...base.oracle ?? {}, ...next.oracle } } : {},
     ...mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {},
     ...mergedDelegation ? { delegation: mergedDelegation } : {},
     ...mergedRubrics ? { rubrics: mergedRubrics } : {}
@@ -15407,6 +15417,7 @@ function policyObjectToSummaryView(policy, source, path, locale = DEFAULT_LOCALE
       max_tokens_per_stage: resolvedRubrics.maxTokensPerStage,
       items: resolvedRubrics.items
     },
+    oracle: { confirm_plans: resolveOracleConfig(policy).confirm_plans },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
@@ -15423,6 +15434,7 @@ var emptyPolicySummary = (source, path, error) => ({
   review: { ...DEFAULT_REVIEW_CONFIG },
   quota: { agents: {} },
   rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} },
+  oracle: { confirm_plans: !1 },
   oracleCandidates: [],
   reviewerCandidates: [],
   rules: []
@@ -16706,6 +16718,7 @@ function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
     quota: { agents: quotaAgents },
     ...mergedDelegation ? { delegation: mergedDelegation } : {},
     ...mergedRubrics ? { rubrics: mergedRubrics } : {},
+    oracle: { confirm_plans: pick("oracle.confirm_plans", repoPol.oracle?.confirm_plans, globalPol.oracle?.confirm_plans) ?? !1 },
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules)
