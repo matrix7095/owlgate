@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 const HELD_POLICY_LOCKS = new Set<string>();
 const LOCK_STALE_MS = 30_000, LOCK_MAX_ATTEMPTS = 25, LOCK_RETRY_WAIT_MS = 20, SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-const sleepSyncMs = (ms: number): void => { try { Atomics.wait(SLEEP_BUF, 0, 0, ms); } catch { const end = Date.now() + ms; while (Date.now() < end) {} } };
+export const sleepSyncMs = (ms: number): void => { try { Atomics.wait(SLEEP_BUF, 0, 0, ms); } catch { const end = Date.now() + ms; while (Date.now() < end) {} } };
 const isPidAlive = (pid: number): boolean => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException)?.code === "EPERM"; } };
 function readLockOwner(lockPath: string): { readonly pid?: number; readonly token?: string } | null {
   try { const p = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown; token?: unknown }; return { ...(typeof p.pid === "number" ? { pid: p.pid } : {}), ...(typeof p.token === "string" ? { token: p.token } : {}) }; } catch { return null; }
@@ -27,7 +27,8 @@ export function withPolicyFileLocks<T>(
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
         try { fd = openSync(lockPath, "wx"); writeSync(fd, JSON.stringify({ pid: process.pid, token })); break; }
         catch (err) {
-          if (fd !== null) { try { closeSync(fd); } catch {} fd = null; }
+          // A lock we created but could not stamp would otherwise block every writer until it goes stale.
+          if (fd !== null) { try { closeSync(fd); } catch {} fd = null; try { rmSync(lockPath, { force: true }); } catch {} }
           if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return { ok: false, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
           try { if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) { const owner = readLockOwner(lockPath); if (owner?.pid === undefined || !isPidAlive(owner.pid)) { rmSync(lockPath, { force: true }); continue; } } } catch { continue; }
           if (attempt + 1 < LOCK_MAX_ATTEMPTS) sleepSyncMs(LOCK_RETRY_WAIT_MS);

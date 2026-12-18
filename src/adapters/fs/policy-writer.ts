@@ -10,7 +10,7 @@ import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.j
 import { resolveRubricsConfig } from "../../kernel/rubrics.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import { isPlainObject } from "../../kernel/utils.js";
-import { withPolicyFileLocks } from "./file-lock.js";
+import { sleepSyncMs, withPolicyFileLocks } from "./file-lock.js";
 import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
 export type WritablePolicyScope = "global" | "repo";
@@ -80,7 +80,7 @@ function checkExpectedHashValue(filePath: string, actual: string | null, expectH
 
 function ensureRepoBackupExcluded(repoRoot: string): void {
   try {
-    const excludePath = resolve(repoRoot, execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
+    const excludePath = resolve(repoRoot, execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 15_000 }).trim());
     mkdirSync(dirname(excludePath), { recursive: true });
     const existing = existsSync(excludePath) ? readFileSync(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
@@ -92,6 +92,8 @@ function ensureRepoBackupExcluded(repoRoot: string): void {
 const excludeCallbackFor = (repoRoot?: string) =>
   repoRoot ? (target: string) => { if (target === resolve(join(repoRoot, POLICY_REL_PATH))) ensureRepoBackupExcluded(repoRoot); } : undefined;
 
+const RENAME_RETRY_WAITS_MS = [25, 50, 100, 200] as const;
+
 function writePolicyFileAtomic(filePath: string, content: string, repoRootForExclude?: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
   let mode: number | null = null;
@@ -101,13 +103,18 @@ function writePolicyFileAtomic(filePath: string, content: string, repoRootForExc
     if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
   }
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmpPath, content, mode !== null ? { encoding: "utf8", mode } : "utf8"); tryChmod(tmpPath, mode);
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { renameSync(tmpPath, filePath); return; }
-    catch (err) { lastErr = err; const code = (err as NodeJS.ErrnoException)?.code; if (code !== "EPERM" && code !== "EBUSY") break; }
-  }
-  rmSync(tmpPath, { force: true }); throw lastErr;
+  try {
+    writeFileSync(tmpPath, content, mode !== null ? { encoding: "utf8", mode } : "utf8"); tryChmod(tmpPath, mode);
+    // Windows virus scanners and indexers briefly hold freshly written files; give them time to let go.
+    for (let attempt = 0; ; attempt++) {
+      try { renameSync(tmpPath, filePath); return; }
+      catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if ((code !== "EPERM" && code !== "EBUSY") || attempt >= RENAME_RETRY_WAITS_MS.length) throw err;
+        sleepSyncMs(RENAME_RETRY_WAITS_MS[attempt]!);
+      }
+    }
+  } catch (err) { try { rmSync(tmpPath, { force: true }); } catch {} throw err; }
 }
 
 function normalizeWrittenLayer(obj: Record<string, unknown>): Record<string, unknown> {
