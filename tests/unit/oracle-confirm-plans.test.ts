@@ -129,6 +129,7 @@ describe("oracle plan with confirm_plans", () => {
     expect(p.specs).toHaveLength(specsBefore);
     expect(p.caseStatus(id)).toBe("approve");
     const confirmedWhy = await p.cli("why", askedSha);
+    expect(confirmedWhy.output.data).toEqual(expect.objectContaining({ caseId: id, round: 1, caseStatus: "approve" }));
     expect(confirmedWhy.output.data?.["pendingConfirmation"]).toBeUndefined();
     expect(String(confirmedWhy.output.data?.["summary"])).not.toContain("waiting for the owner");
 

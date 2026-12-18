@@ -336,7 +336,6 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       } else if (!byId && c.kind === "plan") {
         status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : planResult === "ASK_OWNER" ? "human" : "unknown";
       }
-      // The case, not the looked-up round, decides: a historical round stays pending after the owner confirms.
       const pendingConfirmation = c.kind === "plan" && c.status === "human" && result?.["confirm_pending"] === true;
       const headSha = r?.headSha ?? c.lastReviewedSha;
       const riskDetails = extractRoundRiskDetails(result);
