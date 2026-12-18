@@ -47,7 +47,7 @@ describe("confirm-plans switch in the settings panel", () => {
 });
 
 const ZH_LABEL = "改代码前确认方案";
-const openSettings = async (opts: { host?: string; cli?: string; scope?: string; policy?: (p: PolicySummaryView) => PolicySummaryView; catalog?: readonly RubricCatalogItemView[]; afterUnset?: (p: PolicySummaryView) => PolicySummaryView } = {}) => {
+const openSettings = async (opts: { host?: string; cli?: string; scope?: string; policy?: (p: PolicySummaryView) => PolicySummaryView; catalog?: readonly RubricCatalogItemView[]; afterUnset?: (p: PolicySummaryView) => PolicySummaryView; createTemplate?: () => Promise<unknown> } = {}) => {
   const sc = loadPanelCheckScenarios()["settings_policy"]!;
   const base = sc.requests!["v1.snapshot"] as V1PanelSnapshot;
   const shown = (sc.requests!["v1.config.show"] as { policy: PolicySummaryView }).policy;
@@ -61,6 +61,7 @@ const openSettings = async (opts: { host?: string; cli?: string; scope?: string;
     initialStorage: { ...sc.storage, ...(opts.scope ? { settingsScope: opts.scope } : {}) },
     requests: {
       ...sc.requests, "v1.snapshot": snap,
+      ...(opts.createTemplate ? { "v1.rubrics.createTemplate": opts.createTemplate } : {}),
       "v1.config.show": () => ({ ok: true, scope: "repo", policy: current }),
       ...(opts.afterUnset ? { "v1.config.unset": () => { current = opts.afterUnset!(shown); return { ok: true, policy: current, snapshot: snap() }; } } : {}),
     },
@@ -124,6 +125,29 @@ describe("confirm-plans switch, mounted", () => {
       select(h, "Oracle");
       expect(collectText(section(h))).not.toContain("先出方案");
       expect(h.requestsSent.some((r) => r.method === "v1.config.save")).toBe(false);
+    } finally { h.dispose(); }
+  });
+
+  it("keeps the new scope's tab, details and input when a template reply arrives late", async () => {
+    const reply = Promise.withResolvers<{ ok: boolean }>();
+    const h = await openSettings({ scope: "/repo", catalog: SEVEN, createTemplate: () => reply.promise });
+    const input = () => findNodes(section(h), (n) => n.type === "Input")[0]!;
+    try {
+      select(h, "+ 新建准则模板");
+      h.change(input(), "old-rule");
+      select(h, "创建");
+      expect(h.requestsSent.some((r) => r.method === "v1.rubrics.createTemplate")).toBe(true);
+      h.press(findNodes(view2(h), (n) => n.type === "Button" && collectText(n) === "全局默认")[0]!);
+      await h.flush();
+      select(h, "Oracle");
+      h.press(findNodes(section(h), (n) => n.type === "IconButton" && n.props["label"] === "方案确认说明")[0]!);
+      select(h, "+ 新建准则模板");
+      h.change(input(), "new-rule");
+      reply.resolve({ ok: true });
+      await h.flush();
+      expect(confirmSwitch(view2(h))).toBeDefined();
+      expect(collectText(section(h))).toContain("先出方案");
+      expect(input().props["value"]).toBe("new-rule");
     } finally { h.dispose(); }
   });
 

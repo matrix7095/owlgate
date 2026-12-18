@@ -436,6 +436,7 @@ export declare const m: {
   readonly rubrics_stage_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_summary: (params: { readonly active: string | number; readonly confirmation: string | number }, opts?: I18nOptions) => string;
   readonly rubrics_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly rubrics_unknown_role: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_usage: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_usage_note: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly scope_host: (params?: Record<string, never>, opts?: I18nOptions) => string;

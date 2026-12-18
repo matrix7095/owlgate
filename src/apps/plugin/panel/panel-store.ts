@@ -123,6 +123,7 @@ export function scopedRubricsView(hostId: string, scope: string) {
   };
   return {
     view: current(),
+    isCurrentScope: () => curHost() === hostId && resolveActiveScope(curScopeRaw(), readDisplayedSnapshot(), hostId, false).scopeKey === scope,
     readNewSlug: () => current().newSlug,
     updateView: (patch: Partial<RubricsView>) => set(rubricsViewAtom, { key, view: { ...current(), ...patch } }),
   };

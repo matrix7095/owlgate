@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import {
   computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay,
@@ -71,7 +72,7 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
     const base = normalizeRubricsDraft({ max_tokens_per_stage: 800, items: {} });
     const hint = (review: number, plan: number) => formatRubricsBudgetHint(computeRubricsBudgetSummary([
       { ...SAMPLE_CATALOG[0]!, estimatedTokens: review }, { ...SAMPLE_CATALOG[2]!, estimatedTokens: plan },
-      SAMPLE_CATALOG[3]!, // 110 tokens in both stages
+      SAMPLE_CATALOG[3]!,
     ], base), "zh-CN");
     expect(hint(609, 0)).toBeNull();
     expect(hint(610, 620)).toBe("审查、方案用量接近上限");
@@ -261,12 +262,26 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
       }
     }
 
-    const remoteSnap = makeSnapshot("env:Gcp");
+    const parsed = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp", hosts: [],
+      ops: {
+        listRepos: async () => [],
+        runRemote: async () => ({ ok: true, output: {
+          ok: true, schema_version: 1, protocol_version: 1, command: "status",
+          data: { rubricsCatalog: [
+            { id: "repo/missing", namespace: "repo" },
+            { id: "repo/unknown", namespace: "repo", roles: ["future"] },
+            SAMPLE_CATALOG[3],
+          ] },
+        } }),
+      },
+    });
+    const remoteSnap = { ...makeSnapshot("env:Gcp"), rubricsCatalog: parsed.rubricsCatalog ?? [] };
     const remote = mountPanel({
       requests: {
         "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" }),
         "v1.snapshot": () => remoteSnap,
-        "v1.config.show": (p: unknown) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: BASE_POLICY, rubricsCatalog: SAMPLE_CATALOG }),
+        "v1.config.show": (p: unknown) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: BASE_POLICY, rubricsCatalog: remoteSnap.rubricsCatalog }),
         "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
         "v1.quotas.list": () => ({ ok: true, hostId: "env:Gcp", agents: [] }),
       },
@@ -285,6 +300,12 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
       );
       expect(remoteCreateBtns).toHaveLength(0);
       expect(collectText(remoteRubrics)).toContain("Available on local host only");
+      expect(collectText(remoteRubrics)).toContain("Unknown role");
+      remote.press(findNodes(remoteRubrics, (n) => n.type === "Button" && collectText(n) === "Shared")[0]!);
+      const shared = remote.render("rubrics:shared");
+      for (const id of ["repo/missing", "repo/unknown", "repo/adr-discipline"]) {
+        expect(findNodes(shared, (n) => n.type === "List" && n.props["label"] === `rubric:${id}`)).toHaveLength(1);
+      }
     } finally {
       remote.dispose();
     }

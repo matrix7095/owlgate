@@ -204,14 +204,15 @@ export function formatRubricTitleById(
 
 export type RubricGroup = "reviewer" | "oracle" | "shared";
 
-export function groupRubricsCatalog(catalog: readonly RubricCatalogItemView[]): Record<RubricGroup, RubricCatalogItemView[]> {
-  const groups: Record<RubricGroup, RubricCatalogItemView[]> = { reviewer: [], oracle: [], shared: [] };
+export function groupRubricsCatalog(catalog: readonly RubricCatalogItemView[]) {
+  const groups: Record<RubricGroup | "unassigned", RubricCatalogItemView[]> = { reviewer: [], oracle: [], shared: [], unassigned: [] };
   for (const item of catalog) {
     const reviewer = item.roles.includes("reviewer");
     const oracle = item.roles.includes("oracle");
     if (reviewer && oracle) groups.shared.push(item);
     else if (reviewer) groups.reviewer.push(item);
     else if (oracle) groups.oracle.push(item);
+    else groups.unassigned.push(item);
   }
   return groups;
 }

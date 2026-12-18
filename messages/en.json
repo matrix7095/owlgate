@@ -874,6 +874,7 @@
   "rubrics_shared": "Shared",
   "rubrics_group_shared": "Applies to both Reviewer and Oracle",
   "rubrics_empty_group": "No rubrics in this group",
+  "rubrics_unknown_role": "Unknown role",
   "rubrics_usage": "Usage details",
   "rubrics_at_budget": "{stage} at limit",
   "rubrics_usage_note": "Over the limit, advisory rubrics may be skipped. Blocking rubrics stay active.",

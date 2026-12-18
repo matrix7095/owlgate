@@ -28,6 +28,7 @@ export function RubricsSection(p: {
   readonly renderSourceBadgeOrReset: (keys: readonly string[], disabled: boolean) => OrcaNode;
   readonly readLatestRubrics: () => RubricsDraftState;
   readonly readNewSlug: () => string;
+  readonly isCurrentScope: () => boolean;
   readonly patchDraft: (update: Partial<DraftState>) => void;
   readonly applySnapshot: (snap: V1PanelSnapshot) => void;
   readonly setNotice: (notice: NoticeView) => void;
@@ -40,7 +41,8 @@ export function RubricsSection(p: {
   } = p;
   const { group, expandedId, newOpen, newSlug } = view;
   const lo = { locale };
-  const items = groupRubricsCatalog(rubricsCatalog)[group];
+  const groups = groupRubricsCatalog(rubricsCatalog);
+  const items = groups[group];
   const duplicateCustomSlugs = findDuplicateCustomRubricSlugs(rubricsCatalog);
   const rubricStats = computeRubricsBudgetSummary(rubricsCatalog, rubricsDraft);
   const isLocalHost = hostId === "local";
@@ -72,6 +74,7 @@ export function RubricsSection(p: {
     const isOpen = expandedId === item.id;
     const display = formatRubricDisplay(item, locale, duplicateCustomSlugs);
     const stagesText = item.stages.map(stageLabel).join(" · ");
+    const roles = item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · ") || m.rubrics_unknown_role({}, lo);
     const effPaths = getEffectiveRubricPaths(rubricsDraft, item);
     const isRepoOverridden = !isGlobalScope && fieldSources?.[`rubrics.items.${item.id}`] === "repo";
     const detailMetaParts = [
@@ -125,7 +128,7 @@ export function RubricsSection(p: {
                 <Grow><Code>{item.id}</Code></Grow>
                 {!isGlobalScope ? <NoShrink>{renderSourceBadgeOrReset([`rubrics.items.${item.id}`], locked)}</NoShrink> : null}
               </SplitRow>
-              <Muted>{`${m.rubrics_meta_roles_tokens({ roles: item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · "), tokens: String(item.estimatedTokens) }, lo)}${detailMetaParts.length > 1 ? ` · ${detailMetaParts.slice(0, -1).join(" · ")}` : ""}`}</Muted>
+              <Muted>{`${m.rubrics_meta_roles_tokens({ roles, tokens: String(item.estimatedTokens) }, lo)}${detailMetaParts.length > 1 ? ` · ${detailMetaParts.slice(0, -1).join(" · ")}` : ""}`}</Muted>
               <SplitRow>
                 <Grow><Muted>{m.rubrics_meta_source({ path: item.sourcePath }, lo)}</Muted></Grow>
                 {item.namespace !== "owlgate" ? (
@@ -178,6 +181,13 @@ export function RubricsSection(p: {
             </>
           ) : <Muted>{group === "shared" ? m.rubrics_group_shared({}, lo) : m.rubrics_group_reviewer({}, lo)}</Muted>}
           {items.length ? items.map(renderRubricRow) : <Muted>{m.rubrics_empty_group({}, lo)}</Muted>}
+          {groups.unassigned.length ? (
+            <>
+              <Separator />
+              <Muted>{m.rubrics_unknown_role({}, lo)}</Muted>
+              {groups.unassigned.map(renderRubricRow)}
+            </>
+          ) : null}
           <Separator />
           <List label={m.rubrics_usage({}, lo)}>
             <ListItem current={view.usageOpen} onPress={() => updateView({ usageOpen: !view.usageOpen })}>
@@ -222,10 +232,12 @@ export function RubricsSection(p: {
                   onPress={() => {
                     const slug = readNewSlug().trim();
                     if (!slug) return;
+                    const stillEditing = () => p.isCurrentScope() && readNewSlug().trim() === slug;
                     void plugin.request<{ readonly ok: boolean; readonly id?: string; readonly error?: string; readonly snapshot?: V1PanelSnapshot }>(
                       "v1.rubrics.createTemplate",
                       { hostId, repoRoot: activeRepoScopeKey, slug, locale },
                     ).then((res) => {
+                      if (!stillEditing()) return;
                       if (res?.ok) {
                         updateView({ newSlug: "", newOpen: false });
                         if (res.snapshot) applySnapshot(res.snapshot);
@@ -234,6 +246,7 @@ export function RubricsSection(p: {
                         setNotice({ tone: "danger", text: res?.error ?? m.common_operation_failed({}, lo) });
                       }
                     }).catch((err) => {
+                      if (!stillEditing()) return;
                       setNotice({ tone: "danger", text: err instanceof Error ? err.message : m.common_operation_failed({}, lo) });
                     });
                   }}

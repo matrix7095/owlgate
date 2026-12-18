@@ -874,6 +874,7 @@
   "rubrics_shared": "共用",
   "rubrics_group_shared": "同时用于 Reviewer 和 Oracle",
   "rubrics_empty_group": "本组暂无准则",
+  "rubrics_unknown_role": "角色未知",
   "rubrics_usage": "用量详情",
   "rubrics_at_budget": "{stage}用量达到上限",
   "rubrics_usage_note": "超过上限时，系统会保留阻断准则，部分提醒准则可能不生效。",

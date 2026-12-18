@@ -436,6 +436,7 @@ const CATALOG = {
   rubrics_stage_review: ["Review", "审查"],
   rubrics_summary: ["{active} active · {confirmation}", "{active} 条启用 · {confirmation}"],
   rubrics_title: ["Rubrics", "准则"],
+  rubrics_unknown_role: ["Unknown role", "角色未知"],
   rubrics_usage: ["Usage details", "用量详情"],
   rubrics_usage_note: ["Over the limit, advisory rubrics may be skipped. Blocking rubrics stay active.", "超过上限时，系统会保留阻断准则，部分提醒准则可能不生效。"],
   scope_host: ["Host", "机器"],
