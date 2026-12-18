@@ -49,6 +49,14 @@ describe("large full-review reading", () => {
     }
   });
 
+  it("maps the reading order to original indices across groups without copying filenames into hints", () => {
+    const names = ["index.ts", "app.ts", "tests/run.ts", "docs/help.md", "config.json"];
+    const output = spec(names.map((name, i) => section(name, i === 1 ? 18_000 : 35)).join(""), names);
+    expect(output).toContain("entry points 1; other 2; tests 3; docs 4; config/contracts 5");
+    expect(output).toContain("Read batches in order: 1 / 2 / 3,4,5.");
+    expect(spec(large, names)).not.toContain("Read batches");
+  });
+
   it("includes deletion and mode changes in the reading order", () => {
     const del = "diff --git a/b b/b\ndeleted file mode 100644\n--- a/b\n+++ /dev/null\n@@ -1 +0,0 @@\n-b\n";
     const mode = "diff --git a/c b/c\nold mode 100644\nnew mode 100755\n";

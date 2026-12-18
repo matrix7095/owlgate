@@ -78,7 +78,7 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
   it("ignores paths deterministically on non-diff plan/decide stages, skips advisory on Round 2+, and checks token budget", () => {
     const builtin = loadBuiltinRubrics();
     expect(builtin.warnings).toEqual([]);
-    expect(builtin.docs).toHaveLength(5);
+    expect(builtin.docs).toHaveLength(6);
 
     const adrDoc = validateRubricDocument(
       {

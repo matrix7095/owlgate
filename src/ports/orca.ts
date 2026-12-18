@@ -225,6 +225,7 @@ export interface OrcaPort {
   listAgents(worktree?: string): Promise<readonly OrcaWorktreeAgent[]>;
   listRateLimits?(): Promise<readonly OrcaAgentQuotaSnapshot[]>;
   workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult>;
+  workerSucceeded?(dispatchId: string): Promise<boolean>;
   workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult>;
   sendMessage(req: OrcaSendMessageRequest): Promise<OrcaSendMessageResult>;
   readInbox(terminal: string): Promise<readonly OrcaInboxMessage[]>;

@@ -180,7 +180,7 @@ export function computeReviewerQualitySummary(
       const verdict = parsed?.["verdict"];
       const isVerdict = verdict === "PASS" || verdict === "BLOCK";
       if (isVerdict) validVerdictRounds.push({ round: r.round, verdict });
-      if ((r.agent || isVerdict) && r.endedAt) {
+      if ((r.agent || isVerdict) && r.endedAt && !parsed?.["recovered_from"]) {
         const startMs = Date.parse(r.startedAt), endMs = Date.parse(r.endedAt);
         if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
           timedDurations.push(endMs - startMs);

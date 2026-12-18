@@ -51,13 +51,14 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
     }
   });
 
-  it("loads all 5 built-in rubrics + dogfooding repo/adr-discipline within token budget without leaking skill trigger names", () => {
+  it("loads the built-in rubrics + dogfooding repo/adr-discipline within token budget without leaking skill trigger names", () => {
     const builtin = loadBuiltinRubrics();
     expect(builtin.warnings).toEqual([]);
     expect(builtin.docs.map((d) => d.id).sort()).toEqual([
       "owlgate/oracle-decide-premortem",
       "owlgate/oracle-plan-sharpen",
       "owlgate/responsibility-ledger",
+      "owlgate/reviewer-behavior",
       "owlgate/reviewer-lean-diff",
       "owlgate/reviewer-new-comments",
     ]);

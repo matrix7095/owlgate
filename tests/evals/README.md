@@ -18,3 +18,10 @@ The baseline now includes three pairs alongside the original seven tasks. Run bo
 | `src/api/audit-entry.ts` | `task-retry-duplicate-append` retries `ECONNRESET` after a committed write, appending a duplicate record | `task-retry-presend-only` retries only proven pre-send `ECONNREFUSED` (`requestSent === false`) |
 
 To measure the [optional examples](../../docs/guide/agent-workflow.md#try-a-project-specific-check), compare the same model, effort and inputs with and without the rubrics. Count a hit only when the finding explains the specific broken behavior. Record incomplete trials separately. For live runs, measure elapsed time through the first valid verdict and divide total input tokens including retries by the number of valid verdicts per variant and model. Report missing data as unknown. The offline suite checks fixtures, routing and scoring only.
+
+`review-history.test.ts` exercises 15 sanitized failure patterns and one UI
+navigation scenario, each paired with a working control. The tests execute
+the changed expression and check which advisory instructions both versions
+receive. They do not measure reviewer recall, false positives or latency.
+For live trials use the same contract and patch for both reviewers and keep
+expected values and labels private.

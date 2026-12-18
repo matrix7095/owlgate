@@ -62,3 +62,21 @@ Conversation transcripts and token counts are **not** stored in SQLite; the plug
 - `v1.jump`: jumps to running terminal (`terminal.focus`), resumes ended session (`agent.resume({ workspaceId, agent, sessionId })` + `terminal.focus`), or opens worktree (`workspace.open({ workspaceId })` + notification `"会话已不在 Orca 历史中"`)
 - `v1.policyTest`: runs `decide()` against the active workspace diff
 - Push event `v1.snapshot.updated`: emitted on `agent.status.changed` and `workspace.changed`
+
+## Review timing and recovery
+
+A competing review returns exit 2 with `REVIEW_IN_PROGRESS` or `REVIEW_CHANGED`
+and the case to inspect. After a successful recovery, `review` identifies the
+source case in `data.recoveredFrom` for ordinary PASS and BLOCK responses.
+See [interrupted rounds](adr/0013-orca-completion-and-interruption.md).
+
+`report` adds `activity.recoveredReviews`, recorded extra attempts in
+`activity.retries`, and `activity.timings` entries with `phase`, `samples`
+and `totalMs`. Queue measures slot acquisition. Start includes dispatch setup.
+Worker measures the wait for completion, including Orca overhead. Validation
+includes response collection and retry preparation. Publish measures the final
+status request separately from round duration. Samples include only recorded
+phases. Missing phases and legacy rounds contribute no zero-duration samples.
+A failed publication timing write preserves the verdict. These intervals omit other setup and cleanup. Revalidation adds no dispatch.
+With `--usage`, `usage.matchedPercent` covers identified sessions, including
+ambiguous sessions in the denominator. It is null without identified sessions.

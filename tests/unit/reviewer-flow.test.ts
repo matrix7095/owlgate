@@ -1848,7 +1848,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       }
       const records = new SqliteV1Store(dbPath);
       try {
-        expect(JSON.parse(records.listRounds(String(questionCase)).at(-1)!.result!)).toEqual({ attention: "reviewer_question" });
+        expect(JSON.parse(records.listRounds(String(questionCase)).at(-1)!.result!)).toEqual({ attention: "reviewer_question", attempts: 1, timing_ms: { queue: expect.any(Number), start: expect.any(Number), worker: expect.any(Number), validation: expect.any(Number), publish: expect.any(Number) } });
       } finally { records.close(); }
       expect(retained).toEqual(["ctx_5"]);
       expect(closedTerminals).toHaveLength(closedBefore);

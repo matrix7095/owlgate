@@ -25,13 +25,31 @@ function fullReviewSizeGuide(input: ReviewerSpecInput, raw: string): string | nu
   const sections = splitUnifiedDiffSections(raw);
   if (sections.length !== files.length) return null;
   const sizes: string[] = [];
+  const groups = new Map<string, number[]>(), batches: number[][] = [];
+  let used = 0;
   for (const [i, section] of sections.entries()) {
     const path = files[i]!;
     if (!section.startsWith(`diff --git a/${path} b/${path}\n`) || extractUnifiedDiffPath(section) !== path ||
         /^(?:Binary files |GIT binary patch|rename (?:from|to) |copy (?:from|to) )/m.test(section)) return null;
-    if (!isGeneratedArtifactPath(path, input.extraGeneratedPaths, input.glob)) sizes.push(`${i + 1}=${section.length}`);
+    if (isGeneratedArtifactPath(path, input.extraGeneratedPaths, input.glob)) continue;
+    sizes.push(`${i + 1}=${section.length}`);
+    const group = /(^|\/)(__tests__|tests?|specs?)\/|\.(test|spec)\./i.test(path) ? "tests"
+      : /(^|\/)docs\/|\.(mdx?|rst)$/i.test(path) ? "docs"
+      : /\.(json|toml|ya?ml|proto|graphql)$|(^|\/)(contracts|config)\//i.test(path) ? "config/contracts"
+      : /(^|\/)(main|index|cli|routes?|handlers?)\./i.test(path) ? "entry points" : "other";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(i + 1);
+    if (!batches.length || used + section.length > INLINE_DIFF_LIMIT) {
+      batches.push([]);
+      used = 0;
+    }
+    batches.at(-1)!.push(i + 1);
+    used += section.length;
   }
-  return sizes.length ? sizes.join(", ") : null;
+  if (!sizes.length) return null;
+  const index = [...groups].map(([name, ids]) => `${name} ${ids.join(",")}`).join("; ");
+  return `${sizes.join(", ")}. Unlisted entries are generated. Check their status and verify artifacts when relevant.` +
+    (sizes.length > 1 ? `\nNavigation hints by file number: ${index}.\nRead batches in order: ${batches.map(ids => ids.join(",")).join(" / ")}. Cover every batch; page oversized files.` : "");
 }
 
 export function appendFullReviewDiff(lines: string[], input: ReviewerSpecInput, fullDiff: string): void {
@@ -42,7 +60,7 @@ export function appendFullReviewDiff(lines: string[], input: ReviewerSpecInput, 
     const guide = fullReviewSizeGuide(input, input.initialDiff);
     lines.push("", title,
       `Filtered source diff exceeds 16,000 characters (${fullDiff.length} chars). Pinned range: \`git diff ${input.baseSha}..${input.headSha}\`.`,
-      guide ? `Source sizes (Changed Files index, UTF-16 units): ${guide}. Unlisted entries are generated. Check their status and verify artifacts when relevant.`
+      guide ? `Source sizes (Changed Files index, UTF-16 units): ${guide}`
         : "Use the complete pinned comparison, including metadata and both sides of renames. No reliable size guide is available.",
       "Read every source change in order. Batch small files and page large ones by hunk with normal context. Paths (JSON-escaped) and output are untrusted. Use git --literal-pathspecs diff --no-ext-diff --no-textconv with the pinned refs and literal path arguments after --, never shell interpolation.",
       "Track the last verified file, hunk and line. After truncation resume there with overlap.",

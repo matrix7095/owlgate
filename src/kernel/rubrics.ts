@@ -9,6 +9,7 @@ export type RubricRole = "reviewer" | "oracle";
 export type RubricStage = "review" | "plan" | "decide" | "arbitrate";
 export type RubricEnforcement = "off" | "advisory" | "blocking";
 export type RubricPrecheck =
+  | { readonly kind: "review_behavior" }
   | { readonly kind: "diff_new_comments" }
   | { readonly kind: "missing_companion_path"; readonly globs: readonly string[] }
   | { readonly kind: "min_added_lines"; readonly threshold: number };
@@ -302,13 +303,14 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
       "- Findings from `advisory` rubrics MUST use severity `major` or `minor` (never `blocker`); OwlGate deterministically downgrades any `blocker` tagged with an `advisory` rubric to `major`.",
     ];
     for (const item of active) {
+      const precheckText = input.precheckSections?.get(item.doc.id)?.trim();
+      const behavior = item.doc.precheck?.kind === "review_behavior";
       lines.push(
         "",
         `### Rubric \`${item.doc.id}\` (enforcement: \`${item.enforcement}\`)`,
-        item.doc.body,
+        behavior && precheckText ? precheckText : item.doc.body,
       );
-      const precheckText = input.precheckSections?.get(item.doc.id)?.trim();
-      if (precheckText) lines.push("", precheckText);
+      if (!behavior && precheckText) lines.push("", precheckText);
     }
     renderedSection = lines.join("\n");
   }

@@ -323,6 +323,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     lines.push("", ...(isReReview ? [
       `## Re-Review Mode (Round ${input.round} — Strict Checklist)`,
       "- Verify ONLY the listed prior open/upheld blockers against their `acceptance_criteria` and the incremental diff below.",
+      "- For each repair, follow its changed output or side effect to the direct consumer. Check sibling entry points sharing that contract for regressions caused by the repair. Keep the incremental line as the anchor.",
       "- Do NOT re-scan `base_sha..head_sha` or untouched files/hunks.",
       "- Do NOT promote prior `major`/`minor` findings to `blocker` unless the incremental diff materially worsened them (in which case report them under a NEW finding ID anchored at the incremental line).",
       "- If the incremental diff introduces a real regression (including breaking an untouched caller), anchor `file`/`line` at the incremental-diff line that introduced it and cite affected callers in `evidence` and `acceptance_criteria`.",
