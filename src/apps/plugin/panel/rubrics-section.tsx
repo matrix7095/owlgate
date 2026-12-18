@@ -6,7 +6,7 @@ import { Btn, Grow, HRow, Muted, NoShrink, PICKER_BOX, SplitRow, type NoticeView
 import {
   computeRubricsBudgetSummary, findDuplicateCustomRubricSlugs, formatRubricDisplay,
   formatRubricsSectionSummary, getEffectiveRubricEnforcement, getEffectiveRubricPaths,
-  groupRubricsCatalog, type RubricEnforcement, type RubricsDraftState,
+  groupRubricsCatalog, RUBRIC_NEAR_BUDGET_RATIO, rubricStageLabel, type RubricEnforcement, type RubricsDraftState,
 } from "./rubrics.js";
 import { Segmented } from "./timeline.js";
 
@@ -56,11 +56,9 @@ export function RubricsSection(p: {
       },
     });
   };
-  const stageLabel = (st: string): string =>
-    st === "review" ? m.rubrics_stage_review({}, lo)
-      : st === "plan" ? m.rubrics_stage_plan({}, lo)
-        : st === "decide" ? m.rubrics_stage_decide({}, lo)
-          : m.rubrics_stage_arbitrate({}, lo);
+  const stageLabel = (st: string): string => rubricStageLabel(st, locale);
+  const nearStage = rubricStats.overBudget ? undefined
+    : rubricStats.byStage.find((s) => s.tokens >= rubricStats.maxTokensPerStage * RUBRIC_NEAR_BUDGET_RATIO);
   const sourceTag = (ns: string): string =>
     ns === "owlgate" ? m.rubrics_source_builtin({}, lo)
       : ns === "user" ? m.rubrics_source_global({}, lo)
@@ -165,9 +163,12 @@ export function RubricsSection(p: {
             <Grow><Muted>{m.rubrics_baseline_title({}, lo)}</Muted></Grow>
             <NoShrink><Muted>{m.rubrics_baseline_always({}, lo)}</Muted></NoShrink>
           </SplitRow>
+          {rubricStats.byStage.length > 1 ? (
+            <Muted>{rubricStats.byStage.map((s) => m.rubrics_stage_usage({ stage: stageLabel(s.stage), tokens: String(s.tokens), max: String(rubricStats.maxTokensPerStage) }, lo)).join(" · ")}</Muted>
+          ) : null}
           {rubricStats.overBudget ? (
             <Text size="xs" tone="warning">{m.rubrics_over_budget({ tokens: String(rubricStats.maxStageTokens), max: String(rubricStats.maxTokensPerStage) }, lo)}</Text>
-          ) : null}
+          ) : nearStage ? <Muted>{m.rubrics_near_budget({ stage: stageLabel(nearStage.stage) }, lo)}</Muted> : null}
           {groupedRubrics.reviewerBuiltin.length > 0 ? (
             <>
               <Separator />

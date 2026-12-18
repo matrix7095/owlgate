@@ -1,4 +1,4 @@
-import { Box, Button, Collapsible, Field, Input, Row, Select, Separator, Skeleton, Stack, Text, type OrcaNode } from "orca";
+import { Box, Button, Collapsible, Field, Input, Row, Select, Separator, Skeleton, Stack, Switch, Text, type OrcaNode } from "orca";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { KNOWN_AGENTS } from "../policy-utils.js";
@@ -248,6 +248,11 @@ export function SettingsPolicyView(p: {
           </Row>
         </Box>
       ) : null}
+      <Separator />
+      <Stack gap="xs">
+        <Switch label={m.settings_confirm_plans_label({}, lo)} checked={draft.confirmPlans} disabled={locked} onChange={(checked: boolean) => patchDraft({ confirmPlans: checked })} />
+        <Muted>{[m.settings_confirm_plans_desc({}, lo), fieldProps("", "oracle.confirm_plans").description].filter(Boolean).join(" · ")}</Muted>
+      </Stack>
       <Separator />
       {models.length === 0 && !modelsLoading && modelsWarnings.length > 0 ? <Muted>{m.settings_no_models_warn({}, lo)}</Muted> : null}
       {reviewerEditor}

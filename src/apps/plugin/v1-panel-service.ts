@@ -17,7 +17,7 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationRouteKind, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
-import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
+import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk, collectUniqueMatchedPaths } from "../../kernel/risk.js";
 import { DEFAULT_MAX_TOKENS_PER_STAGE, resolveRubricsConfig, type RubricEnforcement, type RubricNamespace, type RubricRole, type RubricStage } from "../../kernel/rubrics.js";
@@ -133,6 +133,7 @@ export interface PolicySavePatch {
     readonly max_tokens_per_stage?: number;
     readonly items?: Readonly<Record<string, PolicyRubricItemView | null>>;
   };
+  readonly oracle?: { readonly confirm_plans?: boolean };
 }
 export interface V1QuotasListResponse {
   readonly ok: boolean; readonly hostId: string; readonly agents: readonly OrcaAgentQuotaSnapshot[];
@@ -159,7 +160,7 @@ export interface PolicySummaryView {
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
   readonly crossFamily: PolicyCrossFamilyView; readonly error?: string;
-  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly rubrics?: PolicyRubricsView; readonly oracleCandidates: readonly PolicyCandidateView[];
+  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly rubrics?: PolicyRubricsView; readonly oracle?: { readonly confirm_plans: boolean }; readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[]; readonly rules: readonly PolicyRuleSummaryView[];
 }
 export interface ModelCatalogSummaryView { readonly count: number; readonly fetchedAt: number | null; readonly warningCount: number }
@@ -370,6 +371,7 @@ export function policyObjectToSummaryView(
       max_tokens_per_stage: resolvedRubrics.maxTokensPerStage,
       items: resolvedRubrics.items,
     },
+    oracle: { confirm_plans: resolveOracleConfig(policy).confirm_plans },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -381,7 +383,7 @@ export function policyObjectToSummaryView(
 
 export const emptyPolicySummary = (source: "default" | "error", path: string, error?: string): PolicySummaryView => ({
   source, path, ...(error ? { error } : {}), crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
-  review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
+  review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} }, oracle: { confirm_plans: false }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
 const TOKEN_RESOLVER_TTL_MS = 2_500, COMPLETED_TRANSCRIPT_CACHE_MAX = 256;

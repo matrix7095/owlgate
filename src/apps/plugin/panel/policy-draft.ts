@@ -40,6 +40,7 @@ export interface DraftState {
   readonly quota: QuotaDraftMap;
   readonly delegation: DelegationDraftState;
   readonly rubrics: RubricsDraftState;
+  readonly confirmPlans: boolean;
   readonly oracle: readonly CandidateDraft[];
   readonly reviewer: readonly CandidateDraft[];
 }
@@ -48,7 +49,7 @@ export const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
   arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000",
-  quota: {}, delegation: DEFAULT_DELEGATION_DRAFT, rubrics: DEFAULT_RUBRICS_DRAFT, oracle: [], reviewer: [],
+  quota: {}, delegation: DEFAULT_DELEGATION_DRAFT, rubrics: DEFAULT_RUBRICS_DRAFT, confirmPlans: false, oracle: [], reviewer: [],
 };
 
 const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
@@ -109,6 +110,7 @@ export function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, h
     quota: normalizeQuotaMap(pol.quota?.agents),
     delegation: normalizeDelegationDraft(pol.delegation),
     rubrics: normalizeRubricsDraft(pol.rubrics),
+    confirmPlans: pol.oracle?.confirm_plans === true,
     oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
   };
 }
@@ -127,6 +129,7 @@ export function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: Policy
     rotateTokens: pick("rotateTokens"), quota: rebaseQuotaMap(curDraft.quota, oldBase?.quota ?? null, nextBase.quota),
     delegation: rebaseDelegationDraft(curDraft.delegation, oldBase?.delegation ?? null, nextBase.delegation),
     rubrics: rebaseRubricsDraft(curDraft.rubrics, oldBase?.rubrics ?? null, nextBase.rubrics),
+    confirmPlans: pick("confirmPlans"),
     oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
@@ -165,6 +168,7 @@ export function applyPatchOptimistically(base: PolicySummaryView, patch: PolicyS
     ...(nextQuotaAgents ? { quota: { agents: nextQuotaAgents } } : {}),
     ...(nextDelegation ? { delegation: nextDelegation } : {}),
     ...(nextRubrics ? { rubrics: nextRubrics } : {}),
+    ...(patch.oracle?.confirm_plans !== undefined ? { oracle: { confirm_plans: patch.oracle.confirm_plans } } : {}),
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
     reviewerCandidates: patch.roles?.reviewer ? normCandidates(patch.roles.reviewer, "high") : base.reviewerCandidates,
     ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
@@ -234,6 +238,7 @@ export function validateConfigDraft(
     ...(quotaPatch ? { quota: quotaPatch } : {}),
     ...(delegationPatch ? { delegation: delegationPatch } : {}),
     ...(rubricsPatch ? { rubrics: rubricsPatch } : {}),
+    ...(!baseline || d.confirmPlans !== (baseline.oracle?.confirm_plans === true) ? { oracle: { confirm_plans: d.confirmPlans } } : {}),
   };
   return { ok: true, patch, hasChanges: Object.keys(patch).length > 0, fieldErrors };
 }

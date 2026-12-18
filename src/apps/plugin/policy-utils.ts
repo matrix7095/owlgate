@@ -75,6 +75,7 @@ export function patchedPolicyKeys(patch: PolicySavePatch): string[] {
     ...Object.keys(patch.delegation ?? {}).map((k) => `delegation.${k}`),
     ...(patch.rubrics?.max_tokens_per_stage !== undefined ? ["rubrics.max_tokens_per_stage"] : []),
     ...Object.keys(patch.rubrics?.items ?? {}).map((id) => `rubrics.items.${id}`),
+    ...Object.keys(patch.oracle ?? {}).map((k) => `oracle.${k}`),
   ];
 }
 
@@ -87,7 +88,7 @@ function omitSubKeys(src: Record<string, unknown> | undefined, sup: Record<strin
 
 export function subtractPolicySavePatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
   const out: Record<string, unknown> = {};
-  for (const key of ["cross_family", "roles", "review", "delegation"] as const) {
+  for (const key of ["cross_family", "roles", "review", "delegation", "oracle"] as const) {
     const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
     if (rem) out[key] = rem;
   }
@@ -124,6 +125,7 @@ export function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatc
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
+    ...(next.oracle ? { oracle: { ...(base.oracle ?? {}), ...next.oracle } } : {}),
     ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
     ...(mergedDelegation ? { delegation: mergedDelegation } : {}),
     ...(mergedRubrics ? { rubrics: mergedRubrics } : {}),

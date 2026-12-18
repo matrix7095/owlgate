@@ -37,6 +37,10 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Button[tone="danger" variant="ghost"] "清除覆盖"
         Separator
         Stack
+          Switch[label="先出方案，等我确认"]
+          Text[muted] "代理改代码前，方案先交给你确认。也可以在对话里说“先出方案”来开关。"
+        Separator
+        Stack
           Row
             Row
               Text[weight="semibold"] "Reviewer"
@@ -159,6 +163,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Text[muted] "系统底座 · 核心门禁与防误报"
               Box
                 Text[muted] "始终生效"
+            Text[muted] "审查 400/800 tok · 方案 240/800 tok · 决策 125/800 tok"
             Separator
             Text[muted] "Reviewer · 审查代码"
             Stack

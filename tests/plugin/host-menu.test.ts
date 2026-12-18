@@ -17,12 +17,20 @@ describe("host select", () => {
     } finally { h.dispose(); }
   });
 
-  it("lists follow first, names the followed host, and writes problems as text", async () => {
+  it("shows only the host name when closed and explains follow vs pinned in group headers", async () => {
     const h = mount();
     try {
       h.setup(); await h.flush();
-      expect(labels(h)).toEqual(["Local · Follow active workspace", "MBP14 · This device · Current", "Gcp", "BuildPC", "WinNas · Offline"]);
-      expect(shownHost(h.Panel())).toBe("Local · Follow active workspace");
+      expect(labels(h)).toEqual([
+        "Follow · switches with the Orca workspace", "MBP14",
+        "Pinned · stays when you switch workspaces", "MBP14 · This device · Current", "Gcp", "BuildPC", "WinNas · Offline",
+      ]);
+      expect(hostOptions(h.Panel()).filter((o) => o.disabled).map((o) => o.value)).toEqual(["@hdr-follow", "@hdr-pin"]);
+      expect(shownHost(h.Panel())).toBe("MBP14");
+      const before = h.requestsSent.length;
+      h.change(hostSelect(h.Panel()), "@hdr-pin"); await h.flush();
+      expect(hostSelect(h.Panel()).props["value"]).toBe("@follow");
+      expect(h.requestsSent).toHaveLength(before);
     } finally { h.dispose(); }
   });
 
@@ -34,12 +42,14 @@ describe("host select", () => {
       pickHostRow(h, "MBP14"); await h.flush();
       expect(h.requestsSent.filter((r) => r.method === "v1.snapshot")).toHaveLength(before);
       expect(hostSelect(h.Panel()).props["value"]).toBe("local");
-      expect(labels(h)[0]).toBe("Follow active workspace");
+      expect(shownHost(h.Panel())).toBe("MBP14");
+      expect(labels(h)[1]).toBe("Follow active workspace");
       const lookups = h.requestsSent.filter((r) => r.method === "v1.workspaceHost").length;
       pickHostRow(h, "follow"); await h.flush();
       expect(h.requestsSent.filter((r) => r.method === "v1.workspaceHost")).toHaveLength(lookups + 1);
       pickHostRow(h, "Gcp"); await h.flush();
-      expect(shownHost(h.Panel())).toBe("Gcp · Current");
+      expect(shownHost(h.Panel())).toBe("Gcp");
+      expect(labels(h)[1]).toBe("Follow active workspace");
       expect(labels(h)).toContain("MBP14 · This device");
     } finally { h.dispose(); }
   });
@@ -49,9 +59,10 @@ describe("host select", () => {
     const h = mountPanel({ locale: "zh-CN", requests: sc.requests!, initialStorage: sc.storage! });
     try {
       h.setup(); await h.flush();
-      expect(labels(h).slice(0, 2)).toEqual(["本地 · 跟随当前活动工作区", "MBP14 · 本机 · 当前"]);
+      expect(labels(h).slice(0, 4)).toEqual(["自动跟随 · 随 Orca 左栏的工作区切换主机", "MBP14", "固定主机 · 切换工作区时不变", "MBP14 · 本机 · 当前"]);
       pickHostRow(h, "Gcp"); await h.flush();
-      expect(labels(h).slice(0, 3)).toEqual(["跟随当前活动工作区", "MBP14 · 本机", "Gcp · 当前"]);
+      expect(labels(h).slice(1, 5)).toEqual(["跟随当前活动工作区", "固定主机 · 切换工作区时不变", "MBP14 · 本机", "Gcp"]);
+      expect(shownHost(h.Panel())).toBe("Gcp");
     } finally { h.dispose(); }
   });
 
@@ -63,7 +74,7 @@ describe("host select", () => {
       expect(hostSelect(h.Panel()).props["value"]).toBe("@follow");
       h.press(findNodes(h.render(), (n) => n.type === "Button" && n.props["tone"] === "warning" && n.props["variant"] === "outline")[0]!);
       await h.flush();
-      expect(shownHost(h.Panel())).toBe("Gcp · Current");
+      expect(shownHost(h.Panel())).toBe("Gcp");
     } finally { h.dispose(); }
   });
 
