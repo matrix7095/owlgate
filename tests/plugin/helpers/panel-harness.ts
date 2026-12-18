@@ -409,7 +409,7 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
   };
 }
 
-type HostOption = { readonly value: string; readonly label: string };
+type HostOption = { readonly value: string; readonly label: string; readonly disabled?: boolean };
 /** The header host `Select`. */
 export function hostSelect(panel: unknown): VNode {
   const node = findNodes(panel, (n) => n.type === "Select" && /^(?:主机|Host)$/.test(String(n.props["label"])))[0];

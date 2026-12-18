@@ -7,6 +7,7 @@ import type { Tone } from "./primitives.js";
 
 /** Never a host id: those are `local` or `env:<name>`. */
 export const FOLLOW_VALUE = "@follow";
+const HEADER_FOLLOW = "@hdr-follow", HEADER_PINNED = "@hdr-pin";
 
 function otherHostStatus(host: HostOptionView, locale: SupportedLocale): { readonly tone: Tone; readonly text: string } {
   const cached = hostCache.get(host.hostId)?.snapshot;
@@ -20,13 +21,18 @@ export function HostSelect({ hosts, hostId, follow, locale, onFollow, onPin }: {
 }) {
   const lo = { locale };
   const followText = m.header_host_follow({}, lo);
+  const nameOf = (host: HostOptionView): string => {
+    const full = formatLocalHostLabel(host.hostId, host.label, locale);
+    return (host.hostId === "local" && /^.+?\s*[（(](.+)[）)]$/.exec(full)?.[1]) || full;
+  };
   const current = hosts.find((h) => h.hostId === hostId);
   const options = [
-    { value: FOLLOW_VALUE, label: follow ? `${formatLocalHostLabel(hostId, current?.label, locale, true)} · ${followText}` : followText },
+    { value: HEADER_FOLLOW, label: m.header_host_group_follow({}, lo), disabled: true },
+    { value: FOLLOW_VALUE, label: follow && current ? nameOf(current) : followText },
+    { value: HEADER_PINNED, label: m.header_host_group_pinned({}, lo), disabled: true },
     ...hosts.map((host) => {
-      const isCurrent = host.hostId === hostId, isLocal = host.hostId === "local";
-      const full = formatLocalHostLabel(host.hostId, host.label, locale);
-      const name = (isLocal && /^.+?\s*[（(](.+)[）)]$/.exec(full)?.[1]) || full;
+      const isCurrent = host.hostId === hostId, isLocal = host.hostId === "local", name = nameOf(host);
+      if (isCurrent && !follow) return { value: host.hostId, label: name };
       const status = isCurrent ? null : otherHostStatus(host, locale);
       const parts = [
         name,
@@ -41,7 +47,7 @@ export function HostSelect({ hosts, hostId, follow, locale, onFollow, onPin }: {
     <Box maxWidth={140} shrink={false}>
       <Select
         label={m.header_host_select_label({}, lo)} labelHidden value={follow ? FOLLOW_VALUE : hostId} options={options}
-        onChange={(value) => (value === FOLLOW_VALUE ? onFollow() : onPin(value))}
+        onChange={(value) => (value === FOLLOW_VALUE ? onFollow() : value === HEADER_FOLLOW || value === HEADER_PINNED ? undefined : onPin(value))}
       />
     </Box>
   );

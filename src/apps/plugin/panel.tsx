@@ -439,6 +439,7 @@ export default function Panel() {
                   />
                 }
                 renderSourceBadgeOrReset={renderSourceReset}
+                confirmPlansCliOldHost={hostId !== "local" && cliIsOutdated ? hostLabel : null}
                 readLatestQuota={() => read(draftAtom).quota} readLatestDelegation={() => read(draftAtom).delegation}
                 readScriptTest={() => read(scriptTestStateAtom)} patchDraft={patchDraft}
                 onSwitchScopeSegment={(next) => { if (next !== scopeKey) { if (isDirty) set(pendingScopeAtom, next); else applyScopeSwitch(next); } }}

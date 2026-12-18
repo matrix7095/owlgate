@@ -1,4 +1,4 @@
-import { Box, Button, Collapsible, Field, Input, Row, Select, Separator, Skeleton, Stack, Text, type OrcaNode } from "orca";
+import { Box, Button, Collapsible, Field, Input, Row, Select, Separator, Skeleton, Stack, Switch, Text, type OrcaNode } from "orca";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { KNOWN_AGENTS } from "../policy-utils.js";
@@ -99,6 +99,8 @@ export function SettingsPolicyView(p: {
   readonly oracleEditor: OrcaNode;
   readonly rubricsSection: OrcaNode;
   readonly renderSourceBadgeOrReset: (keys: readonly string[], disabled: boolean) => OrcaNode;
+  /** Host label when its older CLI cannot store `oracle.confirm_plans`; the switch is then read-only. */
+  readonly confirmPlansCliOldHost?: string | null;
   readonly readLatestQuota: () => QuotaDraftMap;
   readonly readLatestDelegation: () => DelegationDraftState;
   readonly readScriptTest: () => ScriptTestState;
@@ -121,7 +123,7 @@ export function SettingsPolicyView(p: {
     laneSaveInFlight, pendingScope, activePol, draft, fieldErrors, models, modelsLoading, modelsWarnings,
     quotaSnapshots, quotaInstalledAgents, quotaLoading, quotaError, resolvedRepoScope, scriptTest,
     customTzMode, demoOpen, demoId, isDarkTheme, locale, reviewerEditor, oracleEditor, rubricsSection,
-    renderSourceBadgeOrReset, readLatestQuota, readLatestDelegation, readScriptTest,
+    renderSourceBadgeOrReset, confirmPlansCliOldHost, readLatestQuota, readLatestDelegation, readScriptTest,
     patchDraft, onSwitchScopeSegment, onConfirmDiscardScope, onCancelPendingScope, onUnsetKeys,
     onRefreshQuotas, onSetCustomTzMode, onSetScriptTest, onSetDemoOpen, onSetDemoId,
     onTestDelegationScript, onSaveScriptDemo, onCopyText,
@@ -248,6 +250,15 @@ export function SettingsPolicyView(p: {
           </Row>
         </Box>
       ) : null}
+      <Separator />
+      <Stack gap="xs">
+        <SplitRow>
+          <Switch label={m.settings_confirm_plans_label({}, lo)} checked={draft.confirmPlans} disabled={locked || Boolean(confirmPlansCliOldHost)} onChange={(checked: boolean) => patchDraft({ confirmPlans: checked })} />
+          {!isGlobalScope ? <NoShrink>{renderSourceBadgeOrReset(["oracle.confirm_plans"], locked)}</NoShrink> : null}
+        </SplitRow>
+        <Muted>{m.settings_confirm_plans_desc({}, lo)}</Muted>
+        {confirmPlansCliOldHost ? <Text size="xs" tone="warning">{m.settings_confirm_plans_cli_old({ host: confirmPlansCliOldHost }, lo)}</Text> : null}
+      </Stack>
       <Separator />
       {models.length === 0 && !modelsLoading && modelsWarnings.length > 0 ? <Muted>{m.settings_no_models_warn({}, lo)}</Muted> : null}
       {reviewerEditor}

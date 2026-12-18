@@ -37,20 +37,20 @@ it("protects a dirty draft on manual host switch and never saves to the new host
   try {
     h.setup(); await h.flush();
     pickHostRow(h, "Gcp"); await h.flush();
-    expect(shown()).toBe("本地 · 跟随当前活动工作区");
+    expect(shown()).toBe("本地");
     const confirm = () => findNodes(h.render("draft guard"), n => n.type === "Button" && collectText(n) === "放弃并切换");
     expect(confirm()).toHaveLength(1);
     h.press(findNodes(h.Panel(), n => n.type === "Button" && collectText(n) === "取消")[0]!);
     expect(confirm()).toHaveLength(0);
-    expect(shown()).toBe("本地 · 跟随当前活动工作区");
+    expect(shown()).toBe("本地");
     pickHostRow(h, "Gcp");
     h.press(confirm()[0]!); await h.flush();
-    expect(shown()).toBe("Gcp · 当前");
+    expect(shown()).toBe("Gcp");
     expect(h.requestsSent.some(r => r.method === "v1.config.save")).toBe(false);
   } finally { h.dispose(); }
 });
 
-it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the narrow selector (%s)", async (locale) => {
+it.each(["zh-CN", "en"] as const)("shows the local device name in the narrow selector (%s)", async (locale) => {
   const fixture = fixtures[locale === "en" ? "timeline_host_en" : "timeline_host"]!;
   const base = fixture.requests!["v1.snapshot"] as V1PanelSnapshot;
   const hosts = base.hosts.map(h => h.hostId === "local" ? { ...h, label: "本地 (BuildPC)" } : h);
@@ -58,8 +58,7 @@ it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the na
   try {
     h.setup(); await h.flush();
     const panel = h.render("host label");
-    const label = locale === "en" ? "Local" : "本地";
-    expect(shownHost(panel)).toMatch(new RegExp(`^${label} · `));
+    expect(shownHost(panel)).toBe("BuildPC");
     expect(hostOptions(panel).map((o) => o.label)).toContain(`BuildPC · ${locale === "en" ? "This device · Current" : "本机 · 当前"}`);
   } finally { h.dispose(); }
 });

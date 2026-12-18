@@ -88,7 +88,10 @@ export function diffRubricsPatch(
 export function computeRubricsBudgetSummary(
   catalog: readonly RubricCatalogItemView[],
   draft: RubricsDraftState,
-): { readonly activeCount: number; readonly maxStageTokens: number; readonly maxTokensPerStage: number; readonly overBudget: boolean } {
+): {
+  readonly activeCount: number; readonly maxStageTokens: number; readonly maxTokensPerStage: number; readonly overBudget: boolean;
+  readonly byStage: readonly { readonly stage: string; readonly tokens: number }[];
+} {
   let activeCount = 0;
   const tokensByStage = new Map<string, number>();
   for (const item of catalog) {
@@ -99,15 +102,29 @@ export function computeRubricsBudgetSummary(
       tokensByStage.set(st, (tokensByStage.get(st) ?? 0) + item.estimatedTokens);
     }
   }
-  let maxStageTokens = 0;
-  for (const t of tokensByStage.values()) if (t > maxStageTokens) maxStageTokens = t;
+  const order = ["review", "plan", "decide", "arbitrate"];
+  const byStage = [...tokensByStage].map(([stage, tokens]) => ({ stage, tokens }))
+    .sort((a, b) => (order.indexOf(a.stage) + 1 || 99) - (order.indexOf(b.stage) + 1 || 99));
+  const maxStageTokens = Math.max(0, ...byStage.map((s) => s.tokens));
   return {
     activeCount,
     maxStageTokens,
+    byStage,
     maxTokensPerStage: draft.maxTokensPerStage,
     overBudget: maxStageTokens > draft.maxTokensPerStage,
   };
 }
+
+export const rubricStageLabel = (st: string, locale: SupportedLocale = DEFAULT_LOCALE): string => {
+  const lo = { locale };
+  return st === "review" ? m.rubrics_stage_review({}, lo)
+    : st === "plan" ? m.rubrics_stage_plan({}, lo)
+      : st === "decide" ? m.rubrics_stage_decide({}, lo)
+        : m.rubrics_stage_arbitrate({}, lo);
+};
+
+/** A stage at or above this share of the cap gets a near-limit note. */
+export const RUBRIC_NEAR_BUDGET_RATIO = 0.9;
 
 export function formatRubricsSectionSummary(
   catalog: readonly RubricCatalogItemView[],
@@ -121,7 +138,6 @@ export function formatRubricsSectionSummary(
   }
   return m.rubrics_summary({
     active: String(stats.activeCount),
-    tokens: String(stats.maxStageTokens),
     max: String(stats.maxTokensPerStage),
   }, o);
 }

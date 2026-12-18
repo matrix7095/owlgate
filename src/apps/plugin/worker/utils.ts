@@ -181,6 +181,7 @@ export function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol:
     quota: { agents: quotaAgents },
     ...(mergedDelegation ? { delegation: mergedDelegation } : {}),
     ...(mergedRubrics ? { rubrics: mergedRubrics } : {}),
+    oracle: { confirm_plans: pick("oracle.confirm_plans", repoPol.oracle?.confirm_plans, globalPol.oracle?.confirm_plans) ?? false },
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules),
