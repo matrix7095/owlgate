@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.10.3
+
+### Patch Changes
+
+- 48fa13e: The panel's host picker is a dropdown again. Its list now opens over the panel instead of pushing the content down. "Follow active workspace" stays the first choice, and offline or failing hosts are named in words.
+
 ## 4.10.2
 
 ### Patch Changes
