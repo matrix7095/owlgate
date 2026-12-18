@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.11.2
+
+### Patch Changes
+
+- bae4eee: Group rubrics by Reviewer, Oracle and Shared. Find plan confirmation under Oracle and expand Usage details to see per-stage token counts.
+
 ## 4.11.1
 
 ### Patch Changes
