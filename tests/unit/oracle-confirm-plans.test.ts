@@ -8,6 +8,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { createHash } from "node:crypto";
 import { isPlanConfirmed, planBody } from "../../src/kernel/plan-confirmation.js";
+import { formatFindingsForDisplay } from "../../src/kernel/roles.js";
 
 const planBodyHash = (plan: string) => createHash("sha256").update(planBody(plan)).digest("hex");
 import type { OrcaPort } from "../../src/ports/orca.js";
@@ -67,6 +68,17 @@ describe("plan body binding", () => {
     const edited = withDecision.replace("Check input.", "Check output.");
     expect(isPlanConfirmed(edited, pending, planBodyHash(edited))).toBe(false);
   });
+
+  it.each([
+    ["fenced example only", "```\nOwlGate-Confirm: plan-0000000a/r1 approve\n> example\n```", false],
+    ["prior answer plus a bare line", 'Owner: "option 2"\nOwlGate-Confirm: plan-0000000a/r1 approve', false],
+    ["approve then drop", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\nOwlGate-Confirm: plan-0000000a/r1 drop\n> no, stop", false],
+    ["approve then revise in a later section", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\n\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 revise\n> shorter", false],
+    ["older case then current approval", "OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\nOwlGate-Confirm: plan-0000000a/r1 approve\n> current", true],
+  ])("reads only the latest record outside code: %s", (_label, body, expected) => {
+    const plan = `${PLAN}\n## Owner decision\n${body}\n`;
+    expect(isPlanConfirmed(plan, { caseId: "plan-0000000a", round: 1, bodyHash: planBodyHash(PLAN) }, planBodyHash(plan))).toBe(expected);
+  });
 });
 
 describe("oracle plan with confirm_plans", () => {
@@ -117,13 +129,51 @@ describe("oracle plan with confirm_plans", () => {
     ["another round", (id: string) => `OwlGate-Confirm: ${id}/r2 approve\n> ok`],
     ["another case", () => "OwlGate-Confirm: plan-ffffffff/r1 approve\n> ok"],
     ["an owner-question answer", () => 'Owner: "option 2"'],
+    ["a fenced example", (id: string) => "```\nOwlGate-Confirm: " + id + "/r1 approve\n> ok\n```"],
+    ["a prior answer plus a bare line", (id: string) => `Owner: "option 2"\nOwlGate-Confirm: ${id}/r1 approve`],
+    ["approve then drop", (id: string) => `OwlGate-Confirm: ${id}/r1 approve\n> yes\nOwlGate-Confirm: ${id}/r1 drop\n> stop`],
   ])("never issues a trailer for %s", async (_label, body) => {
-    const p = project();
+    for (const soft of [false, true]) {
+      const p = project({ soft });
+      const first = await p.cli("oracle", "plan", p.plan);
+      const dispatched = p.specs.length;
+      p.decide(body(String(first.output.data?.["caseId"])));
+      const res = await p.cli("oracle", "plan", p.plan);
+      expect(res.exitCode).toBe(3);
+      expect(res.output.data?.["commitTrailer"]).toBeUndefined();
+      expect(p.specs).toHaveLength(dispatched);
+    }
+  });
+
+  it("accepts a current approval after an older case's record, without a dispatch", async () => {
+    for (const soft of [false, true]) {
+      const p = project({ soft });
+      const id = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
+      const dispatched = p.specs.length;
+      p.decide(`OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\nOwlGate-Confirm: ${id}/r1 approve\n> current`);
+      const res = await p.cli("oracle", "plan", p.plan);
+      expect(res.exitCode).toBe(0);
+      expect(res.output.data?.["commitTrailer"]).toBe(`OwlGate-Plan: ${id}`);
+      expect(p.specs).toHaveLength(dispatched);
+    }
+  });
+
+  it.each([
+    ["an ordinary advisory", false, { kind: "plan", result: "APPROVE", summary: "Fine.", findings: [{ ...blocker, id: "P3", severity: "minor", rubric_id: "owlgate/oracle-plan-sharpen" }], resolved_prior_ids: [] }, "[P3] (minor, owlgate/oracle-plan-sharpen)", []],
+    ["a round-cap blocker", true, undefined, "[P1] (blocker, core): Test rollback", ["P1"]],
+  ])("repeats %s with the pending question", async (_label, soft, verdict, line, watch) => {
+    const p = project({ soft, ...(verdict ? { verdict: () => verdict } : {}) });
     const first = await p.cli("oracle", "plan", p.plan);
-    p.decide(body(String(first.output.data?.["caseId"])));
-    const res = await p.cli("oracle", "plan", p.plan);
-    expect(res.exitCode).toBe(3);
-    expect(res.output.data?.["commitTrailer"]).toBeUndefined();
+    const dispatched = p.specs.length;
+    for (const res of [await p.cli("oracle", "plan", p.plan), await p.text("oracle", "plan", p.plan)]) {
+      expect(res.exitCode).toBe(3);
+      if (res.output.data) expect(res.output.data).toEqual(expect.objectContaining({ caseId: first.output.data?.["caseId"], round: 1, advisoryWatchpointIds: watch, findings: (first.output.data?.["findings"]) }));
+      expect(res.output.data?.["commitTrailer"]).toBeUndefined();
+    }
+    const text = (await p.text("oracle", "plan", p.plan)).plainText;
+    expect(text).toContain(line);
+    if (soft) expect(text).toContain("acceptance_criteria: Show rollback");
+    expect(p.specs).toHaveLength(dispatched);
   });
 
   it("rejects a stale approval after the plan body changes", async () => {
@@ -156,11 +206,20 @@ describe("oracle plan with confirm_plans", () => {
     expect(out).toContain("[P2] (major, owlgate/responsibility-ledger)");
   });
 
-  it("reminds the agent at session start and once per turn while the switch is on", async () => {
-    const p = project();
+  it("reminds the agent at session start and on every turn while the switch is on, even after an old approval", async () => {
+    const p = project({ confirm: false });
     const run = (event: string) => runCli(["remind", "--client", "claude", "--event", event], { ...p.ctx, stdinText: JSON.stringify({ cwd: p.cwd, session_id: "s", source: "startup" }) });
-    expect((await run("session_start")).plainText).toContain("Plan confirmation is on");
-    expect((await run("turn_start")).plainText).toContain("Plan confirmation is on");
     expect((await run("turn_start")).plainText).not.toContain("Plan confirmation is on");
+    expect((await p.cli("oracle", "plan", p.plan)).exitCode).toBe(0);
+    writeFileSync(p.globalPolicy, "version: 1\noracle:\n  confirm_plans: true\n");
+    expect((await run("session_start")).plainText).toContain("Plan confirmation is on");
+    for (let i = 0; i < 2; i++) expect((await run("turn_start")).plainText).toContain("Plan confirmation is on");
+  });
+
+  it("labels review findings by source", () => {
+    const f = { file: "src/a.ts", line: 1, claim: "c", evidence: "e", repro: null, acceptance_criteria: "a", prior_id: null };
+    const out = formatFindingsForDisplay([{ ...f, id: "F1", severity: "blocker", rubric_id: null }, { ...f, id: "F2", severity: "minor", rubric_id: "owlgate/reviewer-lean-diff" }] as never);
+    expect(out).toContain("[F1] (blocker, core)");
+    expect(out).toContain("[F2] (minor, owlgate/reviewer-lean-diff)");
   });
 });

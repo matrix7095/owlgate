@@ -191,18 +191,16 @@ export function handleRemind(
     const hasDirty = dirtyPaths && hasNonExemptChanges(repoRoot, dirtyPaths.map((p) => ({ path: p, added: 1, deleted: 0 })), env);
     const hasCommitted = committedFiles && hasNonExemptChanges(repoRoot, committedFiles, env);
     const branchKey = branch || "HEAD";
-    if (confirmPlans && !dbState?.approvedPlanCaseId && !debounce.planReminded[`confirm:${branchKey}`]) {
-      debounce.planReminded[`confirm:${branchKey}`] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
-      return emit(CONFIRM_NOTE, { kind: "confirm_plans", branch });
-    }
+    const turnEmit = (text: string, extra: Record<string, unknown>) => emit(confirmPlans ? `${text}\n${CONFIRM_NOTE}` : text, { ...extra, confirmPlans });
     if ((hasDirty || hasCommitted) && !dbState?.approvedPlanCaseId && !debounce.planReminded[branchKey]) {
       debounce.planReminded[branchKey] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
-      return emit(buildMissingPlanReminderText(branch), { kind: "missing_plan", branch });
+      return turnEmit(buildMissingPlanReminderText(branch), { kind: "missing_plan", branch });
     }
     if (headSha && hasCommitted && !debounce.reviewReminded[headSha]) {
       debounce.reviewReminded[headSha] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
-      return emit(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7)), { kind: "unreviewed_commits", headSha });
+      return turnEmit(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7)), { kind: "unreviewed_commits", headSha });
     }
+    if (confirmPlans) return emit(CONFIRM_NOTE, { kind: "confirm_plans", branch });
     return empty(dirtyPaths === null || committedFiles === null ? "git_state_unknown" : "nothing_to_remind");
   } catch { return empty("error_fail_open"); }
 }

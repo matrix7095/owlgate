@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import type { CliOutput, OracleConclusion, OwlGatePolicy } from "../../../contracts/index.js";
+import type { CliOutput, OracleConclusion, OraclePlanFinding, OwlGatePolicy } from "../../../contracts/index.js";
 import { formatReviewStatusDescription, OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
@@ -537,7 +537,6 @@ export async function handleOracle(
           roStore.listCases({ role: "oracle", kind: "plan", repo, worktreePath, limit: 20 }).find((c) => matchesPlan(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null)
         : null;
 
-      // Resolve the switch before any cached approval: an approval made with confirmation off never counts as confirmed.
       const earlyPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       const confirmOn = earlyPolicy.ok && resolveOracleConfig(earlyPolicy.policy).confirm_plans, bodyHash = createHash("sha256").update(planBody(planContent)).digest("hex");
       const latestResult = latestPlan && roStore ? parseRoundResultJson(roStore.getRound(latestPlan.caseId, latestPlan.round)?.result) : null;
@@ -574,16 +573,17 @@ export async function handleOracle(
         };
       }
 
-      // Same body, no confirmation yet: repeat the pending question instead of starting a new case the owner did not see.
       if (confirmOn && !forcePlan && !authorNote && latestPlan?.status === "human" && latestResult?.["confirm_pending"] === true && latestResult["confirm_body_hash"] === bodyHash) {
         const caseId = latestPlan.caseId, round = latestPlan.round, softLanded = latestResult["soft_landed"] === true;
-        const findings = Array.isArray(latestResult["findings"]) ? latestResult["findings"] as { severity?: unknown }[] : [];
-        const ownerView = confirmPlanQuestion(caseId, round, softLanded ? findings.filter((f) => f.severity === "blocker").length : 0);
+        const findings = (Array.isArray(latestResult["findings"]) ? latestResult["findings"] : []) as OraclePlanFinding[];
+        const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
+        const ownerView = confirmPlanQuestion(caseId, round, advisoryWatchpointIds.length);
         const summary = nonEmptyString(latestResult["summary"]);
+        const findingsText = formatPlanFindingsForDisplay(findings, { softLanded });
         return {
           exitCode: 3,
-          output: okOutput("oracle plan", { caseId, round, result: "ASK_OWNER", pendingConfirmation: true, softLanded, planPath: planAbs, planHash, summary, askOwner: ownerView, confirmLine: confirmLine(caseId, round) }).output,
-          plainText: `ASK_OWNER (plan confirmation is on, ${caseId}, waiting for the owner)\n${formatOwnerQuestion(ownerView, summary)}\nNext: show the owner this plan and the options, then stop. Only if the owner approves, add the line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.\n`,
+          output: okOutput("oracle plan", { caseId, round, result: "ASK_OWNER", pendingConfirmation: true, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, askOwner: ownerView, confirmLine: confirmLine(caseId, round) }).output,
+          plainText: `ASK_OWNER (plan confirmation is on, ${caseId}, waiting for the owner)\n${formatOwnerQuestion(ownerView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\nNext: show the owner this plan and the options, then stop. Only if the owner approves, add the line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.\n`,
         };
       }
 

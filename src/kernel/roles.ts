@@ -389,9 +389,9 @@ export function formatFindingsForDisplay(findings: readonly ReviewerFinding[]): 
   if (findings.length === 0) return "No findings.";
   const blockers = findings.filter((f) => f.severity === "blocker"), nonBlockers = findings.filter((f) => f.severity !== "blocker");
   const fmt = (f: ReviewerFinding, withCriteria: boolean): string =>
-    `  - [${f.id}] (${f.severity}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}\n    evidence: ${f.evidence}${withCriteria && f.acceptance_criteria?.trim() ? `\n    acceptance_criteria: ${f.acceptance_criteria.trim()}` : ""}${f.repro ? `\n    repro: ${f.repro}` : ""}`;
+    `  - [${f.id}] (${f.severity}, ${f.rubric_id ?? "core"}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}\n    evidence: ${f.evidence}${withCriteria && f.acceptance_criteria?.trim() ? `\n    acceptance_criteria: ${f.acceptance_criteria.trim()}` : ""}${f.repro ? `\n    repro: ${f.repro}` : ""}`;
   return blockers.length > 0
     ? ["Blockers (must fix — satisfy acceptance_criteria and add regression tests):", ...blockers.map((f) => fmt(f, true)),
-        ...(nonBlockers.length > 0 ? ["", "Non-blocking notes (major/minor — DO NOT modify in this fix commit; extra edits widen the incremental diff and can trigger extra review rounds):", ...nonBlockers.map((f) => `  - [${f.id}] (${f.severity}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}`)] : [])].join("\n")
+        ...(nonBlockers.length > 0 ? ["", "Non-blocking notes (major/minor — DO NOT modify in this fix commit; extra edits widen the incremental diff and can trigger extra review rounds):", ...nonBlockers.map((f) => `  - [${f.id}] (${f.severity}, ${f.rubric_id ?? "core"}) ${formatFindingLoc(f.file, f.line)}: ${f.claim}`)] : [])].join("\n")
     : findings.map((f) => fmt(f, false)).join("\n");
 }
