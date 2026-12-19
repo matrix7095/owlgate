@@ -30,7 +30,8 @@ describe("Orca CLI host discovery", () => {
       expect(failed.hosts.map((h) => h.hostId)).toEqual(["local"]);
       expect(failed.hostError).toBeFalsy();
       expect(pruneSnapshotForPersistence(failed)).not.toHaveProperty("hostDiscoveryIssue");
-      expect(await read({ cachedOnly: true })).not.toHaveProperty("hostDiscoveryIssue");
+      expect((await read({ cachedOnly: true })).hostDiscoveryIssue).toBe("orca_cli_missing");
+      expect((await read({ maxAgeMs: 45_000 })).hostDiscoveryIssue).toBe("orca_cli_missing");
       const report = await handlers.get("diagnostics.list")!({ hostId: "local" }) as { reportText: string };
       expect(report.reportText).toContain("hosts.discover orca_cli_missing");
       expect(report.reportText).not.toContain(dir);
@@ -38,6 +39,8 @@ describe("Orca CLI host discovery", () => {
       const recovered = await read({ force: true });
       expect(recovered.hosts.map((h) => h.hostId)).toEqual(["local", "env:Build"]);
       expect(recovered).not.toHaveProperty("hostDiscoveryIssue");
+      expect(await read({ cachedOnly: true })).not.toHaveProperty("hostDiscoveryIssue");
+      expect(await read({ maxAgeMs: 45_000 })).not.toHaveProperty("hostDiscoveryIssue");
     } finally {
       await deactivate();
       rmSync(dir, { recursive: true, force: true });

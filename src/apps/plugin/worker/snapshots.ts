@@ -15,6 +15,9 @@ import {
 import { isCliOutdated, scopedPolicyKey, unrefTimer } from "./utils.js";
 
 export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers {
+  const withDiscoveryIssue = (snap: V1PanelSnapshot): V1PanelSnapshot =>
+    ctx.state.hostDiscoveryIssue ? { ...snap, hostDiscoveryIssue: ctx.state.hostDiscoveryIssue } : snap;
+
   const decorateSnapshot = (snap: V1PanelSnapshot, persist = true, updateStatusBar = persist): V1PanelSnapshot => {
     ctx.storage.recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
     const ovMap = ctx.repoOverrideByHost.get(snap.hostId), cm = ctx.modelCacheByHost.get(snap.hostId);
@@ -49,8 +52,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
           };
         })()
       : undefined;
-    // A discovery failure describes this read only, never a cached host or repository.
-    const { hostDiscoveryIssue, ...cacheable } = snap;
+    const { hostDiscoveryIssue: _previousIssue, ...cacheable } = snap;
     const decorated: V1PanelSnapshot = {
       ...cacheable,
       pluginVersion: PLUGIN_VERSION,
@@ -101,7 +103,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       }
     }
     if (updateStatusBar && decorated.hostId === ctx.state.activeHostId) ctx.storage.syncStatusBar(decorated);
-    return hostDiscoveryIssue ? { ...decorated, hostDiscoveryIssue } : decorated;
+    return withDiscoveryIssue(decorated);
   };
 
   const knownCliVersionFor = (hostId: string): string | null =>
@@ -172,8 +174,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
     const isLocalWsStale = () => ctx.isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWs);
     const startedAt = ctx.nowFn();
-    const { hosts, entries: hostEntries, issue } = await ctx.hosts.loadHostsWithEntries(false);
-    const discovery = issue ? { hostDiscoveryIssue: issue } : {};
+    const { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(false);
     const discoveredAt = ctx.nowFn();
     const wsHost = req.preloadedWsHost ?? await ctx.hosts.resolveActiveWorkspaceHost({ preloadedHosts: hostEntries });
     const isLatest = () => fetchSeq > 0 && ctx.hostFetchSeq.get(targetHost) === fetchSeq;
@@ -191,7 +192,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       });
       const authLocalRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
       const canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo));
-      const snap = decorateSnapshot({ ...rawLocal, ...discovery }, canCommitLocal);
+      const snap = decorateSnapshot(rawLocal, canCommitLocal);
       ctx.storage.logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
       if (canCommitLocal && !req.skipAutoSync && ctx.state.localShimRepairPending) {
         void ctx.maybeRepairLocalCliShim({ liveSnap: snap }).catch(() => {});
@@ -236,10 +237,10 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
         const fails = (ctx.hostBackoff.get(targetHost)?.consecutiveFailures ?? 0) + 1;
         ctx.hostBackoff.set(targetHost, { consecutiveFailures: fails, nextRetryAtMs: ctx.nowFn() + Math.min(MAX_FAIL_BACKOFF_MS, FAIL_COOLDOWN_MS * 2 ** (fails - 1)), lastError: msg, reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale) });
       }
-      snap = decorateSnapshot({ ...retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), ...discovery }, latestNow);
+      snap = decorateSnapshot(retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), latestNow);
     } else {
       if (latestNow) ctx.hostBackoff.delete(targetHost);
-      snap = decorateSnapshot({ ...rawSnap, ...discovery }, latestNow);
+      snap = decorateSnapshot(rawSnap, latestNow);
     }
     ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `seq=${fetchSeq} source=live discoverMs=${discoveredAt-startedAt} workspaceMs=${statusAt-discoveredAt} statusMs=${ctx.nowFn()-statusAt} pipelines=${snap.pipelines.length} stale=${failed} ${snap.hostError ?? ""}` });
     if (latestNow && !req.skipAutoSync) {
@@ -279,15 +280,15 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
 
     if (!req.force && typeof req.maxAgeMs === "number" && req.maxAgeMs > 0) {
       const exact = effectiveRepo ? ctx.goodRepoSnap.get(dedupeKey) : ctx.goodHostSnap.get(targetHost);
-      if (isUsable(exact, req.maxAgeMs)) return adoptLocalSnap(exact.snap);
+      if (isUsable(exact, req.maxAgeMs)) return withDiscoveryIssue(adoptLocalSnap(exact.snap));
       if (effectiveRepo) {
         const hostCached = ctx.goodHostSnap.get(targetHost);
         if (isUsable(hostCached, req.maxAgeMs)) {
           const overlaid = applyCachedRepoOverlay(targetHost, hostCached.snap, effectiveRepo, { maxPolicyAgeMs: req.maxAgeMs });
-          if (overlaid.exact) return adoptLocalSnap(overlaid.snapshot);
+          if (overlaid.exact) return withDiscoveryIssue(adoptLocalSnap(overlaid.snapshot));
           const resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, hostCached.snap, effectiveRepo);
           if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
-          if (resolved) return adoptLocalSnap(resolved);
+          if (resolved) return withDiscoveryIssue(adoptLocalSnap(resolved));
         }
       }
     }
@@ -440,7 +441,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   };
 
   return {
-    decorateSnapshot, dedupeInFlight, matchCachedRepoSnap, applyCachedRepoOverlay, loadScopedPolicyForHost,
+    withDiscoveryIssue, decorateSnapshot, dedupeInFlight, matchCachedRepoSnap, applyCachedRepoOverlay, loadScopedPolicyForHost,
     buildSnapshotForHost, refreshAndPost, findInFlightSnapshotForHost, schedulePairedBackgroundStatusRefresh, pushSnapshotUpdate,
   };
 }

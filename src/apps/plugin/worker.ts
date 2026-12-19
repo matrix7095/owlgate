@@ -71,6 +71,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       lastStatusBarKey: "",
       lastFocusedWorkspaceId: null,
       cachedHostEntries: [],
+      hostDiscoveryIssue: undefined,
       currentLocale: detectRuntimeLocale(),
       localeExplicitlySet: false,
     };
@@ -201,7 +202,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     void ctx.hosts.refreshWorkspaceIndex();
     void Promise.all([ctx.storage.ensureCacheHydrated(), cliAutoUpdateReady]).then(async () => {
       if (state.workerDisposed) return;
-      const { hosts: entries } = await ctx.hosts.discoverHostEntries(false);
+      const entries = await ctx.hosts.discoverHostEntries(false);
       if (state.workerDisposed) return;
       void ctx.hosts.warmUnindexedPairedHosts(entries);
       if (deps.autoSyncCli && !state.cliAutoUpdateEnvDisabled && state.cliAutoUpdateEnabled) {

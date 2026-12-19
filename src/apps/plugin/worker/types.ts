@@ -110,6 +110,7 @@ export interface WorkerMutableState {
   lastStatusBarKey: string;
   lastFocusedWorkspaceId: string | null;
   cachedHostEntries: readonly OrcaCliHostEntry[];
+  hostDiscoveryIssue: HostDiscoveryIssue | undefined;
   currentLocale: SupportedLocale;
   localeExplicitlySet: boolean;
 }
@@ -145,8 +146,8 @@ export interface WorkerStorageHelpers {
 export interface WorkerHostHelpers {
   readonly effectiveRemoteOps: RemoteHostOps;
   readonly remoteOpsFor: (locale: SupportedLocale) => RemoteHostOps;
-  readonly discoverHostEntries: (force?: boolean) => Promise<CliHostsRes>;
-  readonly loadHostsWithEntries: (force?: boolean) => Promise<{ readonly hosts: HostOptionView[]; readonly entries: readonly OrcaCliHostEntry[]; readonly issue?: HostDiscoveryIssue }>;
+  readonly discoverHostEntries: (force?: boolean) => Promise<readonly OrcaCliHostEntry[]>;
+  readonly loadHostsWithEntries: (force?: boolean) => Promise<{ readonly hosts: HostOptionView[]; readonly entries: readonly OrcaCliHostEntry[] }>;
   readonly ensurePairedHostIdentity: (parsed: ReturnType<typeof parseHostKey>) => Promise<void>;
   readonly refreshWorkspaceIndex: () => Promise<void>;
   readonly listWorktreesForEnv: (envName: string, force?: boolean) => Promise<readonly PairedEnvWorktreeEntry[]>;
@@ -158,6 +159,7 @@ export interface WorkerHostHelpers {
 }
 
 export interface WorkerSnapshotHelpers {
+  readonly withDiscoveryIssue: (snap: V1PanelSnapshot) => V1PanelSnapshot;
   readonly decorateSnapshot: (snap: V1PanelSnapshot, persist?: boolean, updateStatusBar?: boolean) => V1PanelSnapshot;
   readonly dedupeInFlight: <T>(map: Map<string, Promise<T>>, key: string, force: boolean, run: () => Promise<T>) => Promise<T>;
   readonly matchCachedRepoSnap: (targetHost: string, base: V1PanelSnapshot, repo: string | null) => V1PanelSnapshot | undefined;
