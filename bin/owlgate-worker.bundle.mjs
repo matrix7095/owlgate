@@ -9112,6 +9112,7 @@ var redactSecrets = (raw) => applySecretPatterns(redactStructuredJsonStrings(raw
   }
 };
 function diagnosticDetail(raw) {
+  if (raw === "orca_cli_missing" || raw === "host_list_failed") return raw;
   let detail = sanitizeLogDetail(raw), fields = detail.match(/\b(?:bytes|computeMs|stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [], labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:delta|ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [], reason = /timed?\s*out|timeout|超时/i.test(detail) ? "timeout" : /unreachable|offline|unavailable|不可达|离线/i.test(detail) ? "unavailable" : /permission denied|access denied|拒绝访问/i.test(detail) ? "permission" : null;
   return [.../* @__PURE__ */ new Set([...labels, ...fields, ...reason ? [`reason=${reason}`] : []])].join(" ") || "-";
 }
@@ -9434,12 +9435,16 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   notice_copy_failed: ["Copy failed: {detail}", "\u590D\u5236\u5931\u8D25\uFF1A{detail}"],
   notice_copy_no_clipboard: ["Copy failed: no clipboard utility available in this environment.", "\u590D\u5236\u5931\u8D25\uFF1A\u5F53\u524D\u73AF\u5883\u65E0\u53EF\u7528\u526A\u8D34\u677F\u7A0B\u5E8F\u3002"],
   notice_host_conn_error_title: ["Connection issue on {host}", "\u4E3B\u673A {host} \u8FDE\u63A5\u5F02\u5E38"],
+  notice_host_list_failed: ["Couldn\u2019t load remote hosts", "\u65E0\u6CD5\u8BFB\u53D6\u8FDC\u7A0B\u4E3B\u673A\u5217\u8868"],
+  notice_host_list_retry: ["Retry or check connections in Orca Settings \u2192 Remote Orca Servers.", "\u8BF7\u91CD\u8BD5\u3002\u5982\u679C\u4ECD\u7136\u5931\u8D25\uFF0C\u8BF7\u5728 Orca \u8BBE\u7F6E \u2192 \u8FDC\u7A0B Orca \u670D\u52A1\u5668\u4E2D\u68C0\u67E5\u8FDE\u63A5\u3002"],
   notice_host_switch_paused: ["Unsaved settings; auto host switch paused.", "\u8BBE\u7F6E\u9875\u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u5DF2\u6682\u505C\u81EA\u52A8\u5207\u4E3B\u673A\uFF1B\u8BF7\u5148\u4FDD\u5B58\u6216\u653E\u5F03\u4FEE\u6539"],
   notice_jump_failed: ["Failed to jump to session", "\u8DF3\u8F6C\u4F1A\u8BDD\u5931\u8D25"],
   notice_load_error_title: ["Unable to load OwlGate status", "\u65E0\u6CD5\u52A0\u8F7D OwlGate \u72B6\u6001"],
   notice_load_failed: ["Failed to load OwlGate status; refresh to retry", "\u52A0\u8F7D OwlGate \u72B6\u6001\u5931\u8D25\uFF0C\u70B9\u5237\u65B0\u91CD\u8BD5"],
   notice_models_failed: ["Failed to load model catalog; refresh to retry", "\u8BFB\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF0C\u70B9\u5237\u65B0\u91CD\u8BD5"],
   notice_open_file_failed: ["Failed to open file", "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6"],
+  notice_orca_cli_missing: ["Orca CLI not found", "\u627E\u4E0D\u5230 Orca CLI"],
+  notice_orca_cli_setup: ["To see remote hosts, go to Orca Settings \u2192 General \u2192 Orca CLI, select Register, then retry.", "\u8981\u67E5\u770B\u8FDC\u7A0B\u4E3B\u673A\uFF0C\u8BF7\u5728 Orca \u8BBE\u7F6E \u2192 \u901A\u7528 \u2192 Orca CLI \u4E2D\u70B9\u51FB\u300C\u6CE8\u518C\u300D\uFF0C\u7136\u540E\u91CD\u8BD5\u3002"],
   notice_partial_save_failed: ["Some config edits failed ({detail}); unsaved edits kept in draft", "\u90E8\u5206\u914D\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF08{detail}\uFF09\uFF0C\u672A\u4FDD\u5B58\u7684\u6539\u52A8\u5DF2\u4FDD\u7559\u5728\u8349\u7A3F\u4E2D"],
   notice_pause_failed: ["Failed to toggle pause state", "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25"],
   notice_paused_off: ["Dispatch resumed", "\u5DF2\u6062\u590D\u6D3E\u53D1"],
@@ -10120,7 +10125,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.12.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.12.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -17342,7 +17347,9 @@ function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   }
 }
 function parseOrcaHostListJson(rawJson) {
-  let parsed = JSON.parse(rawJson), result = isPlainObject(parsed) && isPlainObject(parsed.result) ? parsed.result : null, rows = result && Array.isArray(result.hosts) ? result.hosts : [], out = [];
+  let parsed = JSON.parse(rawJson), rows = (isPlainObject(parsed) && parsed.ok !== !1 && isPlainObject(parsed.result) ? parsed.result : null)?.hosts;
+  if (!Array.isArray(rows)) throw new Error("Invalid Orca host list");
+  let out = [];
   for (let row of rows) {
     if (!isPlainObject(row)) continue;
     let kind = typeof row.kind == "string" ? row.kind : void 0, name = typeof row.name == "string" ? row.name : void 0, id = typeof row.id == "string" ? row.id : void 0, runtimeId = typeof row.runtimeId == "string" ? row.runtimeId : void 0, machineName = typeof row.machineName == "string" ? row.machineName : void 0, platform = typeof row.platform == "string" ? row.platform : void 0;
@@ -17392,7 +17399,8 @@ async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), opts = {
     let result = { hosts };
     return envState.cacheEpoch === epoch && environmentsConfigFingerprint() === stamp && (envState.cliHostsCache = { atMs: Date.now(), stamp, epoch, result }), result;
   } catch (err) {
-    return { hosts: [], error: extractExecErrorDetail(err) };
+    let missing = err instanceof Error && "code" in err && err.code === "ENOENT";
+    return { hosts: [], error: missing ? "orca_cli_missing" : "host_list_failed" };
   }
 }
 
@@ -22486,14 +22494,8 @@ function registerOpsHandlers(ctx) {
     async (req) => {
       if (!req?.cachedOnly) return ctx.snapshots.buildSnapshotForHost({ ...req ?? {}, updateActiveHost: !0 });
       await ctx.storage.ensureCacheHydrated();
-      let targetHost = ctx.resolveTargetHost(req.hostId);
-      if (req.repoRoot) {
-        let exact = ctx.goodRepoSnap.get(`${targetHost}\0${req.repoRoot}`)?.snap;
-        if (exact) return exact;
-        let base = ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost);
-        return base ? ctx.snapshots.applyCachedRepoOverlay(targetHost, base, req.repoRoot).snapshot : null;
-      }
-      return ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost) ?? null;
+      let targetHost = ctx.resolveTargetHost(req.hostId), exact = req.repoRoot ? ctx.goodRepoSnap.get(`${targetHost}\0${req.repoRoot}`)?.snap : void 0, base = ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost), cached = exact ?? (base && req.repoRoot ? ctx.snapshots.applyCachedRepoOverlay(targetHost, base, req.repoRoot).snapshot : base);
+      return cached ? ctx.snapshots.withDiscoveryIssue(cached) : null;
     }
   ), ctx.on("v1.ping", async (req) => {
     let targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost), prevSnap = ctx.lastSnapshotByHost.get(targetHost);
@@ -22722,30 +22724,30 @@ function createHostHelpers(ctx) {
         detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns}${diag.bytes === void 0 ? "" : ` bytes=${diag.bytes} computeMs=${diag.computeMs} delta=${diag.delta}`} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
       });
     }
-  }, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), discovering, fetchHostEntries = async (force = !1, logErr = !1) => {
+  }, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), discovering, fetchHostEntries = async (force) => {
     try {
-      let { hosts } = await ctx.discoverHostsFn({ force });
-      ctx.state.cachedHostEntries = hosts, hosts.length > 0 && ctx.knownHostEntryByKey.clear();
+      let { hosts, error } = await ctx.discoverHostsFn({ force });
+      ctx.state.hostDiscoveryIssue = error, ctx.state.cachedHostEntries = hosts, hosts.length > 0 && ctx.knownHostEntryByKey.clear();
       for (let h of hosts) {
         if (ctx.knownHostEntryByKey.set(h.hostId.toLowerCase(), h), h.kind !== "environment" || !h.envName) continue;
         let key = h.envName.toLowerCase();
         ctx.discoveredEnvNames.add(key), h.envId && ctx.envIdByName.set(key, h.envId), h.runtimeId && ctx.runtimeIdByName.set(key, h.runtimeId);
       }
       return hosts;
-    } catch (err) {
-      return logErr && ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: errText(err) }), [];
+    } catch {
+      return ctx.state.hostDiscoveryIssue = "host_list_failed", [];
     }
-  }, discoverHostEntries = (force = !1, logErr = !1) => {
+  }, discoverHostEntries = (force = !1) => {
     if (!force && discovering) return discovering;
-    let pending = fetchHostEntries(force, logErr);
+    let pending = fetchHostEntries(force);
     discovering = pending;
     let clear = () => {
       discovering === pending && (discovering = void 0);
     };
     return pending.then(clear, clear), pending;
   }, loadHostsWithEntries = async (force = !1) => {
-    let entries = await discoverHostEntries(force, !0);
-    return { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries };
+    let entries = await discoverHostEntries(force), issue = ctx.state.hostDiscoveryIssue;
+    return issue && ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: issue }), { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries };
   }, ensurePairedHostIdentity = async (parsed) => {
     if (parsed.kind !== "paired") return;
     let key = parsed.envName.toLowerCase();
@@ -22898,7 +22900,7 @@ function createHostHelpers(ctx) {
 // src/apps/plugin/worker/snapshots.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 function createSnapshotHelpers(ctx) {
-  let decorateSnapshot = (snap, persist = !0, updateStatusBar = persist) => {
+  let withDiscoveryIssue = (snap) => ctx.state.hostDiscoveryIssue ? { ...snap, hostDiscoveryIssue: ctx.state.hostDiscoveryIssue } : snap, decorateSnapshot = (snap, persist = !0, updateStatusBar = persist) => {
     ctx.storage.recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
     let ovMap = ctx.repoOverrideByHost.get(snap.hostId), cm = ctx.modelCacheByHost.get(snap.hostId), autoHostState = deriveCliAutoUpdateHostState(
       ctx.cliAutoUpdateBreakerByHost.get(snap.hostId),
@@ -22920,8 +22922,8 @@ function createSnapshotHelpers(ctx) {
         command: `orca plugin update ${pluginKey}`,
         ...ctx.state.pluginApprovalCommand ? { approvalCommand: ctx.state.pluginApprovalCommand } : {}
       };
-    })() : void 0, decorated = {
-      ...snap,
+    })() : void 0, { hostDiscoveryIssue: _previousIssue, ...cacheable } = snap, decorated = {
+      ...cacheable,
       pluginVersion: PLUGIN_VERSION,
       repos: ovMap ? snap.repos.map((r) => r.hasOverride === void 0 && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path) } : r) : snap.repos,
       cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing) || !!(!snap.cliMissing && !snap.dataStale && snap.hostError && snap.cliUpdateAvailable),
@@ -22955,7 +22957,7 @@ function createSnapshotHelpers(ctx) {
         scopedUpdated && ctx.storage.persistScopedPolicyCache(), ctx.storage.persistSnapshotCache(decorated.hostId);
       }
     }
-    return updateStatusBar && decorated.hostId === ctx.state.activeHostId && ctx.storage.syncStatusBar(decorated), decorated;
+    return updateStatusBar && decorated.hostId === ctx.state.activeHostId && ctx.storage.syncStatusBar(decorated), withDiscoveryIssue(decorated);
   }, knownCliVersionFor = (hostId) => ctx.lastSnapshotByHost.get(hostId)?.cliVersion ?? ctx.goodHostSnap.get(hostId)?.snap.cliVersion ?? null, dedupeInFlight = async (map, key, force, run) => {
     let existing = force ? void 0 : map.get(key);
     if (existing) return existing;
@@ -23059,15 +23061,15 @@ function createSnapshotHelpers(ctx) {
     }, effectiveRepo = resolveEffectiveRepo(), dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`, isUsable = (e, maxAgeMs) => !!(e && !e.snap.dataStale && !e.snap.cliMissing && !e.snap.hostError && ctx.isFresh(e.liveAt, maxAgeMs));
     if (!req.force && typeof req.maxAgeMs == "number" && req.maxAgeMs > 0) {
       let exact = effectiveRepo ? ctx.goodRepoSnap.get(dedupeKey) : ctx.goodHostSnap.get(targetHost);
-      if (isUsable(exact, req.maxAgeMs)) return adoptLocalSnap(exact.snap);
+      if (isUsable(exact, req.maxAgeMs)) return withDiscoveryIssue(adoptLocalSnap(exact.snap));
       if (effectiveRepo) {
         let hostCached = ctx.goodHostSnap.get(targetHost);
         if (isUsable(hostCached, req.maxAgeMs)) {
           let overlaid = applyCachedRepoOverlay(targetHost, hostCached.snap, effectiveRepo, { maxPolicyAgeMs: req.maxAgeMs });
-          if (overlaid.exact) return adoptLocalSnap(overlaid.snapshot);
+          if (overlaid.exact) return withDiscoveryIssue(adoptLocalSnap(overlaid.snapshot));
           let resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, hostCached.snap, effectiveRepo);
           if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
-          if (resolved) return adoptLocalSnap(resolved);
+          if (resolved) return withDiscoveryIssue(adoptLocalSnap(resolved));
         }
       }
     }
@@ -23171,6 +23173,7 @@ function createSnapshotHelpers(ctx) {
     });
   };
   return {
+    withDiscoveryIssue,
     decorateSnapshot,
     dedupeInFlight,
     matchCachedRepoSnap,
@@ -23317,7 +23320,7 @@ function slimPolicyForPersistence(policy) {
   return { ...policy, rules: [] };
 }
 function pruneSnapshotForPersistence(snap, maxBytes = MAX_PERSISTED_SNAPSHOT_BYTES) {
-  let { projectReports: _dropReports, rubricsCatalog: _dropCatalog, ...base } = snap, assemble = (maxPipelines, maxSteps, stripStepText, maxDecisions = 10, maxRationaleChars = MAX_PERSISTED_TEXT_CHARS) => {
+  let { projectReports: _dropReports, rubricsCatalog: _dropCatalog, hostDiscoveryIssue: _dropDiscovery, ...base } = snap, assemble = (maxPipelines, maxSteps, stripStepText, maxDecisions = 10, maxRationaleChars = MAX_PERSISTED_TEXT_CHARS) => {
     let delegation = pruneDelegationForPersistence(base.delegation, maxDecisions, maxRationaleChars);
     return {
       ...base,
@@ -23762,6 +23765,7 @@ function createPluginWorker(deps = {}) {
       lastStatusBarKey: "",
       lastFocusedWorkspaceId: null,
       cachedHostEntries: [],
+      hostDiscoveryIssue: void 0,
       currentLocale: detectRuntimeLocale(),
       localeExplicitlySet: !1
     }, storage, hosts, snapshots, fetchHostQuotas, cliAutoUpdateCtrl, ctx = {
