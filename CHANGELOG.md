@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.2
+
+### Patch Changes
+
+- 6a5a615: Show where to register the Orca CLI when OwlGate cannot find it, and let users retry remote host discovery without leaving the panel.
+
 ## 4.12.1
 
 ### Patch Changes
