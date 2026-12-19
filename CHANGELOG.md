@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.12.1
+
+### Patch Changes
+
+- 1e3e61b: File names that git quotes in diffs (non-ASCII names, tabs, quotes, backslashes) are now read back correctly, so generated-file filters and comment scans apply to them. The diff shown to the oracle during arbitration now ignores the user's colour, external-diff and prefix settings.
+- e87b0a3: Explain an empty `orca orchestration check` after an Orca reminder for reviewer mail that OwlGate already collected.
+- 57464e6: Policy writes now wait briefly between retries when Windows still holds the new file, clean up their temp file when a write fails, and no longer leave a blank lock file behind that blocks the next write for 30 seconds.
+
 ## 4.12.0
 
 ### Minor Changes
