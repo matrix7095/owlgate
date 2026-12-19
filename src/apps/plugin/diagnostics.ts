@@ -81,6 +81,7 @@ export class DiagnosticRingBuffer {
 }
 
 export function diagnosticDetail(raw: string): string {
+  if (raw === "orca_cli_missing" || raw === "host_list_failed") return raw;
   const detail = sanitizeLogDetail(raw);
   const fields = detail.match(/\b(?:bytes|computeMs|stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [];
   const labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:delta|ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [];

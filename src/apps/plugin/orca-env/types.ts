@@ -77,7 +77,8 @@ export interface HostApiPairedWorktree extends PersistedEnvWorktree { readonly w
 export interface TermMetrics { readonly mode: "create" | "send" | "recreate"; readonly stageMs: number; readonly readPolls: number; readonly readMs: number; readonly totalMs: number; readonly spawns: number }
 export interface CachedHostList<T> { readonly epoch: number; readonly atMs: number; readonly rows: readonly T[] }
 export interface TerminalReadResult { readonly ok?: boolean; readonly result?: { readonly terminal?: { readonly status?: string; readonly tail?: readonly string[]; readonly limited?: boolean; readonly oldestCursor?: number | null; readonly nextCursor?: number | null; readonly latestCursor?: number | null } } }
-export type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string };
+export type HostDiscoveryIssue = "orca_cli_missing" | "host_list_failed";
+export type CliHostsRes = { readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: HostDiscoveryIssue };
 export type InFlightSyncTerminal = { readonly envName: string; readonly handle: string; readonly orcaBin: string; readonly runJson: RunOrcaJsonFn };
 export type NoPairedCache = WeakMap<HostApiBridge, { readonly epoch: number; readonly hostIdsSummary: string; logged: boolean }>;
 export interface StatusSession { readonly scope: string; readonly expiry: ReturnType<typeof setTimeout> }

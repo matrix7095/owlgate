@@ -262,12 +262,16 @@ export declare const m: {
   readonly notice_copy_failed: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly notice_copy_no_clipboard: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_host_conn_error_title: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
+  readonly notice_host_list_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_host_list_retry: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_host_switch_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_jump_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_load_error_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_load_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_models_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_open_file_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_orca_cli_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_orca_cli_setup: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_partial_save_failed: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly notice_pause_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_paused_off: (params?: Record<string, never>, opts?: I18nOptions) => string;

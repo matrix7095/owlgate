@@ -92,13 +92,10 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
       if (!req?.cachedOnly) return ctx.snapshots.buildSnapshotForHost({ ...(req ?? {}), updateActiveHost: true });
       await ctx.storage.ensureCacheHydrated();
       const targetHost = ctx.resolveTargetHost(req.hostId);
-      if (req.repoRoot) {
-        const exact = ctx.goodRepoSnap.get(`${targetHost}\0${req.repoRoot}`)?.snap;
-        if (exact) return exact;
-        const base = ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost);
-        return base ? ctx.snapshots.applyCachedRepoOverlay(targetHost, base, req.repoRoot).snapshot : null;
-      }
-      return ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost) ?? null;
+      const exact = req.repoRoot ? ctx.goodRepoSnap.get(`${targetHost}\0${req.repoRoot}`)?.snap : undefined;
+      const base = ctx.goodHostSnap.get(targetHost)?.snap ?? ctx.lastSnapshotByHost.get(targetHost);
+      const cached = exact ?? (base && req.repoRoot ? ctx.snapshots.applyCachedRepoOverlay(targetHost, base, req.repoRoot).snapshot : base);
+      return cached ? ctx.snapshots.withDiscoveryIssue(cached) : null;
     },
   );
 

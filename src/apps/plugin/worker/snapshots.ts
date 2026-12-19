@@ -15,6 +15,9 @@ import {
 import { isCliOutdated, scopedPolicyKey, unrefTimer } from "./utils.js";
 
 export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers {
+  const withDiscoveryIssue = (snap: V1PanelSnapshot): V1PanelSnapshot =>
+    ctx.state.hostDiscoveryIssue ? { ...snap, hostDiscoveryIssue: ctx.state.hostDiscoveryIssue } : snap;
+
   const decorateSnapshot = (snap: V1PanelSnapshot, persist = true, updateStatusBar = persist): V1PanelSnapshot => {
     ctx.storage.recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
     const ovMap = ctx.repoOverrideByHost.get(snap.hostId), cm = ctx.modelCacheByHost.get(snap.hostId);
@@ -49,8 +52,9 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
           };
         })()
       : undefined;
+    const { hostDiscoveryIssue: _previousIssue, ...cacheable } = snap;
     const decorated: V1PanelSnapshot = {
-      ...snap,
+      ...cacheable,
       pluginVersion: PLUGIN_VERSION,
       repos: ovMap ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r)) : snap.repos,
       cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing)
@@ -99,7 +103,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       }
     }
     if (updateStatusBar && decorated.hostId === ctx.state.activeHostId) ctx.storage.syncStatusBar(decorated);
-    return decorated;
+    return withDiscoveryIssue(decorated);
   };
 
   const knownCliVersionFor = (hostId: string): string | null =>
@@ -276,15 +280,15 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
 
     if (!req.force && typeof req.maxAgeMs === "number" && req.maxAgeMs > 0) {
       const exact = effectiveRepo ? ctx.goodRepoSnap.get(dedupeKey) : ctx.goodHostSnap.get(targetHost);
-      if (isUsable(exact, req.maxAgeMs)) return adoptLocalSnap(exact.snap);
+      if (isUsable(exact, req.maxAgeMs)) return withDiscoveryIssue(adoptLocalSnap(exact.snap));
       if (effectiveRepo) {
         const hostCached = ctx.goodHostSnap.get(targetHost);
         if (isUsable(hostCached, req.maxAgeMs)) {
           const overlaid = applyCachedRepoOverlay(targetHost, hostCached.snap, effectiveRepo, { maxPolicyAgeMs: req.maxAgeMs });
-          if (overlaid.exact) return adoptLocalSnap(overlaid.snapshot);
+          if (overlaid.exact) return withDiscoveryIssue(adoptLocalSnap(overlaid.snapshot));
           const resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, hostCached.snap, effectiveRepo);
           if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
-          if (resolved) return adoptLocalSnap(resolved);
+          if (resolved) return withDiscoveryIssue(adoptLocalSnap(resolved));
         }
       }
     }
@@ -437,7 +441,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   };
 
   return {
-    decorateSnapshot, dedupeInFlight, matchCachedRepoSnap, applyCachedRepoOverlay, loadScopedPolicyForHost,
+    withDiscoveryIssue, decorateSnapshot, dedupeInFlight, matchCachedRepoSnap, applyCachedRepoOverlay, loadScopedPolicyForHost,
     buildSnapshotForHost, refreshAndPost, findInFlightSnapshotForHost, schedulePairedBackgroundStatusRefresh, pushSnapshotUpdate,
   };
 }

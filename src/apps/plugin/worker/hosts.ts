@@ -51,9 +51,10 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
   const remoteOpsFor = (locale: SupportedLocale): RemoteHostOps => ({ ...effectiveRemoteOps, locale });
 
   let discovering: Promise<readonly OrcaCliHostEntry[]> | undefined;
-  const fetchHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
+  const fetchHostEntries = async (force: boolean): Promise<readonly OrcaCliHostEntry[]> => {
     try {
-      const { hosts } = await ctx.discoverHostsFn({ force });
+      const { hosts, error } = await ctx.discoverHostsFn({ force });
+      ctx.state.hostDiscoveryIssue = error;
       ctx.state.cachedHostEntries = hosts;
       if (hosts.length > 0) ctx.knownHostEntryByKey.clear();
       for (const h of hosts) {
@@ -65,15 +66,15 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
         if (h.runtimeId) ctx.runtimeIdByName.set(key, h.runtimeId);
       }
       return hosts;
-    } catch (err) {
-      if (logErr) ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: errText(err) });
+    } catch {
+      ctx.state.hostDiscoveryIssue = "host_list_failed";
       return [];
     }
   };
 
-  const discoverHostEntries = (force = false, logErr = false) => {
+  const discoverHostEntries = (force = false) => {
     if (!force && discovering) return discovering;
-    const pending = fetchHostEntries(force, logErr);
+    const pending = fetchHostEntries(force);
     discovering = pending;
     const clear = () => { if (discovering === pending) discovering = undefined; };
     void pending.then(clear, clear);
@@ -81,7 +82,9 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
   };
 
   const loadHostsWithEntries = async (force = false) => {
-    const entries = await discoverHostEntries(force, true);
+    const entries = await discoverHostEntries(force);
+    const issue = ctx.state.hostDiscoveryIssue;
+    if (issue) ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: issue });
     return { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries };
   };
 

@@ -71,6 +71,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       lastStatusBarKey: "",
       lastFocusedWorkspaceId: null,
       cachedHostEntries: [],
+      hostDiscoveryIssue: undefined,
       currentLocale: detectRuntimeLocale(),
       localeExplicitlySet: false,
     };
