@@ -49,8 +49,10 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
           };
         })()
       : undefined;
+    // A discovery failure describes this read only, never a cached host or repository.
+    const { hostDiscoveryIssue, ...cacheable } = snap;
     const decorated: V1PanelSnapshot = {
-      ...snap,
+      ...cacheable,
       pluginVersion: PLUGIN_VERSION,
       repos: ovMap ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r)) : snap.repos,
       cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing)
@@ -99,7 +101,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       }
     }
     if (updateStatusBar && decorated.hostId === ctx.state.activeHostId) ctx.storage.syncStatusBar(decorated);
-    return decorated;
+    return hostDiscoveryIssue ? { ...decorated, hostDiscoveryIssue } : decorated;
   };
 
   const knownCliVersionFor = (hostId: string): string | null =>
@@ -170,7 +172,8 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
     const isLocalWsStale = () => ctx.isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWs);
     const startedAt = ctx.nowFn();
-    const { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(false);
+    const { hosts, entries: hostEntries, issue } = await ctx.hosts.loadHostsWithEntries(false);
+    const discovery = issue ? { hostDiscoveryIssue: issue } : {};
     const discoveredAt = ctx.nowFn();
     const wsHost = req.preloadedWsHost ?? await ctx.hosts.resolveActiveWorkspaceHost({ preloadedHosts: hostEntries });
     const isLatest = () => fetchSeq > 0 && ctx.hostFetchSeq.get(targetHost) === fetchSeq;
@@ -188,7 +191,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       });
       const authLocalRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
       const canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo));
-      const snap = decorateSnapshot(rawLocal, canCommitLocal);
+      const snap = decorateSnapshot({ ...rawLocal, ...discovery }, canCommitLocal);
       ctx.storage.logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
       if (canCommitLocal && !req.skipAutoSync && ctx.state.localShimRepairPending) {
         void ctx.maybeRepairLocalCliShim({ liveSnap: snap }).catch(() => {});
@@ -233,10 +236,10 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
         const fails = (ctx.hostBackoff.get(targetHost)?.consecutiveFailures ?? 0) + 1;
         ctx.hostBackoff.set(targetHost, { consecutiveFailures: fails, nextRetryAtMs: ctx.nowFn() + Math.min(MAX_FAIL_BACKOFF_MS, FAIL_COOLDOWN_MS * 2 ** (fails - 1)), lastError: msg, reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale) });
       }
-      snap = decorateSnapshot(retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), latestNow);
+      snap = decorateSnapshot({ ...retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), ...discovery }, latestNow);
     } else {
       if (latestNow) ctx.hostBackoff.delete(targetHost);
-      snap = decorateSnapshot(rawSnap, latestNow);
+      snap = decorateSnapshot({ ...rawSnap, ...discovery }, latestNow);
     }
     ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `seq=${fetchSeq} source=live discoverMs=${discoveredAt-startedAt} workspaceMs=${statusAt-discoveredAt} statusMs=${ctx.nowFn()-statusAt} pipelines=${snap.pipelines.length} stale=${failed} ${snap.hostError ?? ""}` });
     if (latestNow && !req.skipAutoSync) {

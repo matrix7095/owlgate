@@ -4,6 +4,7 @@ import { callHost } from "../host-rpc.js";
 import type { SupportedLocale } from "../i18n/index.js";
 import { listPairedEnvWorktreesAsync, type OrcaCliHostEntry, type PairedEnvWorktreeEntry } from "../orca-env.js";
 import { withCallTimeout } from "../orca-env/state.js";
+import type { CliHostsRes } from "../orca-env/types.js";
 import type { RemoteHostOps } from "../remote-host-service.js";
 import type { V1WorkspaceHostResponse } from "../v1-panel-service.js";
 import { extractPathFromWorktreeId, extractRepoIdFromWorktreeId, normalizeWorktreePath } from "../worktree-path.js";
@@ -50,10 +51,11 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
 
   const remoteOpsFor = (locale: SupportedLocale): RemoteHostOps => ({ ...effectiveRemoteOps, locale });
 
-  let discovering: Promise<readonly OrcaCliHostEntry[]> | undefined;
-  const fetchHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
+  let discovering: Promise<CliHostsRes> | undefined;
+  const fetchHostEntries = async (force: boolean): Promise<CliHostsRes> => {
     try {
-      const { hosts } = await ctx.discoverHostsFn({ force });
+      const result = await ctx.discoverHostsFn({ force });
+      const { hosts } = result;
       ctx.state.cachedHostEntries = hosts;
       if (hosts.length > 0) ctx.knownHostEntryByKey.clear();
       for (const h of hosts) {
@@ -64,16 +66,15 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
         if (h.envId) ctx.envIdByName.set(key, h.envId);
         if (h.runtimeId) ctx.runtimeIdByName.set(key, h.runtimeId);
       }
-      return hosts;
-    } catch (err) {
-      if (logErr) ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: errText(err) });
-      return [];
+      return result;
+    } catch {
+      return { hosts: [], error: "host_list_failed" };
     }
   };
 
-  const discoverHostEntries = (force = false, logErr = false) => {
+  const discoverHostEntries = (force = false) => {
     if (!force && discovering) return discovering;
-    const pending = fetchHostEntries(force, logErr);
+    const pending = fetchHostEntries(force);
     discovering = pending;
     const clear = () => { if (discovering === pending) discovering = undefined; };
     void pending.then(clear, clear);
@@ -81,8 +82,9 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
   };
 
   const loadHostsWithEntries = async (force = false) => {
-    const entries = await discoverHostEntries(force, true);
-    return { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries };
+    const { hosts: entries, error: issue } = await discoverHostEntries(force);
+    if (issue) ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: issue });
+    return { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries, ...(issue ? { issue } : {}) };
   };
 
   const ensurePairedHostIdentity = async (parsed: ReturnType<typeof parseHostKey>): Promise<void> => {
@@ -141,7 +143,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
     if (ctx.wtIdx.unresolvedRefreshInFlight.has(unresolvedWsId)) return;
     ctx.wtIdx.unresolvedRefreshInFlight.set(unresolvedWsId, (async () => {
       try {
-        const entries = await discoverHostEntries(false);
+        const { hosts: entries } = await discoverHostEntries(false);
         await Promise.all(entries.filter((h) => h.kind === "environment" && h.envName).map((h) => listWorktreesForEnv(h.envName!, true).catch(() => [])));
         const cur = await withCallTimeout(callHost(ctx.orca.host, "workspace.readContext", {}), 5_000, "workspace.readContext").catch(() => null);
         if (cur?.workspaceId?.trim() !== unresolvedWsId) return;
@@ -181,7 +183,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       if (rawWsHost) {
         const wsPath = ctx.wtIdx.workspacePathById.get(wsId) ?? parsedRawPath;
         if (rawWsHost === "local") return makeRes("local", wsPath, canonicalLocalPath(wsPath));
-        const resolvedHost = canonicalizeWorkspaceHost(rawWsHost, (hostEntriesCache ??= await discoverHostEntries(false)));
+        const resolvedHost = canonicalizeWorkspaceHost(rawWsHost, (hostEntriesCache ??= (await discoverHostEntries(false)).hosts));
         if (resolvedHost) return makeRes(resolvedHost, wsPath, wsPath);
         if (rawWsHost.startsWith("ssh:")) return makeRes(null, wsPath, wsPath, true);
       }
@@ -192,7 +194,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       if (indexedByRepo) return makeRes(indexedByRepo, parsedRawPath, parsedRawPath);
       const explicitHost = (wsId.includes("|") ? wsId.slice(0, wsId.indexOf("|")).trim() : null) || parsedRepoId;
       if (explicitHost) {
-        const resolvedHost = canonicalizeWorkspaceHost(explicitHost, (hostEntriesCache ??= await discoverHostEntries(false)));
+        const resolvedHost = canonicalizeWorkspaceHost(explicitHost, (hostEntriesCache ??= (await discoverHostEntries(false)).hosts));
         if (resolvedHost && resolvedHost !== "local") return makeRes(resolvedHost, parsedRawPath, parsedRawPath);
       }
       const uniqueOwner = normRawPath ? ctx.wtIdx.byPath.get(normRawPath) : undefined;
@@ -242,7 +244,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       if (afterRefresh) return afterRefresh;
     }
     if (targetHost !== "local") {
-      entries = await discoverHostEntries(false);
+      entries = (await discoverHostEntries(false)).hosts;
       const afterDiscover = scan(entries);
       if (afterDiscover) return afterDiscover;
       if (!hasKnownTarget) {

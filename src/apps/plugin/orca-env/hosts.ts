@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { resolveOrcaCliBin } from "../../../adapters/orca-cli/index.js";
 import { isPlainObject } from "../../../kernel/utils.js";
 import { PAIRED_ENV_PREFIX } from "../host-key.js";
-import { execFileAsync, extractExecErrorDetail, runOrcaJsonAsync } from "./local-cli.js";
+import { execFileAsync, runOrcaJsonAsync } from "./local-cli.js";
 import { envState, trimOpt } from "./state.js";
 import { CLI_HOSTS_CACHE_TTL_MS, type CliHostsRes, type OrcaCliHostEntry, type OrcaEnvironmentRecord } from "./types.js";
 
@@ -50,8 +50,9 @@ export function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()): rea
 
 export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntry[] {
   const parsed: unknown = JSON.parse(rawJson);
-  const result = isPlainObject(parsed) && isPlainObject(parsed["result"]) ? parsed["result"] : null;
-  const rows = result && Array.isArray(result["hosts"]) ? result["hosts"] : [];
+  const result = isPlainObject(parsed) && parsed["ok"] !== false && isPlainObject(parsed["result"]) ? parsed["result"] : null;
+  const rows = result?.["hosts"];
+  if (!Array.isArray(rows)) throw new Error("Invalid Orca host list");
   const out: OrcaCliHostEntry[] = [];
   for (const row of rows) {
     if (!isPlainObject(row)) continue;
@@ -123,6 +124,7 @@ export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), o
     if (envState.cacheEpoch === epoch && environmentsConfigFingerprint() === stamp) envState.cliHostsCache = { atMs: Date.now(), stamp, epoch, result };
     return result;
   } catch (err) {
-    return { hosts: [], error: extractExecErrorDetail(err) };
+    const missing = err instanceof Error && "code" in err && err.code === "ENOENT";
+    return { hosts: [], error: missing ? "orca_cli_missing" : "host_list_failed" };
   }
 }

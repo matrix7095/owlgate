@@ -64,11 +64,12 @@ export function applySnapshot(
   const prevCache = hostCache.get(nextHost);
   if (opts.fromCache) traceSwitch(nextHost, `display source=${opts.fromWorkerCache ? "worker" : "panel"} pruned=${isPruned} stale=${isStale} ageMs=${Number.isFinite(parsedSnapAtMs) ? Date.now() - parsedSnapAtMs : "-"}`);
   if (!isOverlaySnap) {
-    if (!opts.fromCache && snapIsValid && !isPruned) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
+    const { hostDiscoveryIssue: _previousRead, ...cacheable } = effectiveNext;
+    if (!opts.fromCache && snapIsValid && !isPruned) hostCache.set(nextHost, { snapshot: cacheable, liveAtMs: Date.now() });
     else if (!prevCache || prevCache.liveAtMs === null) {
       const nextLiveAt = prevCache?.liveAtMs ?? (opts.fromCache && snapIsValid && !isPruned && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null);
       if (!prevCache || !isPruned || prevCache.snapshot.persistPruned) {
-        hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: nextLiveAt });
+        hostCache.set(nextHost, { snapshot: cacheable, liveAtMs: nextLiveAt });
       }
     }
   }

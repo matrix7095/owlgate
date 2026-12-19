@@ -15,6 +15,7 @@ const ALL_BASE_VIEWS = [
 ];
 
 const EXTRA_TARGETED_BASE_VIEWS = [
+  "orca_cli_missing",
   "cli_missing",
   "offline",
   "settings_policy_dirty",
@@ -136,7 +137,7 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
     if (file === "src/apps/plugin/panel/notice.tsx") {
       locales.add("zh-CN");
       locales.add("en");
-      for (const v of ["timeline_worktree", "settings_policy", "cli_missing", "offline", "policy_error", "error_no_snapshot"]) {
+      for (const v of ["timeline_worktree", "settings_policy", "orca_cli_missing", "cli_missing", "offline", "policy_error", "error_no_snapshot"]) {
         baseViews.add(v);
       }
       reasons.push(`${file} -> status/notice alert views`);

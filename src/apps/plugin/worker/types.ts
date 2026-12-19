@@ -4,6 +4,7 @@ import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import type { DiagnosticLogEntry, DiagnosticRingBuffer, HostTimingTracker } from "../diagnostics.js";
 import type { parseHostKey } from "../host-key.js";
 import type { SupportedLocale } from "../i18n/index.js";
+import type { CliHostsRes, HostDiscoveryIssue } from "../orca-env/types.js";
 import type {
   ModelOptionView, OrcaCliHostEntry, PairedEnvWorktreeEntry, repairStaleManagedLocalCliShim,
 } from "../orca-env.js";
@@ -62,7 +63,7 @@ export interface CoalescedPersistSlot { pendingBuilder: (() => unknown) | null; 
 
 export interface PluginWorkerDeps {
   readonly v1DbPath?: string;
-  readonly discoverHosts?: (opts?: { readonly force?: boolean }) => Promise<{ readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string }>;
+  readonly discoverHosts?: (opts?: { readonly force?: boolean }) => Promise<CliHostsRes>;
   readonly listModels?: (environment: string | null) => Promise<ModelsFetchRes>;
   readonly listRateLimits?: () => Promise<readonly OrcaAgentQuotaSnapshot[]>;
   readonly listInstalledAgents?: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
@@ -144,8 +145,8 @@ export interface WorkerStorageHelpers {
 export interface WorkerHostHelpers {
   readonly effectiveRemoteOps: RemoteHostOps;
   readonly remoteOpsFor: (locale: SupportedLocale) => RemoteHostOps;
-  readonly discoverHostEntries: (force?: boolean, logErr?: boolean) => Promise<readonly OrcaCliHostEntry[]>;
-  readonly loadHostsWithEntries: (force?: boolean) => Promise<{ readonly hosts: HostOptionView[]; readonly entries: readonly OrcaCliHostEntry[] }>;
+  readonly discoverHostEntries: (force?: boolean) => Promise<CliHostsRes>;
+  readonly loadHostsWithEntries: (force?: boolean) => Promise<{ readonly hosts: HostOptionView[]; readonly entries: readonly OrcaCliHostEntry[]; readonly issue?: HostDiscoveryIssue }>;
   readonly ensurePairedHostIdentity: (parsed: ReturnType<typeof parseHostKey>) => Promise<void>;
   readonly refreshWorkspaceIndex: () => Promise<void>;
   readonly listWorktreesForEnv: (envName: string, force?: boolean) => Promise<readonly PairedEnvWorktreeEntry[]>;
@@ -219,7 +220,7 @@ export interface WorkerContext {
   readonly wtIdx: ReturnType<typeof createWorktreeIndex>;
   readonly nowFn: () => number;
   readonly existsSyncFn: (path: string) => boolean;
-  readonly discoverHostsFn: (opts?: { readonly force?: boolean }) => Promise<{ readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string }>;
+  readonly discoverHostsFn: (opts?: { readonly force?: boolean }) => Promise<CliHostsRes>;
   readonly listModelsFn: (environment: string | null) => Promise<ModelsFetchRes>;
   readonly installLocalCliFn: () => { readonly installedPath: string | null; readonly created: boolean; readonly preserved?: boolean; readonly error?: string };
   readonly repairLocalCliShimFn: (() => ReturnType<typeof repairStaleManagedLocalCliShim>) | null;

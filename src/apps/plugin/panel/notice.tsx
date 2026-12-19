@@ -15,7 +15,7 @@ export interface StatusNoticeAction {
 }
 
 export interface PersistentStatusNotice {
-  readonly kind: "load_error" | "cli_missing" | "stale" | "host_error" | "policy_error";
+  readonly kind: "load_error" | "cli_missing" | "stale" | "host_error" | "policy_error" | "host_discovery";
   readonly tone: Tone;
   readonly title: string;
   readonly text: string;
@@ -88,6 +88,8 @@ export function computePersistentStatusNotice(opts: {
     onPress: onInstallCli,
   });
 
+  const missingOrca = snap.hostDiscoveryIssue === "orca_cli_missing";
+  const withSetup = (text: string) => missingOrca ? `${text} ${m.notice_orca_cli_setup({}, lo)}` : text;
   const staleErr = lastFetchErr ?? snap.hostError ?? snap.hosts.find((h) => h.hostId === snap.hostId)?.errorMessage;
   if (isStaleSnapshot) {
     if (!staleErr) return null;
@@ -96,7 +98,7 @@ export function computePersistentStatusNotice(opts: {
       ? m.notice_stale_title_prior({ clock: formatClockTime(since, locale) }, lo)
       : m.notice_stale_title_never({}, lo);
     return {
-      kind: "stale", tone: "warning", title, text: staleErr,
+      kind: "stale", tone: "warning", title, text: withSetup(staleErr),
       actions: isRefreshing ? [copy] : [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(false), onPress: onRetry }, copy],
       hasAccentPrimary: !isRefreshing && !suppressAccentPrimary,
     };
@@ -110,7 +112,7 @@ export function computePersistentStatusNotice(opts: {
       kind: "host_error",
       tone: "warning",
       title: cliIsOutdated ? m.notice_cli_outdated_title({ host: hostLabel }, lo) : m.notice_host_conn_error_title({ host: hostLabel }, lo),
-      text: snap.hostError,
+      text: cliIsOutdated ? snap.hostError : withSetup(snap.hostError),
       actions,
       hasAccentPrimary: !suppressAccentPrimary,
     };
@@ -122,6 +124,16 @@ export function computePersistentStatusNotice(opts: {
       tone: "danger",
       title: m.notice_policy_error_title({}, lo),
       text: snap.policy.error,
+      actions: [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(isRefreshing), onPress: onRetry }],
+      hasAccentPrimary: !suppressAccentPrimary,
+    };
+  }
+
+  if (snap.hostDiscoveryIssue) {
+    return {
+      kind: "host_discovery", tone: "warning",
+      title: missingOrca ? m.notice_orca_cli_missing({}, lo) : m.notice_host_list_failed({}, lo),
+      text: missingOrca ? m.notice_orca_cli_setup({}, lo) : m.notice_host_list_retry({}, lo),
       actions: [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(isRefreshing), onPress: onRetry }],
       hasAccentPrimary: !suppressAccentPrimary,
     };

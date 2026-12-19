@@ -181,7 +181,7 @@ export function pruneSnapshotForPersistence(
   snap: V1PanelSnapshot,
   maxBytes = MAX_PERSISTED_SNAPSHOT_BYTES,
 ): V1PanelSnapshot | null {
-  const { projectReports: _dropReports, rubricsCatalog: _dropCatalog, ...base } = snap;
+  const { projectReports: _dropReports, rubricsCatalog: _dropCatalog, hostDiscoveryIssue: _dropDiscovery, ...base } = snap;
   const assemble = (
     maxPipelines: number,
     maxSteps: number,

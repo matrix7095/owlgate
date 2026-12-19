@@ -30,6 +30,7 @@ import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
 import { loadWorktreeBadgeConfig } from "../shared/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
+import type { HostDiscoveryIssue } from "./orca-env/types.js";
 import { callHost } from "./host-rpc.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
@@ -194,6 +195,7 @@ export interface V1UpdatePluginResult extends V1ActionResult {
   readonly approvalCommand?: string;
 }
 export interface V1PanelSnapshot {
+  readonly hostDiscoveryIssue?: HostDiscoveryIssue;
   readonly timelineSyncedAt?: string;
   readonly hostId: string; readonly hosts: readonly HostOptionView[]; readonly repos: readonly RepoOptionView[];
   readonly hiddenRepoPaths?: readonly string[]; readonly repoRoot: string | null; readonly pluginVersion: string;
