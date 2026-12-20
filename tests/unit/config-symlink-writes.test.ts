@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -60,7 +60,7 @@ describe.skipIf(process.platform === "win32")("config files kept in a dotfiles r
     symlinkSync(file, live);
     symlinkSync("dotfiles/later.json", dangling);
     expect(resolveWriteTarget(file)).toBe(file);
-    expect(resolveWriteTarget(live)).toBe(resolveWriteTarget(file));
+    expect(resolveWriteTarget(live)).toBe(realpathSync(file));
     expect(resolveWriteTarget(dangling)).toBe(join(root, "dotfiles", "later.json"));
     expect(resolveWriteTarget(join(root, "missing.json"))).toBe(join(root, "missing.json"));
   });
