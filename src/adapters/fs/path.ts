@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 export function expandLeadingTilde(input: string, homeDir: string, platform: NodeJS.Platform = process.platform): string {
   const trimmed = input.trim();
@@ -62,4 +62,14 @@ export function normalizeWorktreePathKey(p: string | null | undefined): string {
   if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
   if (s !== "//") s = s.replace(/\/+$/, "");
   return /^[A-Za-z]:(\/|$)/.test(s) || isUnc ? s.toLowerCase() : s;
+}
+
+/**
+ * Where a write to `filePath` should land: the file a symlink points to (so dotfile-managed configs keep
+ * their link), or `filePath` itself. A dangling link resolves to its target path.
+ */
+export function resolveWriteTarget(filePath: string): string {
+  try { if (!lstatSync(filePath).isSymbolicLink()) return filePath; } catch { return filePath; }
+  try { return realpathSync(filePath); } catch {}
+  try { return resolve(dirname(filePath), readlinkSync(filePath)); } catch { return filePath; }
 }
