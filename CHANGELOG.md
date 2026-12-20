@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.3
+
+### Patch Changes
+
+- d5b68a5: Installing or removing guidance hooks, and changing the global policy, now write through a symlinked config file (for example one kept in a dotfiles repo) instead of replacing the link with a plain file. A repo policy symlink is still never followed.
+
 ## 4.12.2
 
 ### Patch Changes
