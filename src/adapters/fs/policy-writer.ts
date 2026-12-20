@@ -11,6 +11,7 @@ import { resolveRubricsConfig } from "../../kernel/rubrics.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import { isPlainObject } from "../../kernel/utils.js";
 import { sleepSyncMs, withPolicyFileLocks } from "./file-lock.js";
+import { resolveWriteTarget } from "./path.js";
 import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
 export type WritablePolicyScope = "global" | "repo";
@@ -215,7 +216,9 @@ function commitPreparedLayer(input: BaseWriteInput, targetPath: string, prepared
       return fail(code, pre.error);
     }
   }
-  try { writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? (effectiveRepoRoot ?? input.repoRoot ?? undefined) : undefined); }
+  // A global policy kept in a dotfiles repo stays a symlink. A repo policy symlink is never followed: a checkout could point it anywhere.
+  const writePath = input.scope === "global" ? resolveWriteTarget(targetPath) : targetPath;
+  try { writePolicyFileAtomic(writePath, prepared.yaml, input.scope === "repo" ? (effectiveRepoRoot ?? input.repoRoot ?? undefined) : undefined); }
   catch (err) { return fail("IO_ERROR", `Failed to write ${targetPath}: ${errMsg(err)}`); }
   const reloaded = reloadEffectiveForScope(input, targetPath);
   return reloaded.ok ? { ok: true, path: targetPath, hash: prepared.hash, layer: prepared.overlay, policy: reloaded.policy, warnings: reloaded.warnings } : fail("POLICY_CONFIG_ERROR", reloaded.error);

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
-import { expandLeadingTilde } from "./path.js";
+import { expandLeadingTilde, resolveWriteTarget } from "./path.js";
 import { buildOpenCodeGuidancePluginSource, buildPiGuidanceExtensionSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, inspectPiExtensionSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_PI_EXTENSION_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
 
 export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly codexFallbackDirs?: readonly string[]; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
@@ -101,7 +101,8 @@ function readJsonObjectStrict(filePath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function writeTextAtomic(filePath: string, content: string): void {
+function writeTextAtomic(linkOrFilePath: string, content: string): void {
+  const filePath = resolveWriteTarget(linkOrFilePath);
   const dir = dirname(filePath); mkdirSync(dir, { recursive: true });
   let prevMode: number | null = null;
   if (existsSync(filePath)) try { prevMode = statSync(filePath).mode & 0o777; } catch {}
