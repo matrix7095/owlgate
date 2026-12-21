@@ -5,9 +5,10 @@
 //   pnpm run media:check    render into .media-check/, compare with the committed images and screenshot the docs site
 //
 // Options: --install (fetch the toolchain once), --site-baseline <url> (default: the live Pages site), --no-site.
-// The toolchain (@resvg/resvg-js, playwright-core and its Chromium) is not a project dependency. --install puts it in
-// node_modules/.cache/owlgate-media. Chinese text needs a CJK font with a bold face (PingFang SC, Microsoft YaHei or
-// Noto Sans CJK SC are found automatically); add font folders with OWLGATE_FONT_DIRS (separated by the path delimiter).
+// The toolchain (@resvg/resvg-js, gifenc, playwright-core and its Chromium) is not a project dependency. --install puts
+// it in node_modules/.cache/owlgate-media. Fonts come from the system: Inter for the scenes, JetBrains Mono for the
+// panel views (DejaVu Sans Mono is the fallback) and a CJK font with a bold face for Chinese (PingFang SC, Microsoft
+// YaHei or Noto Sans CJK SC are found automatically). Add font folders with OWLGATE_FONT_DIRS (path-delimiter list).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,7 +17,10 @@ import { createRequire } from "node:module";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coverSvg } from "./cover.mjs";
+import { delegationDemo, reviewDemo } from "./demos.mjs";
+import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
+import { PANEL_VIEWS, panelSvg } from "./panel.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -26,18 +30,22 @@ const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
 const option = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 && args[i + 1] ? args[i + 1] : fallback; };
 
-// Each source renders to one committed PNG. README images are drawn at 2x for sharp text on high-density screens.
+// Each source renders to one committed image. README images are drawn at 2x for sharp text on high-density screens.
 // The catalog cover must stay exactly 1600 x 1000 (docs/design/identity.md), so it renders at 1x.
+// A source with `frames` is an animated GIF; the others are PNGs.
+const bilingual = (name, make) => [
+  { out: `docs/media/${name}`, lang: "en" },
+  { out: `docs/media/${name.replace(/\.(png|gif)$/, "-zh.$1")}`, lang: "zh-CN" },
+].map(({ out, lang }) => ({ out, scale: 2, ...make(lang) }));
 export const SOURCES = [
-  { out: "docs/media/plan-results.png", svg: () => planResultsSvg("en"), scale: 2 },
-  { out: "docs/media/plan-results-zh.png", svg: () => planResultsSvg("zh-CN"), scale: 2 },
-  { out: "docs/media/model-routing.png", svg: () => modelRoutingSvg("en"), scale: 2 },
-  { out: "docs/media/model-routing-zh.png", svg: () => modelRoutingSvg("zh-CN"), scale: 2 },
+  ...bilingual("review.gif", (lang) => ({ frames: () => reviewDemo(lang) })),
+  ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
+  ...PANEL_VIEWS.flatMap((view) => bilingual(`${view}.png`, (lang) => ({ svg: () => panelSvg(view, lang) }))),
+  ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
+  ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
 ];
 
-// Real Orca panel captures (tools/panel-shots.ps1) cannot be redrawn here; they are listed so the check shows them too.
-const CAPTURES = ["host", "attention", "plan", "fix", "lease", "policy"].flatMap((n) => [`docs/media/${n}.png`, `docs/media/${n}-zh.png`]);
 const SITE_PAGES = ["index", "plan", "models", "index-zh", "plan-zh", "models-zh"];
 
 function loadTool(name) {
@@ -50,24 +58,25 @@ function loadTool(name) {
 function install() {
   mkdirSync(CACHE, { recursive: true });
   if (!existsSync(join(CACHE, "package.json"))) writeFileSync(join(CACHE, "package.json"), '{"private":true}\n');
-  console.log("Installing @resvg/resvg-js and playwright-core into node_modules/.cache/owlgate-media ...");
-  execFileSync("npm", ["install", "--no-audit", "--no-fund", "@resvg/resvg-js@2", "playwright-core@1"], { cwd: CACHE, stdio: "inherit", shell: process.platform === "win32" });
+  console.log("Installing @resvg/resvg-js, gifenc and playwright-core into node_modules/.cache/owlgate-media ...");
+  execFileSync("npm", ["install", "--no-audit", "--no-fund", "@resvg/resvg-js@2", "gifenc@1", "playwright-core@1"], { cwd: CACHE, stdio: "inherit", shell: process.platform === "win32" });
   console.log("Installing Chromium for playwright-core ...");
   execFileSync(process.execPath, [join(CACHE, "node_modules", "playwright-core", "cli.js"), "install", "chromium"], { stdio: "inherit" });
 }
 
-function renderAll(resvg, targetDir) {
+function renderAll(resvg, gifenc, targetDir) {
   const fontDirs = (process.env.OWLGATE_FONT_DIRS ?? "").split(delimiter).filter(Boolean);
+  const render = (svg, scale) => new resvg.Resvg(svg, {
+    font: { loadSystemFonts: true, fontDirs, defaultFontFamily: "Inter" },
+    fitTo: scale === 1 ? { mode: "original" } : { mode: "zoom", value: scale },
+  }).render();
   const rendered = [];
   for (const src of SOURCES) {
-    const png = new resvg.Resvg(src.svg(), {
-      font: { loadSystemFonts: true, fontDirs, defaultFontFamily: "Inter" },
-      fitTo: src.scale === 1 ? { mode: "original" } : { mode: "zoom", value: src.scale },
-    }).render().asPng();
+    const bytes = src.frames ? encodeGif(src.frames(), { render: (svg) => render(svg, src.scale), gifenc }) : render(src.svg(), src.scale).asPng();
     const dest = join(targetDir, src.out);
     mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, png);
-    rendered.push({ path: src.out, bytes: png.length });
+    writeFileSync(dest, bytes);
+    rendered.push({ path: src.out, bytes: bytes.length });
   }
   return rendered;
 }
@@ -125,7 +134,7 @@ function report(images, shots) {
 <style>body{font:15px system-ui,sans-serif;margin:24px;background:#f6f6f3;color:#17202b}h2{font-size:17px;margin:28px 0 6px}
 .pair{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}figure{margin:0}img{width:100%;display:block;border:1px solid #ccc;background:#fff}
 .diff div{position:relative}.diff img+img{position:absolute;inset:0;mix-blend-mode:difference}figcaption{font-size:12px;color:#556}</style>
-<h1>OwlGate media check</h1><p>Images: ${images.filter((i) => i.changed).length} changed of ${images.length}. Real Orca captures are listed for reference and are not re-rendered.</p>
+<h1>OwlGate media check</h1><p>Images: ${images.filter((i) => i.changed).length} changed of ${images.length}.</p>
 ${images.map((i) => pair(i.path, i.before ? `before/${i.path}` : null, i.after ? `after/${i.path}` : null, i.note)).join("")}
 ${siteNames.map((n) => pair(`site: ${n}`, shots.find((s) => s.name === n && s.label === "before")?.file, shots.find((s) => s.name === n && s.label === "after")?.file)).join("")}`;
   writeFileSync(join(OUT, "index.html"), html);
@@ -133,29 +142,21 @@ ${siteNames.map((n) => pair(`site: ${n}`, shots.find((s) => s.name === n && s.la
 
 async function main() {
   if (flag("install")) install();
-  const resvg = loadTool("@resvg/resvg-js");
-  if (!resvg) { console.error("Missing @resvg/resvg-js. Run once: pnpm run media:check --install"); process.exit(1); }
+  const resvg = loadTool("@resvg/resvg-js"), gifenc = loadTool("gifenc");
+  if (!resvg || !gifenc) { console.error("Missing @resvg/resvg-js or gifenc. Run once: pnpm run media:check --install"); process.exit(1); }
 
   if (flag("write")) {
-    for (const r of renderAll(resvg, ROOT)) console.log(`${r.path}  ${r.bytes} bytes`);
+    for (const r of renderAll(resvg, gifenc, ROOT)) console.log(`${r.path}  ${r.bytes} bytes`);
     return;
   }
 
   rmSync(OUT, { recursive: true, force: true });
-  const rendered = renderAll(resvg, join(OUT, "after"));
+  const rendered = renderAll(resvg, gifenc, join(OUT, "after"));
   const images = rendered.map(({ path }) => {
     const before = gitShow(path), after = readFileSync(join(OUT, "after", path));
     if (before) { mkdirSync(dirname(join(OUT, "before", path)), { recursive: true }); writeFileSync(join(OUT, "before", path), before); }
     return { path, before: Boolean(before), after: true, changed: !before || sha(before) !== sha(after) };
   });
-  for (const path of CAPTURES) {
-    const before = gitShow(path);
-    if (!before) continue;
-    mkdirSync(dirname(join(OUT, "before", path)), { recursive: true });
-    writeFileSync(join(OUT, "before", path), before);
-    images.push({ path, before: true, after: false, changed: false, note: "Real Orca capture. Retake with tools/panel-shots.ps1." });
-  }
-
   let shots = [];
   if (!flag("no-site")) {
     const playwright = loadTool("playwright-core");

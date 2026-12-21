@@ -37,15 +37,15 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 
 ## Check images and the docs site
 
-The README images `plan-results` and `model-routing` and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the PNG.
+Every README image (the two GIF walkthroughs, the panel views, `plan-results` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image.
 
 ```sh
-pnpm run media:check --install   # once per machine: fetches @resvg/resvg-js, playwright-core and Chromium into node_modules/.cache
+pnpm run media:check --install   # once per machine: fetches @resvg/resvg-js, gifenc, playwright-core and Chromium into node_modules/.cache
 pnpm run media                   # re-render the images in place (README images at 2x, cover at exactly 1600 x 1000)
 pnpm run media:check             # render into .media-check/, compare with the committed images and screenshot the docs site
 ```
 
-Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`. Orca panel screenshots and GIFs are real captures: retake them with `tools/panel-shots.ps1`.
+Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`. Panel views use JetBrains Mono when it is installed and DejaVu Sans Mono otherwise. The panel views in `tools/media/panel.mjs` recreate the Orca panel: when a view changes in the plugin, update them in the same pull request.
 
 ## Key Contributor Rules
 
