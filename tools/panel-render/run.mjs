@@ -213,6 +213,15 @@ async function shoot(shots, trees) {
           return { text: r.innerText.slice(0, 400), html: r.innerHTML.slice(0, 1500), rect: r.getBoundingClientRect(), first: cs(first), txt: cs(txt), txtRect: txt?.getBoundingClientRect(), sheets: document.styleSheets.length, rules: [...document.styleSheets].map((x) => { try { return x.cssRules.length; } catch { return -1; } }) };
         })));
       }
+      // The panel fills the sidebar's height; shrink the window to what it draws, so a shot ends
+      // under the footer and grows or shrinks with the content.
+      const fit = await tab.evaluate(() => {
+        const scroller = document.querySelector("#root .overflow-y-auto");
+        const root = document.getElementById("root");
+        return Math.ceil(root.scrollHeight - (scroller ? scroller.clientHeight - scroller.scrollHeight : 0));
+      });
+      await tab.setViewportSize({ width: shot.width, height: Math.max(200, Math.min(fit, 4000)) });
+      await tab.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       out.set(shot.file, await tab.locator("#root").screenshot({ animations: "disabled", caret: "hide" }));
       await context.close();
     }
