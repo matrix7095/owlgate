@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.9
+
+### Patch Changes
+
+- 483d51b: Show the repository name first in Orca review tabs so simultaneous reviews of different repositories are easier to distinguish.
+
 ## 4.12.8
 
 ### Patch Changes
