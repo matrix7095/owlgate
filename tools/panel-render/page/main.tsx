@@ -2,6 +2,7 @@
 // `orca plugin shot --scenario` draws it (PluginShotReplaySurface), one scenario per load.
 import { createRoot } from 'react-dom/client'
 import { PluginDeclarativeView } from '@/components/plugins/declarative/PluginDeclarativeView'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 declare global {
   interface Window { __shotReady?: boolean; __shotError?: string }
@@ -19,7 +20,12 @@ async function main(): Promise<void> {
   const tree = await (await fetch(`/trees/${encodeURIComponent(id)}.json`)).json()
   const host = document.getElementById('root')!
   host.style.width = `${width}px`
-  createRoot(host).render(<PluginDeclarativeView tree={tree} onEvent={ignore} onLoadImage={loadImage} />)
+  // Orca's App wraps every view in a TooltipProvider; the declarative view needs it.
+  createRoot(host).render(
+    <TooltipProvider>
+      <PluginDeclarativeView tree={tree} onEvent={ignore} onLoadImage={loadImage} />
+    </TooltipProvider>
+  )
   // React commits asynchronously (and lazy parts suspend first): wait until something is drawn.
   const started = performance.now()
   while (!host.querySelector('*')) {
