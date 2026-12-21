@@ -467,6 +467,8 @@
   "status_pass": "Pass",
   "status_revise": "Revise",
   "status_ruled": "Ruled",
+  "status_unconfirmed": "Unconfirmed",
+  "timeline_last_update": "Last update",
   "status_running": "Running",
   "status_skipped": "Skipped",
   "status_tampered": "Tampered",

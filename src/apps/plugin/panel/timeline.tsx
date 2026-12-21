@@ -19,7 +19,7 @@ import {
   computeTodayTotals, findingSeverityLabel, findingSeverityTone, findingStatusInfo, formatCompactStepPill,
   formatDurationCompact, formatStepAgentModel, formatStepLabel, formatStepResultSnippet, formatTokensCompact, formatTotalsInline,
   formatWorktreeBriefSummary, pipelineStateLabel, pipelineStateTone, shortBranchLabel, shortSha7,
-  stepVerdictLabel, stepVerdictTone, worktreeLeafLabel, type PanelTone,
+  stepVerdictLabel, stepVerdictTone, unconfirmedActivity, worktreeLeafLabel, type PanelTone,
 } from "./format.js";
 
 export type TimelineScope = "worktree" | "project" | "host";
@@ -191,11 +191,12 @@ const WorktreeBriefList = ({ label, items, onSelect, locale, localePref }: {
 );
 
 function countStates(items: readonly WorktreePipelineView[]) {
-  let human = 0, error = 0, running = 0, blocked = 0, pass = 0, skipped = 0;
+  let human = 0, error = 0, unconfirmed = 0, running = 0, blocked = 0, pass = 0, skipped = 0;
   for (const p of items) {
     const attention = classifyPipelineAttention(p);
     if (attention === "human") human += 1;
     else if (attention === "error") error += 1;
+    else if (p.state === "running" && unconfirmedActivity(p.steps)) unconfirmed += 1;
     else if (p.state === "running") running += 1;
     else if (p.state === "blocked") blocked += 1;
     else if (p.state === "pass") {
@@ -203,7 +204,7 @@ function countStates(items: readonly WorktreePipelineView[]) {
       else pass += 1;
     }
   }
-  return { human, error, running, blocked, pass, skipped };
+  return { human, error, unconfirmed, running, blocked, pass, skipped };
 }
 
 const isVerifiedSlug = (repo: string | null | undefined): boolean =>
@@ -661,6 +662,7 @@ export function TimelineView({
     const c = countStates(items);
     if (c.human > 0) return <Badge tone="danger">{m.timeline_count_human({ count: c.human }, o)}</Badge>;
     if (c.error > 0) return <Badge tone="danger">{m.timeline_count_error({ count: c.error }, o)}</Badge>;
+    if (c.unconfirmed > 0) return <StateIndicator tone="neutral" label={m.status_unconfirmed({}, o)} />;
     if (c.running > 0) return <StateIndicator running tone="neutral" label={m.timeline_count_running({ count: c.running }, o)} />;
     if (c.blocked > 0) return <Text size="xs" tone="neutral" weight="semibold">{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>;
     if (c.pass > 0) return <Text size="xs" tone="success" weight="semibold">{m.status_pass({}, o)}</Text>;
@@ -706,7 +708,7 @@ export function TimelineView({
     const wtPendingDecisions = pendingDecisions.filter((d) => wtCaseIds.has(d.caseId));
     const wtState = currentPipeline?.state ?? "idle";
     const rightBadge = hasSteps
-      ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale, currentPipeline!.steps)} pillForDanger />
+      ? <StateIndicator running={wtState === "running" && !unconfirmedActivity(currentPipeline!.steps)} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale, currentPipeline!.steps)} pillForDanger />
       : <Text size="xs" muted>{m.status_idle({}, o)}</Text>;
     const previewActionText = emptyPreview?.action === "skip"
       ? m.timeline_empty_preview_skip({}, o)
@@ -792,11 +794,11 @@ export function TimelineView({
                         {agentModel ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
                       </HRow>
                     </Grow>
-                    <NoShrink><StateIndicator running={isRunning} tone={vTone} label={stepVerdictLabel(step.verdict, step.conclusion, locale)} pillForDanger /></NoShrink>
+                    <NoShrink><StateIndicator running={isRunning && !step.unconfirmedSince} tone={vTone} label={step.unconfirmedSince ? m.status_unconfirmed({}, o) : stepVerdictLabel(step.verdict, step.conclusion, locale)} pillForDanger /></NoShrink>
                   </SplitRow>
                   <SplitRow>
-                    <Grow><Text size="xs" muted truncate>{metaLine}</Text></Grow>
-                    <NoShrink><RelTime at={step.endedAt || step.startedAt} locale={locale} localePref={localePref} /></NoShrink>
+                    <Grow><Text size="xs" muted truncate>{step.unconfirmedSince ? step.caseId + " · " + m.timeline_last_update({}, o) : metaLine}</Text></Grow>
+                    <NoShrink><RelTime at={step.unconfirmedSince || step.endedAt || step.startedAt} locale={locale} localePref={localePref} /></NoShrink>
                   </SplitRow>
                 </Stack>
               </ListItem>
@@ -972,7 +974,7 @@ export function TimelineView({
                       <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
                     </SplitRow>
                     <HRow wrap>
-                      <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale, p.steps)} pillForDanger />
+                      <StateIndicator running={p.state === "running" && !unconfirmedActivity(p.steps)} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale, p.steps)} pillForDanger />
                       {p.steps.length > 0 ? <Text size="xs" muted>·</Text> : null}
                       {p.steps.slice(0, 4).map((st, pi) => {
                         const pill = formatCompactStepPill(st, locale);
@@ -1090,11 +1092,12 @@ export function TimelineView({
               const g = countStates(grp.items);
               const gSummary = [
                 `${grp.items.length}`, g.running > 0 ? m.timeline_count_running({ count: g.running }, o) : null,
+                g.unconfirmed > 0 ? m.status_unconfirmed({}, o) : null,
                 g.human > 0 ? m.timeline_count_human({ count: g.human }, o) : null,
                 g.error > 0 ? m.timeline_count_error({ count: g.error }, o) : null,
                 g.blocked > 0 ? m.timeline_count_blocked({ count: g.blocked }, o) : null,
                 g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && grp.items.length > 0 && g.pass === grp.items.length ? m.timeline_all_pass({}, o)
-                  : g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
+                  : g.unconfirmed === 0 && g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
               ].filter(Boolean).join(" · ");
               return (
                 <Collapsible key={attentionOnly ? "focus-" + grp.key : grp.key} title={grp.name} description={gSummary} defaultOpen={attentionOnly || gIdx < 2}>

@@ -25,6 +25,7 @@ export interface PullRequestInfo {
   readonly headSha: string;
   readonly headBranch?: string;
   readonly baseBranch: string;
+  readonly baseSha?: string;
   readonly state: "open" | "merged" | "closed";
 }
 

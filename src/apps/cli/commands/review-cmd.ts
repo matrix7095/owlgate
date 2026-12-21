@@ -1,5 +1,5 @@
 import { ReviewTiming } from "./review-timing.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput, ReviewerConclusion } from "../../../contracts/index.js";
@@ -10,6 +10,7 @@ import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, resolveCurrentBranch, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
+import { parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { DEFAULT_WORKER_LIVENESS_MARGIN_MS, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import {
@@ -18,7 +19,7 @@ import {
 } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
-import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
+import { formatWorkerTerminalTitle, reviewTabName } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
   buildReviewerSpec, reviewDiffMode, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
@@ -107,6 +108,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   if (!gate.allowed) return failReview("RECURSIVE_GATE_BLOCKED", gate.reason, 2);
   const parsedTimeout = parseTimeoutFlag(args.flags.get("timeout"));
   if (!parsedTimeout.ok) return failReview("INVALID_TIMEOUT", parsedTimeout.message, 2);
+  const syncOnly = boolFlag(args.flags, "sync-only");
+  const syncMiss = (reason: string) => errorOutput("review", "SYNC_UNAVAILABLE",
+    "Cannot publish an existing PASS (" + reason + "). No review started.", 2, "owlgate why HEAD", { reason });
+  if (args.flags.has("sync-only") && (!syncOnly || ["skip", "force", "reason"].some(k => args.flags.has(k)) ||
+      (args.flags.has("pr") && args.flags.has("base")) ||
+      ["base", "pr"].some(k => args.flags.has(k) && !stringFlag(args.flags, k)?.trim()))) {
+    return errorOutput("review", "INVALID_ARGUMENT", "Use --sync-only with at most one of --base or --pr and without --skip, --reason or --force.", 2, "owlgate review --help");
+  }
   const isSkip = boolFlag(args.flags, "skip"), skipReason = isSkip ? stringFlag(args.flags, "reason")?.trim() : undefined;
   if (isSkip && !skipReason) return failReview("SKIP_REASON_REQUIRED", "`owlgate review --skip` requires non-empty `--reason <text>`.", 2);
   const repoCtx = tryResolveRepoContext(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
@@ -115,7 +124,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   let lazyStore = null as SqliteV1Store | null, storeRecovered = false;
   const recoveredOrphans: RecoveredInterruptedRound[] = [];
-  const getStore = (): SqliteV1Store => (lazyStore ??= new SqliteV1Store(dbPath));
+  const getStore = (): SqliteV1Store => (lazyStore ??= new SqliteV1Store(dbPath, { readOnly: syncOnly }));
   const ensureRecoveredStore = (): SqliteV1Store => {
     const s = getStore();
     if (!storeRecovered) {
@@ -166,11 +175,18 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
 
     const hasDb = existsSync(dbPath);
+    if (syncOnly && !hasDb) return syncMiss("no_history");
     if (hasDb && getStore().getSetting("paused") === "1") return failReview("PAUSED", "OwlGate dispatches are paused.", 2);
     if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return failReview("DIRTY_WORKTREE", "Working tree is not clean.", 2);
     let explicitBase = stringFlag(args.flags, "base");
     const prRef = stringFlag(args.flags, "pr");
-    if (!explicitBase && prRef) explicitBase = (await (await getForge()).getPullRequest(prRef).catch(() => null))?.baseBranch ?? explicitBase;
+    if (!explicitBase && prRef) {
+      if (syncOnly && !/^[1-9]\d*$/.test(prRef)) return syncMiss("invalid_pr_number");
+      const pr = await (await getForge()).getPullRequest(prRef).catch(() => null);
+      if (syncOnly && (!pr || pr.number !== prRef || pr.state !== "open" || pr.headSha !== headSha ||
+          !pr.baseBranch || !pr.baseSha || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(pr.baseSha))) return syncMiss("unverified_pr");
+      explicitBase = syncOnly ? pr?.baseSha : pr?.baseBranch;
+    }
     const derived = resolveReviewBaseDetails(repoRoot, headSha, explicitBase, branch);
     const { baseSha: resolvedBaseSha, usedRollingParentFallback } = planGate.kind === "required" && !explicitBase
       ? { baseSha: planGate.baseSha, usedRollingParentFallback: false } : derived;
@@ -188,7 +204,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
     const canDispatch = isFake || Boolean(fromTerminal);
 
-    if (hasDb && canDispatch) ensureRecoveredStore();
+    if (hasDb && canDispatch && !syncOnly) ensureRecoveredStore();
     const observed = hasDb ? getStore().findLatestCase({ repo, branch, worktreePath, kind: "review" }) : null;
     const latestBranchCase = hasDb ? findEffectiveLatestReviewCase(getStore(), repoRoot, { repo, branch, worktreePath, headSha }) : null;
     const hasExplicitBase = Boolean(explicitBase);
@@ -226,6 +242,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const now = new Date().toISOString(), caseId = reusableCase?.caseId ?? `rev-${randomUUID().slice(0, 8)}`;
 
     if (preDecision.action === "skip" || preDecision.action === "human") {
+      if (syncOnly) return preDecision.action === "human"
+        ? errorOutput("review", "SYNC_OWNER_REQUIRED", "The current policy requires human review.", 3, "owlgate policy test --explain")
+        : syncMiss("policy_skip");
       const s = ensureRecoveredStore(), nextRound = (reusableCase?.round ?? 0) + 1;
       if (latestBranchCase?.status === "block") await closeCaseTerminals(s, orca, latestBranchCase.caseId);
       if (preDecision.action === "skip") {
@@ -298,19 +317,44 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const withRiskStatusPrefix = (summary: string): string =>
       riskWarningRuleIds.length > 0 ? `[Risk: ${riskWarningRuleIds.join(",")}] ${summary}` : summary;
 
+    const syncFingerprint = (template: string, docs: ReturnType<typeof loadRubricCatalog>["docs"]) =>
+      createHash("sha256").update(JSON.stringify([cliVersion, policy, basePolicyForRef.ok ? basePolicyForRef.policy : null,
+        l2Rules, template, docs, proof?.receipt])).digest("hex");
     const forceReview = boolFlag(args.flags, "force");
     const trySyncExisting = async (ruleIndex: number | null): Promise<ReviewCommandResult | null> => {
-      if (!forceReview && !hasExplicitBase && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
+      if (!forceReview && (!hasExplicitBase || syncOnly) && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
         (planGate.kind !== "required" || hasPlanReceipt(identity, getStore(), planGate, latestBranchCase))) {
+        const forge = await getForge();
+        if (syncOnly) {
+          const c = latestBranchCase, db = getStore();
+          const latest = db.findLatestCase({ repo, branch, kind: "review" });
+          if (!branch || branch === "HEAD" || c.worktreePath !== worktreePath || latest?.caseId !== c.caseId ||
+              latest.round !== c.round || latest.status !== "pass" || latest.updatedAt !== c.updatedAt ||
+              observed?.caseId !== c.caseId || isWorktreeTampered(repoRoot, headSha) || resolveCurrentBranch(repoRoot) !== branch)
+            return syncMiss("scope_changed");
+          const r = db.getRound(c.caseId, c.round), result = parseRoundResultJson(r?.result);
+          if (!r?.endedAt || !r.agent || r.headSha !== headSha || !result || result["base_sha"] !== baseSha ||
+              result["skipped"] || result["carried_forward_from"] || result["verdict"] !== "PASS" ||
+              !validateReviewerConclusionSemantics({ verdict: result["verdict"], head_sha: result["head_sha"],
+                summary: result["summary"], findings: result["findings"], resolved_prior_ids: result["resolved_prior_ids"] }, headSha).ok)
+            return syncMiss("unverified_round");
+          const catalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
+          if (!basePolicyForRef.ok || result["sync_fingerprint"] !== syncFingerprint(loadReviewerPromptTemplate(repoRoot), catalog.docs))
+            return syncMiss("policy_or_evidence_changed");
+        }
         const scope = { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: "The same commit and base already passed. No new review is needed." };
         progress(scope.reason);
-        const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(withRiskStatusPrefix("Review passed (status synced)"), latestBranchCase.caseId));
+        const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(withRiskStatusPrefix("Review passed (status synced)"), latestBranchCase.caseId));
+        if (syncOnly && !forgeStatus.written) return errorOutput("review", "SYNC_PUBLISH_FAILED",
+          "Local PASS verified. Commit status not published.", 10, "owlgate doctor", { caseId: latestBranchCase.caseId, headSha, forgeStatus });
         const shortSha = headSha.slice(0, 7);
         return {
           ...okOutput("review", { caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, scope, alreadyPassed: true, ...(proof ? { planEvidence: proof.receipt } : {}), ...riskWarningJsonFields, summary: `Commit ${shortSha} already passed review (${latestBranchCase.caseId}).${forgeStatus.written ? " Synced forge status." : " " + publishNote(forgeStatus).trim()}`, findings: [], resolvedPriorIds: [], forgeStatus }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined),
           plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha})${riskWarningTextBlock}${publishNote(forgeStatus)}\n`,
         };
       }
+      if (syncOnly) return syncMiss(!latestBranchCase ? "no_review" : latestBranchCase.status !== "pass" ? "latest_not_pass"
+        : latestBranchCase.lastReviewedSha !== headSha ? "head_changed" : latestBranchCase.baseSha !== baseSha ? "base_changed" : "plan_receipt_invalid");
       if (proof || !hasDb || forceReview || reusableCase) return null;
       const carry = findCleanSyncPassedCase({
         repoRoot, store: getStore(), repo, branch, worktreePath, baseSha, headSha, riskTier: risk.tier,
@@ -346,7 +390,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, fromId));
       return {
         ...okOutput("review", { caseId: fromId, round: carryRound, verdict: "PASS", headSha, scope, carriedForward: true, carriedForwardFrom: fromId, carriedForwardFromSha: fromSha, carryReason: carry.reason, sourceFileCount: carry.sourceFileCount, summary: carrySummary, findings: [], resolvedPriorIds: [], forgeStatus }),
-        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, ${headSha.slice(0, 7)} carried forward from ${fromSha7})${publishNote(forgeStatus)}\n`,
+        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, ${headSha.slice(0, 7)} carried forward from ${fromSha7})${publishNote(forgeStatus, true)}\n`,
       };
     };
 
@@ -551,6 +595,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }, glob);
     const effectivePromptHash = hashPromptTemplate(resolvedRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${resolvedRubrics.fingerprintSource}` : template);
 
+    const previousPass = kind === "full" && latestBranchCase?.status === "pass" &&
+      latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
+      latestBranchCase.branch === branch && latestBranchCase.worktreePath === worktreePath &&
+      latestBranchCase.planHash === caseBaseRecord.planHash ? latestBranchCase : null;
+    const earlierFindings = previousPass ? store.listFindings(previousPass.caseId)
+      .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(normPath(f.file)!))
+      .slice(0, 12).map(f => ({ source: previousPass.caseId, id: f.findingId, severity: f.severity,
+        status: f.status, file: f.file, line: f.line, claim: f.claim.slice(0, 300) })) : [];
     const priorOpenBlockers = activePrior.filter((f) => f.severity === "blocker").map((f) => ({
       id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
       acceptanceCriteria: f.acceptanceCriteria ?? null, status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld", rulingReason: f.rulingReason,
@@ -565,7 +617,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     progress(`${scope.reason} ${scope.fileCount} file(s) in the diff.`);
     if (riskWarnings.length > 0) progress(`High-risk review warning (${risk.tier}): ${formatRiskMatchesCompact(riskWarnings)}`);
     progress(trackingLine(caseId));
-    const workerTitle = formatWorkerTerminalTitle("review", round, undefined, repo);
+    const tab = reviewTabName(repo, caseId, store.listCases({ kind: "review", status: "running", sinceIso: freshCutoffIso() })
+      .filter(c => c.caseId !== caseId).map(c => c.repo));
+    const workerTitle = formatWorkerTerminalTitle("review", round, undefined, tab);
       const retainReviewer = async (dispatchId: string) => {
         if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
           progress("Orca could not keep the reviewer tab open. A later review may start a new session.");
@@ -593,7 +647,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
           ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath,
           ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
-          ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
+          earlierFindings, ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
           extraGeneratedPaths: trustedGeneratedPaths, glob,
           ...(riskWarnings.length > 0 ? { riskWarnings } : {}),
           ...(resolvedRubrics.renderedSection ? { rubricsSection: resolvedRubrics.renderedSection } : {}),
@@ -681,7 +735,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
             runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
           });
         } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {
-          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
+          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
         }
         return failReview(fail.code, fail.message, fail.exitCode, fail.details);
       }
@@ -706,7 +760,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         ...conclusion,
         ...(session.recoveredFrom ? { recovered_from: session.recoveredFrom } : {}),
         timing_ms: timing.ms, attempts: timing.attempts,
-        base_sha: baseSha,
+        base_sha: baseSha, sync_fingerprint: syncFingerprint(template, rubricCatalog.docs),
+        review_scope: { kind, earlierCaseId: previousPass?.caseId ?? null, priorSha: scope.priorSha, fileCount: scope.fileCount, force: forceReview,
+          baseSource: args.flags.has("base") ? "explicit" : prRef ? "pr" : "default", previousCaseId: latestBranchCase?.caseId ?? null },
         ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
         ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
         ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
@@ -753,7 +809,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
-        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
+        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
         return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, ...riskWarningJsonFields, forgeStatus }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);
       }
 

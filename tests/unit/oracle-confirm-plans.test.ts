@@ -94,6 +94,22 @@ describe("oracle plan with confirm_plans", () => {
     expect(res.output.data?.["commitTrailer"]).toBeUndefined();
   });
 
+  it.each(["released", "retained"])("requires proof of release before retrying a failed plan once (%s)", async state => {
+    const p = project({ confirm: false });
+    const start = p.ctx.orca.workerStart!, read = p.ctx.orca.workerRead!;
+    let starts = 0;
+    p.ctx.orca.workerStart = async req => {
+      if (++starts > 1) return start(req);
+      return { status: "ready", recoverableStartUnknown: false, dispatchId: "first", terminal: "original", notes: [] };
+    };
+    p.ctx.orca.workerRead = async req => req.dispatchId === "first"
+      ? { ok: true, dispatchId: "first", workerState: "failed", dispatchState: "failed", outcome: "failed", attention: [] } : read(req);
+    p.ctx.orca.workerRelease = async ({ dispatchId }) => ({ ok: true, dispatchId, state });
+    const res = await p.cli("oracle", "plan", p.plan);
+    expect(starts).toBe(state === "released" ? 2 : 1);
+    expect(res.exitCode).toBe(state === "released" ? 0 : 10);
+  });
+
   it("omits unsafe dispatch IDs from copyable history commands", async () => {
     const p = project({ confirm: false });
     const start = p.ctx.orca.workerStart!;

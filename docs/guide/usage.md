@@ -129,6 +129,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 |---|---|
 | `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status, report the Project Scope status |
 | `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
+| `owlgate review --sync-only [--base <ref>] [--pr <n>]` | Publish a missing status for a verified PASS on this exact clean commit and base. Never starts a review. |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Only with explicit authorization, skip review for this commit (`owlgate/review = success`, description prefixed with `User skipped:`) |
 | `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE` / `ASK_OWNER` / `CONFIRM`); approved plan hash is attached to Reviewer specs |

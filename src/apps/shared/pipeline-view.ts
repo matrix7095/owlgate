@@ -21,6 +21,7 @@ export interface FindingView {
 export interface PipelineStepTriggerView { readonly kind: string; readonly ruleIndex: number | null; readonly reason: string; readonly headSha: string | null; }
 export interface PipelineStepRulingView { readonly findingId: string; readonly ruling: string; readonly reason: string; }
 export interface PipelineStepView {
+  readonly unconfirmedSince?: string;
   readonly attention?: "reviewer_question" | "invalid_conclusion";
   readonly key: string; readonly caseId: string; readonly role: "reviewer" | "oracle"; readonly kind: string;
   readonly label: string; readonly round: number; readonly agent: string | null; readonly model: string | null;
@@ -353,6 +354,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
     return [{
       key: `${c.caseId}#${round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, round), round,
       agent: null, model: null, effort: null, family: null, startedAt: c.createdAt, endedAt: c.status === "running" ? null : c.updatedAt,
+      ...(c.unconfirmedSince ? { unconfirmedSince: c.unconfirmedSince } : {}),
       durationMs: null, tokens: null, verdict, conclusion: c.status.toUpperCase(), summary: null,
       trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: c.lastReviewedSha },
       raised, resolved,
@@ -374,6 +376,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
     return {
       key: `${c.caseId}#${r.round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, r.round), round: r.round,
       agent: r.agent, model: r.model, effort: r.effort, family: r.family, startedAt: r.startedAt, endedAt: r.endedAt,
+      ...(isLast && verdict === "running" && c.unconfirmedSince ? { unconfirmedSince: c.unconfirmedSince } : {}),
       durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(parsed, c.status),
       ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
       summary: c.role === "reviewer"

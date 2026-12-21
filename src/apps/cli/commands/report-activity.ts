@@ -69,6 +69,46 @@ function estimateUsage(sessions: Map<string, Session>, home?: string) {
   };
 }
 
+function performanceGroups(rows: Activity) {
+  const groups = new Map<string, { model: string; kind: string; version: string; files: string;
+    samples: number[]; rounds: number; interrupted: number; recovered: number; blocks: number;
+    upheld: number; overruled: number; repeatedSnapshot: number }>();
+  for (const { round, kind } of rows) {
+    const result = parseRoundResultJson(round.result);
+    if (!round.agent || result?.["skipped"] || result?.["carried_forward_from"]) continue;
+    const model = round.agent + "/" + (round.model ?? "unknown"), version = round.cliVersion ?? "unknown";
+    const scope = result?.["review_scope"];
+    const count = scope && typeof scope === "object" && "fileCount" in scope ? scope.fileCount : null;
+    const files = typeof count !== "number" ? "unknown" : count <= 5 ? "0-5" : count <= 20 ? "6-20" : "21+";
+    const key = JSON.stringify([model, kind, version, files]);
+    let item = groups.get(key);
+    if (!item) {
+      item = { model, kind, version, files, samples: [], rounds: 0, interrupted: 0, recovered: 0,
+        blocks: 0, upheld: 0, overruled: 0, repeatedSnapshot: 0 };
+      groups.set(key, item);
+    }
+    if (result?.["recovered_from"]) { item.recovered++; continue; }
+    item.rounds++;
+    if (round.reason.endsWith("[coordinator interrupted]")) item.interrupted++;
+    if (result?.["verdict"] === "BLOCK") item.blocks++;
+    if (scope && typeof scope === "object" && "earlierCaseId" in scope && scope.earlierCaseId) item.repeatedSnapshot++;
+    const rulings = result?.["rulings"];
+    if (kind === "arbitrate" && Array.isArray(rulings)) for (const ruling of rulings) {
+      if (ruling?.ruling === "upheld") item.upheld++;
+      if (ruling?.ruling === "overruled") item.overruled++;
+    }
+    if (!round.endedAt || (kind === "review" ? !["PASS", "BLOCK"].includes(String(result?.["verdict"])) : !result?.["result"])) continue;
+    const elapsed = Date.parse(round.endedAt) - Date.parse(round.startedAt);
+    if (elapsed > 0) item.samples.push(elapsed);
+  }
+  return [...groups.values()].map(({ samples, ...item }) => {
+    samples.sort((a, b) => a - b);
+    const n = samples.length;
+    return { ...item, timedRounds: n, medianMs: n ? (samples[Math.floor((n - 1) / 2)]! + samples[Math.floor(n / 2)]!) / 2 : null,
+      p90Ms: samples[Math.ceil(n * 0.9) - 1] ?? null };
+  });
+}
+
 export function summarizeActivity(rows: Activity, usageRequested: boolean, home?: string) {
   const models = new Map<string, { model: string; rounds: number; timedRounds: number; durationMs: number | null }>();
   const blocks = new Map<string, { caseId: string; status: string; blocks: number }>();
@@ -101,7 +141,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
         if (reused) reusedSessions++;
       }
     }
-    if (!r.agent) continue;
+    if (!r.agent || parseRoundResultJson(r.result)?.["recovered_from"]) continue;
     const model = r.model ? `${r.agent}/${r.model}` : "unknown";
     const item = models.get(model) ?? { model, rounds: 0, timedRounds: 0, durationMs: null };
     item.rounds++;
@@ -117,7 +157,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
     sessions.set(key, session);
   }
   const activity = {
-    recoveredReviews, retries, timings: timings.totals,
+    performance: performanceGroups(rows), recoveredReviews, retries, timings: timings.totals,
     dispatchedReviewerRounds, reusedSessions, carriedForward, manualSkips, policySkips,
     repeatedBlocks: [...blocks.values()].filter((b) => b.blocks > 1).sort((a, b) => b.blocks - a.blocks),
     models: [...models.values()].sort((a, b) => (b.durationMs ?? 0) - (a.durationMs ?? 0)),

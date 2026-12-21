@@ -14,7 +14,7 @@ import {
 } from "../../src/apps/cli/worktree-badge-service.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
-  formatDecoratedWorktreeDisplay, formatWorkerTerminalTitle, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
+  formatDecoratedWorktreeDisplay, formatWorkerTerminalTitle, reviewTabName, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
   stripManagedWorktreeBadgePrefix, type WorktreeBadgeLease,
 } from "../../src/kernel/worktree-badge.js";
 import type { OrcaPort, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../src/ports/orca.js";
@@ -155,6 +155,9 @@ describe("worktree badge kernel & lease lifecycle", () => {
   });
 
   it("distinguishes same-round review tabs by repository and preserves the name on handoff", () => {
+    expect(reviewTabName("team/alpha", "rev-abcd1234", ["other/alpha"])).toBe("alpha · abcd1234");
+    expect(reviewTabName("", "rev-abcd1234", [])).toBe("abcd1234");
+    expect(reviewTabName("team/alpha", "rev-abcd1234", ["other/beta"])).toBe("alpha");
     expect(formatWorkerTerminalTitle("review", 1, undefined, "team/alpha")).toBe("alpha · Review R1");
     expect(formatWorkerTerminalTitle("review", 1, undefined, "team/group/beta")).toBe("beta · Review R1");
     expect(formatWorkerTerminalTitle("review", 2, "human", "team/alpha")).toBe("alpha · Human");
@@ -657,7 +660,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
     }
   });
 
-  it("[F3] reconciles expired leases via read-only owlgate status while skipping Orca calls for empty or live-only stores", async () => {
+  it("[F3] keeps status read-only and reconciles expired leases via badge status", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-f3-"));
     const dbPath = join(tmpDir, "v1.sqlite");
     try {
@@ -698,6 +701,11 @@ describe("worktree badge kernel & lease lifecycle", () => {
 
       const sReconcile = await dispatchCli(["status", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(sReconcile.exitCode).toBe(0);
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(setSpy).not.toHaveBeenCalled();
+      expect(state.get("/repo/wt-stale")?.displayName).toBe("🔦 StaleWt");
+      const badge = await dispatchCli(["badge", "status", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
+      expect(badge.exitCode).toBe(0);
       expect(state.get("/repo/wt-stale")?.displayName).toBe("StaleWt");
       expect(state.get("/repo/wt-live")?.displayName).toBe("🔦 LiveWt");
 

@@ -8,7 +8,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { resolveHeadSha } from "../../../adapters/git/index.js";
+import { resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
@@ -38,9 +38,10 @@ import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
+import type { ReviewRecovery } from "./review-recovery.js";
 import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
 import {
-  closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, loadPolicyForRef, loadPromptTemplate,
+  closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
@@ -87,8 +88,8 @@ function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): Re
 }
 
 type OracleDispatchResult =
-  | { readonly ok: true; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null; readonly roundRecord: RoundRecord }
-  | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string };
+  | { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null; readonly roundRecord: RoundRecord }
+  | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string; readonly busyCase?: string };
 
 async function dispatchOracleSession(input: {
   readonly orca: OrcaPort; readonly store: SqliteV1Store; readonly repoRoot: string; readonly stateDir: string;
@@ -99,6 +100,7 @@ async function dispatchOracleSession(input: {
   readonly isFakeOrca?: boolean;
   readonly progress?: (line: string) => void;
   readonly validationContext: OracleValidationContext; readonly hydrateRaw?: (raw: unknown) => unknown;
+  readonly recovery?: ReviewRecovery;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
 }): Promise<OracleDispatchResult> {
   const round = input.round ?? input.caseRecord.round ?? 1, startedAt = new Date().toISOString();
@@ -110,7 +112,9 @@ async function dispatchOracleSession(input: {
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.progress?.(trackingLine(input.caseRecord.caseId));
-  input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
+  const busyCase = input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
+  if (busyCase) return { ok: false, busyCase, exitCode: 2, code: "PLAN_IN_PROGRESS",
+    message: `This plan is already running. Inspect owlgate why ${busyCase} before retrying.` };
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
     stage, round, timeoutMinutes: input.timeoutMinutes,
@@ -128,7 +132,7 @@ async function dispatchOracleSession(input: {
       workerTitle, workerLabel: "Oracle", ...(input.progress ? { progress: input.progress } : {}), keepOpen: true,
       missingConclusionError: (p) => `Oracle conclusion file missing at ${p}`,
       invalidJsonError: (msg) => `Invalid JSON in Oracle conclusion: ${msg}`,
-      renderSpec: input.renderSpec,
+      renderSpec: input.renderSpec, ...(input.recovery ? { recovery: input.recovery } : {}),
       validateConclusion: (parsed) => validateOracleConclusionSemantics(input.hydrateRaw ? input.hydrateRaw(parsed) : parsed, input.validationContext),
       canRetryInvalid: (retryCount) => retryCount < 1,
     });
@@ -181,9 +185,9 @@ async function dispatchOracleSession(input: {
 
     const completedRound: RoundRecord = { ...session.roundRecord, result: JSON.stringify(session.conclusion), endedAt: endIso };
     input.store.upsertRound(completedRound);
-    await teardownWorker(input.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
+    if (!session.recoveredFrom) await teardownWorker(input.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
     badgeHandled = true;
-    return { ok: true, conclusion: session.conclusion, terminalHandle: session.terminalHandle, sessionId: session.sessionId, roundRecord: completedRound };
+    return { ok: true, ...(session.recoveredFrom ? { recoveredFrom: session.recoveredFrom } : {}), conclusion: session.conclusion, terminalHandle: session.terminalHandle, sessionId: session.sessionId, roundRecord: completedRound };
   } finally {
     if (!badgeHandled) {
       await settleWorktreeBadge(input.store, input.orca, {
@@ -620,6 +624,13 @@ export async function handleOracle(
       const template = loadOracleTemplate(repoRoot, "oracle-plan.md");
       const planRubrics = resolveOracleStageRubrics("plan", headSha, policy, round);
       const planPromptHash = hashPromptTemplate(planRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${planRubrics.fingerprintSource}` : template);
+      const renderPlan = (conclusionPath: string, retryErrors?: readonly string[], specId = caseId) => buildOraclePlanSpec({
+          template, caseId: specId, round, planMaxRounds, planPath: planAbs, planHash, repo, branch, conclusionPath,
+          ...(priorOpenBlockers.length ? { priorFindings: priorOpenBlockers } : {}), ...(reservedFindingIds.length ? { reservedFindingIds } : {}),
+          ...(planDiff ? { planDiff } : {}), ...(authorNote ? { authorNote } : {}),
+          ...(planRubrics.renderedSection ? { rubricsSection: planRubrics.renderedSection } : {}),
+          ...(retryErrors ? { retryErrors } : {}),
+        });
       const planPickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
@@ -629,15 +640,19 @@ export async function handleOracle(
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress,
         validationContext: { kind: "plan" }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
-        renderSpec: (conclusionPath, retryErrors) => buildOraclePlanSpec({
-          template, caseId, round, planMaxRounds, planPath: planAbs, planHash, repo, branch, conclusionPath,
-          ...(priorOpenBlockers.length ? { priorFindings: priorOpenBlockers } : {}), ...(reservedFindingIds.length ? { reservedFindingIds } : {}),
-          ...(planDiff ? { planDiff } : {}), ...(authorNote ? { authorNote } : {}),
-          ...(planRubrics.renderedSection ? { rubricsSection: planRubrics.renderedSection } : {}),
-          ...(retryErrors ? { retryErrors } : {}),
-        }),
+        renderSpec: renderPlan,
+        ...(round === 1 && headSha && !forcePlan && !authorNote && !isWorktreeTampered(repoRoot, headSha) ? {
+          recovery: {
+            current: caseRec, stateDir, policy: JSON.stringify([policy, pick, planHash]),
+            render: (id, path) => renderPlan(path, undefined, id),
+            clean: () => {
+              try { return resolveCurrentBranch(repoRoot) === branch && !isWorktreeTampered(repoRoot, headSha) && readFileSync(planAbs, "utf8") === planContent; }
+              catch { return false; }
+            },
+          },
+        } : {}),
       });
-      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId });
+      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId: dispatched.busyCase ?? caseId });
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
@@ -660,6 +675,7 @@ export async function handleOracle(
         ...dispatched.roundRecord, endedAt: endIso,
         result: JSON.stringify({
           ...conclusion, plan_hash: planHash, plan_max_rounds: planMaxRounds,
+          ...(dispatched.recoveredFrom ? { recovered_from: dispatched.recoveredFrom } : {}),
           ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
           ...(confirmAsk ? { effective_result: "CONFIRM", confirm_body_hash: bodyHash } : {}),
           ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
@@ -681,11 +697,11 @@ export async function handleOracle(
       return {
         exitCode: askOwner ? 3 : approved ? 0 : 1,
         output: okOutput("oracle plan", {
-          caseId, round, planMaxRounds, ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
+          caseId, round, planMaxRounds, ...(dispatched.recoveredFrom ? { recoveredFrom: dispatched.recoveredFrom } : {}), ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
           summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
           ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(oracleAsk && ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk && ownerView ? { recommendation: ownerView.recommendation, options: ownerView.options, confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
         }).output,
-        plainText: `${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
+        plainText: `${dispatched.recoveredFrom ? `Recovered from ${dispatched.recoveredFrom} after revalidation.\n` : ""}${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };
     }
 

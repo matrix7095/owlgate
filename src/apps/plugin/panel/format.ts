@@ -159,6 +159,11 @@ export const pipelineStateTone = (
 ): PanelTone =>
   state === "pass" ? (latestStep?.verdict === "skipped" ? "warning" : "success") : state === "human" ? "danger" : "neutral";
 
+export function unconfirmedActivity(steps: readonly PipelineStepView[]): boolean {
+  const active = steps.filter(s => s.verdict === "running");
+  return active.length > 0 && active.every(s => s.unconfirmedSince);
+}
+
 export function pipelineStateLabel(
   state: PipelineGroupState,
   latestStep?: PipelineStepView | null,
@@ -167,7 +172,7 @@ export function pipelineStateLabel(
 ): string {
   const o = { locale };
   const v = latestStep?.verdict;
-  if (state === "running") return m.status_running({}, o);
+  if (state === "running") return (steps ? unconfirmedActivity(steps) : latestStep?.unconfirmedSince) ? m.status_unconfirmed({}, o) : m.status_running({}, o);
   if (state === "human") {
     if (steps && steps.length > 0) {
       const av = resolvePipelineAttentionVerdict({ state, steps });
@@ -266,6 +271,7 @@ export function formatStepResultSnippet(step: PipelineStepView, locale: Supporte
 export function formatCompactStepPill(step: PipelineStepView, locale: SupportedLocale = DEFAULT_LOCALE): { readonly label: string; readonly tone: PanelTone } {
   const o = { locale };
   const shortKind = step.role === "reviewer" ? `R${Math.max(1, step.round)}` : formatStepLabel(step, locale);
+  if (step.unconfirmedSince) return { label: shortKind + " " + m.status_unconfirmed({}, o), tone: "neutral" };
   if (step.verdict === "block") {
     return {
       label: step.raised.length > 0 ? m.timeline_pill_block_count({ short: shortKind, count: step.raised.length }, o) : m.timeline_pill_block({ short: shortKind }, o),
@@ -288,6 +294,7 @@ export function formatWorktreeBriefSummary(p: WorktreePipelineView, locale: Supp
     }
   }
   const stepLbl = formatStepLabel(latest, locale), stateLbl = pipelineStateLabel(p.state, latest, locale, p.steps);
+  if (p.state === "running" && unconfirmedActivity(p.steps)) return stateLbl;
   if (p.state === "running") return m.timeline_brief_running({ step: stepLbl }, o);
   if (p.state === "human") return `${stateLbl} · ${stepLbl}`;
   const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);

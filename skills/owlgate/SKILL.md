@@ -93,7 +93,7 @@ For a GitHub setup check, inspect `owlgate doctor --json` and report the local h
      owlgate review
      ```
    - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (starts a fresh Reviewer with the prior blockers and the incremental diff).
-   - On `PASS`, OwlGate attempts to publish `owlgate/review = success` on supported hosts. If the commit was not yet on the remote, check again after pushing and run `owlgate review` on the same clean commit to sync a missing status. Follow the project's merge permissions and required checks.
+   - On `PASS`, OwlGate attempts to publish `owlgate/review = success` on supported hosts. If the commit was not yet on the remote, check again after pushing and use `owlgate review --sync-only` on the same clean commit to sync a missing status. First check that `owlgate review --help` lists this flag (older versions ignore unknown flags). Preserve the original base. A rejected sync never authorizes a skip or automatic full review. Follow the project's merge permissions and required checks.
    - **Multi-worktree concurrency hygiene**: prefer adding new per-feature test files instead of appending to monolithic test suites in parallel worktrees. Configure optional `review.generated_paths` (L2-guarded) for repo-specific generated folders and `review.max_concurrent_per_agent` (default `2`, shared across worktrees/repos on the host) to prevent concurrent agent overload.
    - If you disagree with a finding:
      ```bash

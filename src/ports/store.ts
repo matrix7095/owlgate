@@ -51,6 +51,7 @@ export interface DelegationDecisionRecord {
 }
 
 export interface CaseRecord {
+  readonly unconfirmedSince?: string;
   readonly caseId: string;
   readonly role: CaseRole;
   readonly kind: CaseKind;

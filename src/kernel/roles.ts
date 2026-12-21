@@ -7,7 +7,7 @@ import {
   runConvergenceFreezeCore, validateBlockerVerdictConsistency,
 } from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
-import { appendFullReviewDiff, filterGeneratedUnifiedDiff, INLINE_DIFF_LIMIT } from "./review-diff.js";
+import { appendEarlierFindings, appendFullReviewDiff, filterGeneratedUnifiedDiff, INLINE_DIFF_LIMIT } from "./review-diff.js";
 import type { GlobMatcher, RiskRuleMatch } from "./risk.js";
 import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
@@ -28,6 +28,7 @@ export interface ReviewerSpecInput {
   readonly lastReviewedSha?: string | null; readonly incrementalScope?: boolean; readonly changedFiles: readonly string[];
   readonly incrementalChangedFiles?: readonly string[]; readonly conclusionPath: string; readonly approvedPlanPath?: string | null;
   readonly planAdvisoryWatchpoints?: readonly PlanAdvisoryWatchpoint[]; readonly priorFindings?: readonly PriorFindingContext[];
+  readonly earlierFindings?: readonly (Pick<PriorFindingContext, "id" | "severity" | "file" | "line" | "claim"> & { source: string; status: string })[];
   readonly reservedFindingIds?: readonly string[]; readonly overruledFindings?: readonly OverruledFindingContext[];
   readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly rubricsSection?: string | null;
   readonly riskWarnings?: readonly RiskRuleMatch[]; readonly retryErrors?: readonly string[];
@@ -375,6 +376,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     const trimmed = filtered.length > 16_000 ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`git diff ${input.lastReviewedSha ?? input.baseSha}..${input.headSha}\` for full changes)` : filtered;
     appendUntrustedBlock(lines, "## Incremental Diff Since Last Reviewed Commit", "DIFF", trimmed, "diff");
   }
+  if (!useInc) appendEarlierFindings(lines, input);
   if (input.rubricsSection?.trim()) lines.push("", input.rubricsSection.trim());
   appendRetryErrorsSection(lines, input.retryErrors, "## Previous Conclusion Format Errors (Fix and Re-Write)");
   appendJsonFormatSection(lines, `Write a single valid JSON object to \`${input.conclusionPath}\` (do NOT modify any repository files):`, {

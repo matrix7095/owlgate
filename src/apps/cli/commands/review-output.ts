@@ -47,10 +47,11 @@ export function withSkipFooter(lines: readonly string[], recovery: string): stri
   return [...lines, `Next: ${recovery}`, "Manual override requires explicit authorization outside a worker.", SKIP_ESCAPE_COMMAND].join("\n") + "\n";
 }
 
-export function publishNote(status: { readonly written: boolean; readonly kind: string }): string {
+export function publishNote(status: { readonly written: boolean; readonly kind: string }, carried = false): string {
   if (status.written) return "\nCommit status published.";
   return status.kind === "generic-git" ? "\nCommit status unavailable for this remote."
-    : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then rerun `owlgate review` on the same commit.";
+    : carried ? "\nCommit status not published. Check platform access with `owlgate doctor`. A carried result cannot use --sync-only."
+    : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
 export function whyCommand(caseId: unknown): string | undefined {

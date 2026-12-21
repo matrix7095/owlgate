@@ -161,10 +161,10 @@ abstract class BaseHttpForgePort implements ForgePort {
   }
 
   protected async getStandardPullRequest(prRef: string, url: string): Promise<PullRequestInfo | null> {
-    const d = await this.getJson<{ number?: number; state?: string; merged?: boolean; head?: { sha?: string; ref?: string }; base?: { ref?: string } }>(url);
+    const d = await this.getJson<{ number?: number; state?: string; merged?: boolean; head?: { sha?: string; ref?: string }; base?: { ref?: string; sha?: string } }>(url);
     return d ? {
       number: String(d.number ?? prRef), headSha: d.head?.sha ?? "", ...(d.head?.ref ? { headBranch: d.head.ref } : {}),
-      baseBranch: d.base?.ref ?? "", state: d.merged ? "merged" : d.state === "closed" ? "closed" : "open",
+      baseBranch: d.base?.ref ?? "", ...(d.base?.sha && d.state === "open" && d.number != null ? { baseSha: d.base.sha } : {}), state: d.merged ? "merged" : d.state === "closed" ? "closed" : "open",
     } : null;
   }
 

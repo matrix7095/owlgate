@@ -37,6 +37,21 @@ it("does not create a ledger or widen an invalid checkout, and rejects conflicti
   expect((await status("--help")).plainText).toContain("--attention");
 });
 
+it("distinguishes stale worker evidence from slow, confirmed work without changing the ledger", async () => {
+  const store = new SqliteV1Store(v1DbPath);
+  try {
+    record(store, "rev-slow", "running", cwd, 240000);
+    const c = store.getCase("rev-slow")!;
+    store.beginRunningCase(c);
+    const stale = await status("--short", "--all");
+    expect(stale.plainText).toContain("UNCONFIRMED");
+    expect((await runCli(["report", "--json"], { cwd, v1DbPath })).output.data?.["unconfirmed"]).toMatchObject([{ caseId: c.caseId }]);
+    expect(store.getCase(c.caseId)?.status).toBe("running");
+    store.recordWorkerCheck(c.caseId, c.round, Date.now());
+    expect((await status("--short", "--all")).plainText).toContain("RUNNING");
+  } finally { store.close(); }
+});
+
 it("returns the latest worktree states without transcript, report or mutation work", async () => {
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["remote", "add", "origin", "https://github.com/org/app.git"], { cwd });

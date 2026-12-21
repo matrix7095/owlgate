@@ -295,6 +295,15 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
         totals: { durationMs: step.durationMs, tokens: step.tokens, findings: 0, resolved: 0, open: 0 } }] },
     );
   };
+  const mkUnconfirmedScenario = (en: boolean) => {
+    const source = en ? populatedSnapshotEn : populatedSnapshot;
+    const first = source.pipelines[0]!, unconfirmedSince = new Date(nowMs - 240_000).toISOString();
+    const step = { ...first.steps[0]!, startedAt: unconfirmedSince, unconfirmedSince, sessionAlive: false, summary: null };
+    return mkScenario(
+      { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" },
+      { ...source, pipelines: [{ ...first, updatedAt: unconfirmedSince, steps: [step, ...first.steps.slice(1)] }] },
+    );
+  };
   const mkQuestionScenario = (en: boolean) => {
     const source = en ? populatedSnapshotEn : populatedSnapshot;
     const first = source.pipelines[0]!;
@@ -456,6 +465,8 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     timeline_confirm_en: mkPlanScenario(true, "CONFIRM"),
     timeline_owner: mkPlanScenario(false, "ASK_OWNER"),
     timeline_owner_en: mkPlanScenario(true, "ASK_OWNER"),
+    timeline_unconfirmed: mkUnconfirmedScenario(false),
+    timeline_unconfirmed_en: mkUnconfirmedScenario(true),
     timeline_question: mkQuestionScenario(false),
     timeline_question_en: mkQuestionScenario(true),
     offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),
@@ -506,6 +517,8 @@ export default defineCheck({
   timeline_confirm_en: DEFAULT_SCENARIOS.timeline_confirm_en,
   timeline_owner: DEFAULT_SCENARIOS.timeline_owner,
   timeline_owner_en: DEFAULT_SCENARIOS.timeline_owner_en,
+  timeline_unconfirmed: DEFAULT_SCENARIOS.timeline_unconfirmed,
+  timeline_unconfirmed_en: DEFAULT_SCENARIOS.timeline_unconfirmed_en,
   timeline_question: DEFAULT_SCENARIOS.timeline_question,
   timeline_question_en: DEFAULT_SCENARIOS.timeline_question_en,
   offline: DEFAULT_SCENARIOS.offline,

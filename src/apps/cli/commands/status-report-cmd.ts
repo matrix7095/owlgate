@@ -24,8 +24,8 @@ import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.j
 import type { CliRuntimeContext } from "../context.js";
 import type { CliExecutionResult } from "../dispatch.js";
 import { isPlainRecord } from "../text-format.js";
-import { loadWorktreeBadgeConfig, reconcileWorktreeBadgesIfNeeded } from "../worktree-badge-service.js";
-import { countFileLines, parseNumstatZ, resolveOrcaPort, withV1Store } from "./review-helpers.js";
+import { loadWorktreeBadgeConfig } from "../worktree-badge-service.js";
+import { countFileLines, parseNumstatZ } from "./review-helpers.js";
 
 const tryRunGitRaw = (cwd: string, args: readonly string[]): string | null => { try { return runGitRaw(cwd, args); } catch { return null; } };
 
@@ -68,6 +68,12 @@ function buildGlobalPolicyPayload(globalPath: string, targetRoot: string | null)
   return p.ok
     ? { ok: true, ...base, exists: true, hash: p.sha256, hashes: { global: p.sha256, repo: repoHash }, layer: p.overlay }
     : { ok: false, ...base, exists: true, hashes: { global: computePolicyFileHash(globalPath), repo: repoHash }, error: p.err.error };
+}
+
+function readLedger<T>(ctx: CliRuntimeContext, query: (store: SqliteV1Store) => T): T {
+  const file = ctx.v1DbPath ?? defaultV1DbPath(ctx.env);
+  const store = existsSync(file) ? new SqliteV1Store(file, { readOnly: true }) : new SqliteV1Store(":memory:");
+  try { return query(store); } finally { store.close(); }
 }
 
 export function handleV1Status(
@@ -219,7 +225,7 @@ export function handleV1Status(
       plainText: formatStatusPlainText({ repoFilter, presence, delegation, paused, reviewers, oracles, worktreeDiff, projectReports, warnings }),
     };
   };
-  return existingStore ? run(existingStore) : withV1Store(ctx, run);
+  return existingStore ? run(existingStore) : readLedger(ctx, run);
 }
 
 export async function handleV1StatusAsync(
@@ -227,13 +233,7 @@ export async function handleV1StatusAsync(
 ): Promise<CliExecutionResult> {
   if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return handleBriefStatus(args, ctx);
   if (args.flags.has("limit")) return errorOutput("status", "INVALID_ARGUMENT", "Use --limit with --short or --attention.", 2, "owlgate status --help");
-  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
-  try {
-    await reconcileWorktreeBadgesIfNeeded(store, () => resolveOrcaPort(ctx, ctx.cwd).orca).catch(() => {});
-    return handleV1Status(args, ctx, cliVersion, store);
-  } finally {
-    store.close();
-  }
+  return handleV1Status(args, ctx, cliVersion);
 }
 
 export interface ReportGitDeps {
@@ -310,7 +310,7 @@ export function handleV1Report(
   if (sinceRaw && Number.isNaN(sinceMs)) return errorOutput("report", "INVALID_SINCE", `Invalid --since ISO timestamp: "${sinceRaw}".`, 2);
   const sinceIso = new Date(sinceMs).toISOString();
 
-  return withV1Store(ctx, (store) => {
+  return readLedger(ctx, (store) => {
     const effectivePrimaryCache = new Map<string, string | null>();
     const cachedEffectivePrimary = (wt: string): string | null => {
       const k = canonicalProjectPathKey(wt);
@@ -379,6 +379,10 @@ export function handleV1Report(
         ? { mode: "project" as const, repo: projectScope.repo, repoRoot: displayPrimaryRoot ?? projectScope.primaryRoot, days: effectiveDays }
         : { mode: "all" as const, days: effectiveDays },
       windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
+      unconfirmed: cases.flatMap(c => {
+        const since = store.unconfirmedSince(c);
+        return since ? [{ caseId: c.caseId, kind: c.kind, since }] : [];
+      }),
       attention, supersededErrors, errorSummary, activity, ...(usage ? { usage } : {}),
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
       quality,

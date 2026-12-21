@@ -1164,6 +1164,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       status_revise: ["Revise", "打回"],
       status_ruled: ["Ruled", "已裁决"],
       status_running: ["Running", "进行中"],
+      status_unconfirmed: ["Unconfirmed", "状态未确认"],
       status_skipped: ["Skipped", "跳过"],
       status_tampered: ["Tampered", "被篡改"],
     };

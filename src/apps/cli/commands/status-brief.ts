@@ -25,6 +25,7 @@ function summarize(p: WorktreePipelineView, current: string) {
   return {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),
+    ...(step?.unconfirmedSince ? { unconfirmedSince: step.unconfirmedSince } : {}),
     state: state === "pass" && step ? step.verdict : state,
     caseId: step?.caseId ?? null, kind: step?.kind ?? null, round: step?.round ?? null,
     headSha: step?.trigger.headSha ?? null, needsAttention: needsAttention(p),
@@ -34,6 +35,7 @@ function summarize(p: WorktreePipelineView, current: string) {
 }
 
 function nextAction(state: string, step?: PipelineStepView): string | null {
+  if (step?.unconfirmedSince) return "Orca status unconfirmed since " + step.unconfirmedSince + ". Inspect before retrying.";
   if (state === "tampered") return "Inspect HEAD and local changes before retrying.";
   if (state === "error" || step?.attention === "invalid_conclusion") return "Inspect the failed round before retrying.";
   if (state === "human") {
@@ -97,7 +99,7 @@ export function handleBriefStatus(args: ParsedArgs, ctx: CliRuntimeContext): Cli
       const branch = row.branch && row.branch !== name ? ` [${row.branch}]` : "";
       const label = `${all ? row.repo + " / " : ""}${name}`;
       const context = label.length + branch.length <= 45 || !branch ? label + branch : label;
-      lines.push(`${row.current ? "*" : " "} ${row.state.toUpperCase().padEnd(9)} ${context}${task}${age ? " · " + age + " ago" : ""}`);
+      lines.push(`${row.current ? "*" : " "} ${row.unconfirmedSince ? "UNCONFIRMED" : row.state.toUpperCase().padEnd(9)} ${context}${task}${age ? " · " + age + " ago" : ""}`);
       if (row.next) lines.push(`    ${row.next}${row.inspect ? "  " + row.inspect : ""}`);
       if (row.risk && !row.risk.reviewBlocking && row.risk.matches.length > 0) {
         lines.push(`    High-risk review warning (${row.risk.tier}): ${formatRiskMatchesInline(row.risk.matches)}${!row.next && row.inspect ? "  " + row.inspect : ""}`);

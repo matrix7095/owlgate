@@ -19,7 +19,9 @@ import {
 const KNOWN_SCENARIO_NAMES = [
   "timeline_worktree",
   "timeline_worktree_en",
+  "timeline_unconfirmed",
   "timeline_question",
+  "timeline_unconfirmed_en",
   "timeline_question_en",
   "timeline_worktree_empty",
   "timeline_worktree_empty_en",

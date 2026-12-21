@@ -128,6 +128,8 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     raised: strArr(raw["raised"]), resolved: strArr(raw["resolved"]), ...(remaining.length > 0 ? { remaining } : {}),
     ...(targetCaseId ? { targetCaseId } : {}), ...(ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {}), ...(rulings.length > 0 ? { rulings } : {}),
     ...(risk ? { risk } : {}),
+    ...(vRaw === "running" && typeof raw["unconfirmedSince"] === "string" && Number.isFinite(Date.parse(raw["unconfirmedSince"]))
+      ? { unconfirmedSince: raw["unconfirmedSince"] } : {}),
     sessionId: asStr(raw["sessionId"]), terminalHandle: asStr(raw["terminalHandle"]), sessionAlive: raw["sessionAlive"] === true,
   };
 }

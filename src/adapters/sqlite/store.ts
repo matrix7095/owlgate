@@ -222,6 +222,27 @@ export class SqliteV1Store implements StorePort {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
+  recordWorkerCheck(caseId: string, round: number, at: number): void {
+    const key = "round-owner:" + caseId, previous = this.ownedRounds.get(key);
+    if (!previous) return;
+    const owner = JSON.parse(previous);
+    if (owner.round !== round || at - (owner.confirmedAt ?? 0) < 60_000) return;
+    const value = JSON.stringify({ ...owner, confirmedAt: at });
+    if (this.runCached("UPDATE settings SET value=? WHERE key=? AND value=?", value, key, previous).changes)
+      this.ownedRounds.set(key, value);
+  }
+
+  unconfirmedSince(c: CaseRecord, now = Date.now()): string | undefined {
+    if (c.status !== "running") return undefined;
+    let last = Date.parse(c.updatedAt);
+    try {
+      const owner = JSON.parse(this.getSetting("round-owner:" + c.caseId) ?? "{}");
+      if (owner.caseId === c.caseId && owner.round === c.round && owner.updatedAt === c.updatedAt &&
+          Number.isFinite(owner.confirmedAt) && owner.confirmedAt <= now) last = Math.max(last, owner.confirmedAt);
+    } catch {}
+    return now - last >= 180_000 ? new Date(last).toISOString() : undefined;
+  }
+
   recoverInterruptedCases(): readonly RecoveredInterruptedRound[] {
     const prefix = "round-owner:", host = hostname();
     const recovered: RecoveredInterruptedRound[] = [];
@@ -241,13 +262,22 @@ export class SqliteV1Store implements StorePort {
     return recovered;
   }
 
-  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): void {
+  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): string | undefined {
     const { caseId, round, updatedAt } = record;
     const key = "round-owner:" + caseId;
     const agentKey = opts?.agent?.trim().toLowerCase() || null;
     let value: string;
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (record.kind === "plan" && record.planPath) {
+        const path = normalizeWorktreePath(record.planPath);
+        const active = this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" })
+          .find(c => c.branch === record.branch && c.planPath && normalizeWorktreePath(c.planPath) === path);
+        if (active) {
+          this.db.exec("COMMIT");
+          return active.caseId;
+        }
+      }
       const previous = round > 1 ? this.getCase(caseId) : null;
       value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agentKey ? { agent: agentKey } : {}), previous });
       this.upsertCase(record);
@@ -256,6 +286,7 @@ export class SqliteV1Store implements StorePort {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
     this.ownedRounds.set(key, value);
+    return undefined;
   }
 
   countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> {
@@ -366,7 +397,10 @@ export class SqliteV1Store implements StorePort {
       const rows = this.db.prepare(sql).all(...(repo ? [repo] : []), limit === "all" ? -1 : limit + 1) as RowObj[];
       const hasMore = limit !== "all" && rows.length > limit;
       if (hasMore) rows.pop();
-      const entries = rows.map((r) => ({ c: mapCaseRow(r), rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
+      const entries = rows.map(r => {
+        const c = mapCaseRow(r), unconfirmedSince = this.unconfirmedSince(c);
+        return { c: unconfirmedSince ? { ...c, unconfirmedSince } : c, rounds: [] as RoundRecord[], findings: [] as FindingRecord[] };
+      });
       const batchSize = 500;
       for (let offset = 0; offset < entries.length; offset += batchSize) {
         const byId = new Map(entries.slice(offset, offset + batchSize).map((entry) => [entry.c.caseId, entry]));

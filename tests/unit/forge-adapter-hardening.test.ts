@@ -116,6 +116,14 @@ describe("requireStatus keeps the project's existing required checks", () => {
 });
 
 describe("getPullRequest answers null instead of throwing", () => {
+  it("only exposes a sync base for an identified open pull request", async () => {
+    for (const fields of [{ number: 7, state: "open" }, { number: 7 }, { state: "open" }]) {
+      const gh = fakeForge({ "GET /repos/o/r/pulls/7": { status: 200, json: { ...fields, head: { sha: "abc" }, base: { ref: "main", sha: "def" } } } });
+      const pr = await new GitHubForgePort({ repo: "o/r", fetchFn: gh.fetchFn }).getPullRequest("7");
+      expect(pr?.baseSha).toBe(fields.number && fields.state ? "def" : undefined);
+    }
+  });
+
   it("maps a GitHub pull request and a GitLab merge request", async () => {
     const gh = fakeForge({ "GET /repos/o/r/pulls/7": { status: 200, json: { number: 7, merged: true, head: { sha: "abc", ref: "feat" }, base: { ref: "main" } } } });
     expect(await new GitHubForgePort({ repo: "o/r", fetchFn: gh.fetchFn }).getPullRequest("7"))
