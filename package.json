@@ -93,6 +93,8 @@
     "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
     "docs:check": "node tools/showcase-sync.ts --check",
     "docs:build": "node tools/build-docs.mjs",
+    "media": "node tools/media/run.mjs --write",
+    "media:check": "node tools/media/run.mjs",
     "docs:brief": "node tools/showcase-sync.ts --brief --json",
     "docs:precheck": "node tools/showcase-sync.ts --precheck",
     "verify": "node tools/verify.ts",

@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 // Palette follows assets/icon.svg: charcoal #12161E and amber #E8A33A.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-export const FONT = "Inter, 'Noto Sans SC', 'WenQuanYi Zen Hei', sans-serif";
+const CJK = "'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Zen Hei'";
+export const FONT = `Inter, ${CJK}, sans-serif`;
 // Chinese images lead with the CJK family so its bold face is chosen for headings.
-export const FONT_ZH = "'Noto Sans SC', 'WenQuanYi Zen Hei', Inter, sans-serif";
+export const FONT_ZH = `${CJK}, Inter, sans-serif`;
 export const fontFor = (lang) => (lang === "en" ? FONT : FONT_ZH);
 export const MONO = "'DejaVu Sans Mono', monospace";
 export const INK = { title: "#F6F7FA", body: "#B4BDCB", muted: "#7F8A9C", amber: "#E8A33A", amberSoft: "#F8CF84" };
