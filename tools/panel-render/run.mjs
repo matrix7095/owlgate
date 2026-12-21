@@ -309,7 +309,7 @@ async function main() {
   console.log(`${rows.length - bad.length} of ${rows.length} panel shots match. Report: .panel-check/index.html`);
   if (bad.length) {
     console.log("If the change is intended, run pnpm run panel:update and commit the images with your change.");
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
