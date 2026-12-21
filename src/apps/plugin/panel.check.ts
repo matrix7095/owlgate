@@ -281,6 +281,20 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     delegation: { ...populatedSnapshot.delegation!, reason: "Within online working hours" },
     pipelines: mkSamplePipelines(true, todayIso),
   };
+  const mkPlanScenario = (en: boolean, conclusion: "CONFIRM" | "ASK_OWNER") => {
+    const source = en ? populatedSnapshotEn : populatedSnapshot;
+    const first = source.pipelines[0]!;
+    const plan = first.steps.find(s => s.kind === "plan")!;
+    const summary = conclusion === "CONFIRM"
+      ? (en ? "Plan review complete" : "方案评审完成")
+      : (en ? "Choose the scope of the change" : "请确定改动范围");
+    const step: PipelineStepView = { ...plan, verdict: "human", conclusion, summary, sessionId: null };
+    return mkScenario(
+      { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" },
+      { ...source, pipelines: [{ ...first, state: "human", steps: [step], findings: [],
+        totals: { durationMs: step.durationMs, tokens: step.tokens, findings: 0, resolved: 0, open: 0 } }] },
+    );
+  };
   const mkQuestionScenario = (en: boolean) => {
     const source = en ? populatedSnapshotEn : populatedSnapshot;
     const first = source.pipelines[0]!;
@@ -438,6 +452,10 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     orca_cli_missing_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", activeHost: "local" }, { ...populatedSnapshotEn, hosts: SAMPLE_HOSTS.slice(0, 1), hostDiscoveryIssue: "orca_cli_missing" }),
     cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:BuildPC" }, cliMissingSnapshot),
     cli_missing_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", activeHost: "env:BuildPC" }, cliMissingSnapshotEn),
+    timeline_confirm: mkPlanScenario(false, "CONFIRM"),
+    timeline_confirm_en: mkPlanScenario(true, "CONFIRM"),
+    timeline_owner: mkPlanScenario(false, "ASK_OWNER"),
+    timeline_owner_en: mkPlanScenario(true, "ASK_OWNER"),
     timeline_question: mkQuestionScenario(false),
     timeline_question_en: mkQuestionScenario(true),
     offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),
@@ -484,6 +502,10 @@ export default defineCheck({
   orca_cli_missing_en: DEFAULT_SCENARIOS.orca_cli_missing_en,
   cli_missing: DEFAULT_SCENARIOS.cli_missing,
   cli_missing_en: DEFAULT_SCENARIOS.cli_missing_en,
+  timeline_confirm: DEFAULT_SCENARIOS.timeline_confirm,
+  timeline_confirm_en: DEFAULT_SCENARIOS.timeline_confirm_en,
+  timeline_owner: DEFAULT_SCENARIOS.timeline_owner,
+  timeline_owner_en: DEFAULT_SCENARIOS.timeline_owner_en,
   timeline_question: DEFAULT_SCENARIOS.timeline_question,
   timeline_question_en: DEFAULT_SCENARIOS.timeline_question_en,
   offline: DEFAULT_SCENARIOS.offline,

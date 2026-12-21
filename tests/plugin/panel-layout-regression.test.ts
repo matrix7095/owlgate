@@ -114,6 +114,19 @@ describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenario
 });
 
 describe("Orca 1.4.304 declarative layout regression — interactive click-through (R-21)", () => {
+  it.each(["zh-CN", "en"] as const)("distinguishes plan confirmation from a decision (%s)", async (locale) => {
+    for (const name of ["timeline_confirm", "timeline_owner"]) {
+      const h = mountScenario(scenarios[name + (locale === "en" ? "_en" : "")]!);
+      try {
+        h.setup();
+        await h.flush();
+        const text = collectText(h.render(name));
+        expect(text).toContain(name === "timeline_confirm" ? m.timeline_next_confirm({}, { locale }) : m.timeline_next_owner({}, { locale }));
+        expect(text).not.toContain(m.timeline_next_plan({}, { locale }));
+      } finally { h.dispose(); }
+    }
+  });
+
   it.each(["zh-CN", "en"] as const)("shows remote sync and opens a reviewer question without resuming (%s)", async (locale) => {
     const nowMs = Date.UTC(2026, 10, 19, 12);
     const scenario = loadPanelCheckScenarios({ nowMs })[locale === "en" ? "timeline_question_en" : "timeline_question"]!;

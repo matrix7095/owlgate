@@ -348,7 +348,8 @@ export function detectRedundantRepoKeys(
 export const countDecidedArbitrations = (store: SqliteV1Store, repo: string, reviewCaseId: string): number =>
   store.listCases({ role: "oracle", kind: "arbitrate", repo }).filter((c) => c.planPath === reviewCaseId && c.status === "decided").length;
 
-const RELEASED_STATES = new Set(["released", "already_released", "release_pending"]);
+// A retained terminal can belong to the user or to another dispatch. Never close it by handle.
+const HANDLED_RELEASE_STATES = new Set(["released", "already_released", "release_pending", "retained"]);
 const uniqueNonEmptyIds = (ids: readonly string[]): string[] => [...new Set(ids.map((s) => s.trim()).filter(Boolean))];
 
 export function collectTerminalDispatchIds(store: SqliteV1Store, caseId: string, terminalHandle: string, extraDispatchIds: readonly string[] = []): readonly string[] {
@@ -364,12 +365,12 @@ export async function teardownWorker(
   const ids = uniqueNonEmptyIds([...input.dispatchIds, ...(input.activeDispatchId ? [input.activeDispatchId] : [])]);
   const releaseSettled = async (): Promise<boolean> => {
     if (!orca.workerRelease || ids.length === 0) return false;
-    let released = false;
+    let handled = false;
     for (const dispatchId of ids) {
       const res = await orca.workerRelease({ dispatchId }).catch(() => null);
-      if (res?.ok && res.state && RELEASED_STATES.has(res.state)) released = true;
+      if (res?.ok && res.state && HANDLED_RELEASE_STATES.has(res.state)) handled = true;
     }
-    return released;
+    return handled;
   };
   if (input.settled) {
     if (await releaseSettled()) return;
@@ -556,6 +557,7 @@ export type WorkerSessionResult<TConclusion> =
   | { readonly ok: false; readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }
   | { readonly ok: false; readonly kind: "budget_exhausted" }
   | (SessionBase & { readonly ok: false; readonly kind: "tampered" | "timeout" })
+  | (SessionBase & { readonly ok: false; readonly kind: "worker_failed"; readonly failure: string })
   | (SessionBase & { readonly ok: false; readonly kind: "question"; readonly questionBody: string })
   | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
 
@@ -686,6 +688,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
 
+    const failure = poll.read && workerFailure(poll.read);
+    if (failure) return { ok: false, kind: "worker_failed", failure, ...base };
+
     input.progress?.(`Validating ${label} response`);
     let parsed: unknown = null, parseErrors: string[] = [];
     if (!existsSync(conclusionPath)) parseErrors = [input.missingConclusionError(conclusionPath)];
@@ -711,17 +716,27 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   }
 }
 
-const SETTLED_W = new Set(["succeeded", "failed", "completed", "stopped", "lost"]);
-const SETTLED_D = new Set(["completed", "failed", "closed"]);
+function workerFailure({ outcome, workerState, dispatchState }: Pick<OrcaWorkerReadResult, "outcome" | "workerState" | "dispatchState">): string | null {
+  const states = [outcome, workerState, dispatchState];
+  if (states.includes("cancelled") || states.includes("canceled")) return "cancelled";
+  if (states.includes("stopped")) return "stopped";
+  if (states.includes("abandoned")) return "abandoned";
+  if (states.includes("circuit_broken")) return "blocked by Orca after repeated failures";
+  if (states.includes("failed")) return "failed";
+  return null;
+}
+
+const SETTLED_W = new Set(["succeeded", "failed", "completed", "stopped", "lost", "abandoned", "cancelled", "canceled"]);
+const SETTLED_D = new Set(["completed", "failed", "closed", "circuit_broken", "cancelled", "canceled", "stopped"]);
 const isWorkerSettled = (r: OrcaWorkerReadResult): boolean =>
   r.ok && (r.dispatchState ? SETTLED_D.has(r.dispatchState)
-    : r.outcome ? r.outcome === "succeeded" || r.outcome === "failed"
+    : r.outcome ? r.outcome === "succeeded" || workerFailure({ outcome: r.outcome }) !== null
     : SETTLED_W.has(r.workerState ?? ""));
 
 export interface PollWorkerOutcome { readonly kind: "settled" | "tampered" | "timeout" | "question"; readonly read?: OrcaWorkerReadResult; readonly questionBody?: string; }
 
 export async function pollWorkerUntilDone(input: {
-  readonly onWait?: (elapsedMs: number, remainingMs: number) => void;
+  readonly onWait?: (elapsedMs: number, remainingMs: number, hint?: string) => void;
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
   /** Minimum gap between full worktree scans; HEAD is still compared on every poll. Defaults to one scan per poll. */
@@ -739,7 +754,7 @@ export async function pollWorkerUntilDone(input: {
       if (full) lastStatusAt = now;
       if (isWorktreeTampered(input.repoRoot, input.headSha, { headOnly: !full })) return { kind: "tampered" };
     }
-    const read = await input.orca.workerRead({ dispatchId: input.dispatchId });
+    const read = await input.orca.workerRead({ dispatchId: input.dispatchId, limit: 1 });
     if (isWorkerSettled(read)) return { kind: "settled", read };
     if (read.ok && read.attention.includes("input") && input.runId) {
       const q = (await input.orca.readInbox(`run:${input.runId}`)).find((m) => m.type === "question" && (!m.dispatchId || m.dispatchId === input.dispatchId));
@@ -747,7 +762,10 @@ export async function pollWorkerUntilDone(input: {
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    input.onWait?.(input.timeoutMs - remaining, remaining);
+    const hint = !read.ok ? "Orca status unavailable" : read.attention.includes("input") ? "check Orca for input"
+      : read.workerState === "awaiting_agent" || read.workerState === "terminal_readying" ? "starting agent"
+      : read.activity === "working" ? "agent working" : undefined;
+    input.onWait?.(input.timeoutMs - remaining, remaining, hint);
     await new Promise<void>((r) => setTimeout(r, Math.min(input.pollIntervalMs, remaining)));
   }
   return { kind: "timeout" };

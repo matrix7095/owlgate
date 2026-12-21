@@ -113,6 +113,7 @@ describe("oracle plan with ASK_OWNER", () => {
     expect(res.output.data).toEqual(expect.objectContaining({ result: "ASK_OWNER", softLanded: false }));
     expect(res.output.data?.["commitTrailer"]).toBeUndefined();
     expect(res.output.data?.["askOwner"]).toEqual(expect.objectContaining({ reason: "user_cost", recommendation: "trial", options }));
+    expect((await p.text("status", "--short")).plainText).toContain("Review the options and decide");
     const store = new SqliteV1Store(p.ctx.v1DbPath);
     try {
       const c = store.getCase(String(res.output.data?.["caseId"]))!;

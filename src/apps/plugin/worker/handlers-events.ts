@@ -237,7 +237,7 @@ export function registerNavigationAndEventHandlers(ctx: WorkerContext): void {
           ...(evTerminalId ? { terminalId: evTerminalId } : {}),
           ...(evSessionId ? { sessionId: evSessionId } : {}),
         });
-        if (ctx.orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "done")) {
+        if (ctx.orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "waiting" || evState === "done")) {
           ctx.snapshots.schedulePairedBackgroundStatusRefresh(ctx.state.activeHostId);
         }
       }

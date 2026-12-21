@@ -307,7 +307,11 @@ function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string 
   }
   if (step.role === "oracle") {
     if (step.kind === "decide") return m.timeline_next_decide({}, o);
-    if (step.kind === "plan") return m.timeline_next_plan({}, o);
+    if (step.kind === "plan") {
+      if (step.conclusion === "CONFIRM") return m.timeline_next_confirm({}, o);
+      if (step.conclusion === "ASK_OWNER") return m.timeline_next_owner({}, o);
+      return m.timeline_next_plan({}, o);
+    }
     if (step.kind === "arbitrate") return m.timeline_next_arbitrate({}, o);
   }
   if (step.conclusion === "BLOCK") return m.timeline_next_blockers({}, o);

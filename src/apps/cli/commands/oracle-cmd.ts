@@ -154,13 +154,15 @@ async function dispatchOracleSession(input: {
         return { ok: false, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
       }
       const fail = {
+        worker_failed: { status: "error" as const, exitCode: 10, code: "ORCA_WORKER_FAILED", message: session.kind === "worker_failed" ? `Oracle ${session.failure} in Orca.` : "" },
         tampered: { status: "tampered" as const, exitCode: 5, code: "WORKTREE_TAMPERED", message: "Worktree changed during Oracle run." },
         timeout: { status: "error" as const, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` },
         question: { status: "human" as const, exitCode: 3, code: "ORACLE_QUESTION", message: `Oracle asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}` },
         invalid: { status: "human" as const, exitCode: 3, code: "INVALID_ORACLE_CONCLUSION", message: `Oracle conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}` },
       }[session.kind];
       persistFail(fail.status, endIso);
-      input.store.upsertRound({ ...session.roundRecord, endedAt: endIso });
+      input.store.upsertRound({ ...session.roundRecord, endedAt: endIso,
+        ...(session.kind === "worker_failed" ? { reason: `${session.roundRecord.reason} [${fail.message}]` } : {}) });
       await settleWorktreeBadge(input.store, input.orca, {
         repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
         outcome: fail.status === "human" ? "human" : "clear", round,
@@ -171,7 +173,7 @@ async function dispatchOracleSession(input: {
       badgeHandled = true;
       await teardownAndDrainWorker(input.orca, {
         dispatchIds: session.ownedDispatchIds, activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle,
-        settled: session.kind === "invalid", runId: session.runId, fromTerminal: input.fromTerminal,
+        settled: session.kind === "invalid" || session.kind === "worker_failed", runId: session.runId, fromTerminal: input.fromTerminal,
         ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs: input.pollIntervalMs,
       });
       return { ok: false, exitCode: fail.exitCode, code: fail.code, message: fail.message };

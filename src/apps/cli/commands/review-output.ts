@@ -15,6 +15,7 @@ const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   L2_RULES_INVALID: ["Check the installed risk rules and restore a valid copy.", "owlgate policy test"],
   NO_AVAILABLE_MODEL: ["Check provider sign-in, available models and configured candidates. Inspect limits with `owlgate quotas`.", "owlgate doctor"],
   NO_ORCA_TERMINAL: ["Run inside an Orca terminal or chat session in this worktree and check the connection.", "owlgate doctor"],
+  ORCA_WORKER_FAILED: ["Inspect the worker in Orca before starting a new round.", "owlgate status --short"],
   ORCA_DISPATCH_FAILED: ["Check the Orca connection and agent availability.", "owlgate doctor"],
   REVIEW_TIMEOUT: ["Check the last round and the reviewer terminal before retrying.", "owlgate status"],
   ORACLE_TIMEOUT: ["Check the last Oracle round and worker terminal before retrying.", "owlgate status"],
@@ -85,9 +86,9 @@ export function reviewProgress(write: ((line: string) => void) | undefined) {
 
 export function waitingProgress(write: (line: string) => void, workerLabel = "reviewer") {
   let lastUpdate = 0;
-  return (elapsedMs: number, remainingMs: number) => {
+  return (elapsedMs: number, remainingMs: number, hint?: string) => {
     if (elapsedMs - lastUpdate < 30_000) return;
     lastUpdate = elapsedMs;
-    write(`Waiting for ${workerLabel} · ${Math.floor(elapsedMs / 1000)}s elapsed · ${Math.ceil(remainingMs / 1000)}s until timeout`);
+    write(`Waiting for ${workerLabel}${hint ? " · " + hint : ""} · ${Math.floor(elapsedMs / 1000)}s elapsed · ${Math.ceil(remainingMs / 1000)}s until timeout`);
   };
 }

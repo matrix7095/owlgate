@@ -651,6 +651,8 @@
   "timeline_next_decide": "Review the options and choose one manually.",
   "timeline_next_invalid": "Check the review log for an invalid response.",
   "timeline_next_l2_block": "Blocked by L2 policy: {detail}",
+  "timeline_next_confirm": "The plan awaits your confirmation. Reply in the original conversation to continue or request changes.",
+  "timeline_next_owner": "The plan needs a decision. Review the options in the original conversation.",
   "timeline_next_plan": "Read the plan and feedback before revising.",
   "timeline_next_question": "Reply to the reviewer’s question in the terminal.",
   "timeline_next_question_no_handle": "Check the reviewer’s question in Orca.",

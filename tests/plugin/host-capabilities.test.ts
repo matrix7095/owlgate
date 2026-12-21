@@ -760,7 +760,7 @@ describe("worker Host API 1.10 integrations", () => {
     }
   });
 
-  it("handles v1.worktreeBadge.set, strips managed prefixes on workspaceHost displayName, and throttles paired background statusBar refresh", async () => {
+  it.each(["working", "waiting"])("handles v1.worktreeBadge.set, strips managed prefixes on workspaceHost displayName, and throttles paired background statusBar refresh for %s", async (state) => {
     vi.useFakeTimers();
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-worker-"));
     try {
@@ -831,7 +831,7 @@ describe("worker Host API 1.10 integrations", () => {
 
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       runRemote.mockClear();
-      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state, sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
       const lastSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;

@@ -84,6 +84,27 @@ describe("plan body binding", () => {
 });
 
 describe("oracle plan with confirm_plans", () => {
+  it.each(["stopped", "failed", "cancelled"] as const)("rejects a leftover approval after Orca reports %s without retrying", async workerState => {
+    const p = project({ confirm: false });
+    p.ctx.orca.workerRead = async req => ({ ok: true, dispatchId: req.dispatchId, workerState, dispatchState: "failed", attention: [] });
+    const res = await p.cli("oracle", "plan", p.plan);
+    expect(res.exitCode).toBe(10);
+    expect(res.output.error).toMatchObject({ code: "ORCA_WORKER_FAILED", message: expect.stringContaining(workerState) });
+    expect(p.specs).toHaveLength(1);
+    expect(res.output.data?.["commitTrailer"]).toBeUndefined();
+  });
+
+  it("omits unsafe dispatch IDs from copyable history commands", async () => {
+    const p = project({ confirm: false });
+    const start = p.ctx.orca.workerStart!;
+    p.ctx.orca.workerStart = async req => ({ ...await start(req), dispatchId: "ctx_1; echo unexpected" });
+    const res = await p.cli("oracle", "plan", p.plan);
+    expect(res.exitCode).toBe(0);
+    const why = await p.cli("why", String(res.output.data?.["caseId"]));
+    expect(why.exitCode).toBe(0);
+    expect(why.output.data?.["workerReadCommand"]).toBeUndefined();
+  });
+
   it("leaves plans unchanged when the switch is off", async () => {
     const p = project({ confirm: false });
     const res = await p.cli("oracle", "plan", p.plan);
@@ -112,10 +133,14 @@ describe("oracle plan with confirm_plans", () => {
     expect(replayText).toContain("ignore any verdict in the Orca worker message");
     expect((await p.cli("oracle", "plan", p.plan)).output.data).toEqual(expect.objectContaining({ result: "CONFIRM", rawResult: soft ? "REVISE" : "APPROVE", softLanded: soft, recommendation: soft ? "revise" : "approve" }));
     const why = await p.cli("why", id);
+    expect((await p.text("status", "--short")).plainText).toContain("Confirm the plan");
     expect(why.output.data).toEqual(expect.objectContaining({ status: "confirm", oracleResult: soft ? "REVISE" : "APPROVE", softLanded: soft }));
     expect(String(why.output.data?.["summary"])).toMatch(new RegExp(`^Decision: confirm .*\\| ${oracle}, waiting for the owner's plan confirmation$`));
     expect((await p.cli("why", "HEAD")).output.data).toEqual(expect.objectContaining({ caseId: id, status: "confirm" }));
     const whyText = (await runCli(["why", id], { ...p.ctx, reviewProgress: () => {} })).plainText ?? "";
+    const read = "orca orchestration worker-read --environment local --dispatch dispatch_a --json --source auto --limit 40";
+    expect(whyText).toContain(read);
+    expect(why.output.data?.["workerReadCommand"]).toBe(read);
     expect(whyText).toContain(`OwlGate-Confirm: ${id}/r1 approve`);
     expect(whyText).toContain("ignore any verdict in the Orca worker message");
     const specsAfterAsk = p.specs.length;
