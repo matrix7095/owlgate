@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.8
+
+### Patch Changes
+
+- 5bd3fb3: Distinguish plan confirmation from owner decisions and refresh paired status when an agent waits. Reduce worker polling output, report stopped or failed workers, respect retained terminals and offer read-only Orca history from `owlgate why`.
+
 ## 4.12.7
 
 ### Patch Changes
