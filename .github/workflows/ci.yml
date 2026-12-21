@@ -121,6 +121,7 @@ jobs:
         with:
           name: panel-shots
           path: .panel-check/
+          include-hidden-files: true
           if-no-files-found: ignore
 
   pr-governance:
