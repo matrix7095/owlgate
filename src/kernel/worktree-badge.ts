@@ -264,19 +264,21 @@ export function formatWorkerTerminalTitle(
   kind: "plan" | "review" | "decide" | "arbitrate",
   round: number,
   settled?: "block" | "revise" | "human",
+  repo?: string,
 ): string {
   const r = Math.max(1, Math.floor(round || 1));
+  const name = kind === "review" ? repo?.split("/").at(-1)?.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim() : undefined;
   if (settled !== undefined) {
     switch (settled) {
-      case "human": return "OwlGate · Human";
-      case "block": return `OwlGate · Review blocked R${r}`;
+      case "human": return `${name || "OwlGate"} · Human`;
+      case "block": return `${name || "OwlGate"} · Review blocked R${r}`;
       case "revise": return r > 1 ? `OwlGate · Plan revise R${r}` : "OwlGate · Plan revise";
       default: return assertNever(settled, "unexpected settled terminal status");
     }
   }
   switch (kind) {
     case "plan": return r > 1 ? `OwlGate · Plan R${r}` : "OwlGate · Plan";
-    case "review": return `OwlGate · Reviewing R${r}`;
+    case "review": return name ? `${name} · Review R${r}` : `OwlGate · Reviewing R${r}`;
     case "decide": return "OwlGate · Deciding";
     case "arbitrate": return "OwlGate · Arbitrating";
     default: return assertNever(kind, "unexpected worker terminal kind");

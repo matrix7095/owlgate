@@ -154,6 +154,14 @@ describe("worktree badge kernel & lease lifecycle", () => {
     expect(formatWorkerTerminalTitle("arbitrate", 1)).toBe("OwlGate · Arbitrating");
   });
 
+  it("distinguishes same-round review tabs by repository and preserves the name on handoff", () => {
+    expect(formatWorkerTerminalTitle("review", 1, undefined, "team/alpha")).toBe("alpha · Review R1");
+    expect(formatWorkerTerminalTitle("review", 1, undefined, "team/group/beta")).toBe("beta · Review R1");
+    expect(formatWorkerTerminalTitle("review", 2, "human", "team/alpha")).toBe("alpha · Human");
+    expect(formatWorkerTerminalTitle("review", 2, "block", "team/alpha")).toBe("alpha · Review blocked R2");
+    expect(formatWorkerTerminalTitle("review", 0, undefined, "local/my\nrepo")).toBe("my repo · Review R1");
+  });
+
   it("restores auto/fixed display names and preserves manual user renames", () => {
     const autoLease: WorktreeBadgeLease = {
       worktreePath: "/repo/wt-a",
@@ -400,9 +408,9 @@ describe("worktree badge kernel & lease lifecycle", () => {
         env: { ...process.env, ORCA_TERMINAL_HANDLE: "term-caller" },
       });
       expect(blockRes.exitCode).toBe(1);
-      expect(startTaskTitles).toEqual(["OwlGate · Reviewing R1"]);
+      expect(startTaskTitles).toEqual(["repo · Review R1"]);
       expect(renameCalls).toEqual([
-        { terminal: "term-rev-1", title: "OwlGate · Reviewing R1" },
+        { terminal: "term-rev-1", title: "repo · Review R1" },
       ]);
       expect(state.get(repoDir)?.displayName).toBe("Feat badge");
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "failure"]);
