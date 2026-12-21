@@ -595,6 +595,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }, glob);
     const effectivePromptHash = hashPromptTemplate(resolvedRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${resolvedRubrics.fingerprintSource}` : template);
 
+    const previousPass = kind === "full" && latestBranchCase?.status === "pass" &&
+      latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
+      latestBranchCase.branch === branch && latestBranchCase.worktreePath === worktreePath &&
+      latestBranchCase.planHash === caseBaseRecord.planHash ? latestBranchCase : null;
+    const earlierFindings = previousPass ? store.listFindings(previousPass.caseId)
+      .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(normPath(f.file)!))
+      .slice(0, 12).map(f => ({ source: previousPass.caseId, id: f.findingId, severity: f.severity,
+        status: f.status, file: f.file, line: f.line, claim: f.claim.slice(0, 300) })) : [];
     const priorOpenBlockers = activePrior.filter((f) => f.severity === "blocker").map((f) => ({
       id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
       acceptanceCriteria: f.acceptanceCriteria ?? null, status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld", rulingReason: f.rulingReason,
@@ -637,7 +645,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
           ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath,
           ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
-          ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
+          earlierFindings, ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
           extraGeneratedPaths: trustedGeneratedPaths, glob,
           ...(riskWarnings.length > 0 ? { riskWarnings } : {}),
           ...(resolvedRubrics.renderedSection ? { rubricsSection: resolvedRubrics.renderedSection } : {}),
@@ -751,7 +759,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         ...(session.recoveredFrom ? { recovered_from: session.recoveredFrom } : {}),
         timing_ms: timing.ms, attempts: timing.attempts,
         base_sha: baseSha, sync_fingerprint: syncFingerprint(template, rubricCatalog.docs),
-        review_scope: { kind, priorSha: scope.priorSha, fileCount: scope.fileCount, force: forceReview,
+        review_scope: { kind, earlierCaseId: previousPass?.caseId ?? null, priorSha: scope.priorSha, fileCount: scope.fileCount, force: forceReview,
           baseSource: args.flags.has("base") ? "explicit" : prRef ? "pr" : "default", previousCaseId: latestBranchCase?.caseId ?? null },
         ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
         ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
