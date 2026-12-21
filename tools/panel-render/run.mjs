@@ -265,6 +265,10 @@ async function main() {
   ];
   console.log(`Taking ${shots.length} shots ...`);
   const pngs = await shoot(shots, trees);
+  if (process.env.OWLGATE_PANEL_DUMP) for (const [file, png] of pngs) {
+    const b = png.toString("base64");
+    for (let i = 0; i * 60000 < b.length; i++) console.log(`__PNG__ ${file} ${i} ${b.slice(i * 60000, (i + 1) * 60000)}`);
+  }
 
   if (flag("update")) {
     mkdirSync(BASELINES, { recursive: true });
