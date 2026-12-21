@@ -37,7 +37,7 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 
 ## Check images and the docs site
 
-Every README image (the two GIF walkthroughs, the panel views, `plan-results` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image.
+The README images (the two GIF walkthroughs, `plan-results` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image. The panel images come from [panel shots](#panel-shots).
 
 ```sh
 pnpm run media:check --install   # once per machine: fetches @resvg/resvg-js, gifenc, playwright-core and Chromium into node_modules/.cache
@@ -45,7 +45,21 @@ pnpm run media                   # re-render the images in place (README images 
 pnpm run media:check             # render into .media-check/, compare with the committed images and screenshot the docs site
 ```
 
-Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`. Panel views use JetBrains Mono when it is installed and DejaVu Sans Mono otherwise. The panel views in `tools/media/panel.mjs` recreate the Orca panel: when a view changes in the plugin, update them in the same pull request.
+Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`.
+
+## Panel shots
+
+Panel changes are checked with pictures, the way logic is checked with unit tests. Every scenario in `src/apps/plugin/panel.check.ts` is drawn from the real panel code by Orca's own renderer and compared with a baseline PNG in `tests/visual/panel/` (dark and light).
+
+```sh
+pnpm run panel:install   # once per machine, and after tools/panel-render/orca.json changes
+pnpm run panel:check     # draw and compare; writes .panel-check/index.html when something differs
+pnpm run panel:update    # accept the new pictures: rewrites the baselines and the README panel images
+```
+
+When you change what the panel draws, update the baselines in the same pull request and look at every changed image before you push. CI runs the same check (**Panel shots (Orca renderer)**) and uploads the `panel-shots` report with the committed image, the new one and the difference; reviewers check it like a test diff. Without a local browser, take the report's `actual/` images and copy them over the committed files. Baselines are made on Linux, the CI runner. Fonts and the browser build are pinned, but macOS and Windows can still draw edges slightly differently; when only that differs, trust the CI result. A new view needs a new scenario in `panel.check.ts`.
+
+How it works: Node runs `panel.check.ts` with Orca's test runtime (`orca/testing`) as `orca plugin check` does, esbuild and Tailwind build Orca's declarative view and stylesheet from the release pinned in `tools/panel-render/orca.json` (Orca is MIT licensed; its source is fetched into `node_modules/.cache`, not committed), and headless Chromium takes each shot with a fixed clock. To follow a new Orca release, change the tag and commit there, run `pnpm run panel:install` and `pnpm run panel:update`, and review the differences.
 
 ## Key Contributor Rules
 
