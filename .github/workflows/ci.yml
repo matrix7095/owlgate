@@ -113,8 +113,6 @@ jobs:
         run: pnpm run panel:install
 
       - name: Compare panel shots with the committed baselines
-        env:
-          OWLGATE_PANEL_DUMP: "1"
         run: pnpm run panel:check
 
       - name: Upload the panel shot report

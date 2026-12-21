@@ -205,14 +205,6 @@ async function shoot(shots, trees) {
       await tab.waitForFunction(() => window.__shotReady === true, null, { timeout: 30_000 });
       const error = await tab.evaluate(() => window.__shotError);
       if (error || problems.length) throw new Error(`${shot.file}: ${[error, ...problems].filter(Boolean).join("\n")}`);
-      if (process.env.OWLGATE_PANEL_DUMP && out.size < 2) {
-        console.log("__DOM__", JSON.stringify(await tab.evaluate(() => {
-          const r = document.getElementById("root");
-          const first = r.querySelector("*"); const txt = [...r.querySelectorAll("*")].find((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
-          const cs = (e) => e && (({ color, opacity, visibility, display, fontFamily, fontSize, transform }) => ({ color, opacity, visibility, display, fontFamily, fontSize, transform }))(getComputedStyle(e));
-          return { text: r.innerText.slice(0, 400), html: r.innerHTML.slice(0, 1500), rect: r.getBoundingClientRect(), first: cs(first), txt: cs(txt), txtRect: txt?.getBoundingClientRect(), sheets: document.styleSheets.length, rules: [...document.styleSheets].map((x) => { try { return x.cssRules.length; } catch { return -1; } }) };
-        })));
-      }
       // The panel fills the sidebar's height. Start short, then grow the window until nothing
       // scrolls, so a shot ends under the footer and grows or shrinks with the content.
       let height = 240;
@@ -254,7 +246,7 @@ function report(rows) {
 .row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}img{max-width:100%;border:1px solid #ccc;display:block}
 figure{margin:0}figcaption{font-size:12px;color:#556}</style>
 <h1>OwlGate panel shots</h1><p>${rows.filter((r) => r.status !== "same").length} of ${rows.length} differ from the committed images.
-Accept them with <code>pnpm run panel:update</code>, or copy <code>actual/</code> over the committed files.</p>
+Accept them with <code>pnpm run panel:update</code>, or copy <code>actual/</code> over the committed files. The README panel images this change would draw are in <code>readme/</code>.</p>
 ${rows.filter((r) => r.status !== "same").map((r) => `<h2>${r.file} — ${r.status}${r.note ? ` (${r.note})` : ""}</h2>
 <div class="row"><figure><figcaption>committed</figcaption>${img(r.status === "new" ? null : `before/${r.file}`)}</figure>
 <figure><figcaption>this change</figcaption>${img(`actual/${r.file}`)}</figure>
@@ -289,10 +281,7 @@ async function main() {
   ];
   console.log(`Taking ${shots.length} shots ...`);
   const pngs = await shoot(shots, trees);
-  if (process.env.OWLGATE_PANEL_DUMP) for (const [file, png] of pngs) {
-    const b = png.toString("base64");
-    for (let i = 0; i * 60000 < b.length; i++) console.log(`__PNG__ ${file} ${i} ${b.slice(i * 60000, (i + 1) * 60000)}`);
-  }
+
 
   if (flag("update")) {
     mkdirSync(BASELINES, { recursive: true });
