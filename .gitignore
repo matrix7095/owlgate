@@ -4,6 +4,7 @@ dist/
 coverage/
 reports/
 .media-check/
+.panel-check/
 .stryker-tmp/
 *.tsbuildinfo
 *.tgz

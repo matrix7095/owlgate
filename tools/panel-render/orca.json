@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/stablyai/orca.git",
+  "tag": "v1.4.316",
+  "commit": "2c4d6387ff75d332e5c5189f6b1e575cd877dfef",
+  "license": "MIT",
+  "paths": [
+    "/LICENSE",
+    "/pnpm-lock.yaml",
+    "/resources/plugins/declarative/",
+    "/src/renderer/src/",
+    "/src/shared/"
+  ],
+  "lockedDependencies": [
+    "react", "react-dom", "radix-ui", "class-variance-authority", "clsx", "tailwind-merge", "lucide-react",
+    "@tanstack/react-virtual", "i18next", "react-i18next", "zod", "@pierre/highlights", "tailwindcss", "tw-animate-css"
+  ],
+  "toolDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "@fontsource/noto-sans-sc": "5.3.2",
+    "playwright-core": "1.66.1",
+    "pngjs": "7.0.0",
+    "pixelmatch": "8.0.0"
+  }
+}
