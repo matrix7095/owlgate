@@ -17,7 +17,7 @@ const required = [
   "policy/default.yaml", "policy/l2-rules.yaml", "prompts/oracle-plan.md", "prompts/reviewer.md",
   "skills/owlgate/SKILL.md", "skills/owlgate/examples/plan.md", "skills/owlgate/examples/options.yaml",
   "skills/owlgate/examples/rubrics/api-compatibility.md", "skills/owlgate/examples/rubrics/editor-save.md",
-  "README.md", "README.zh-CN.md", "docs/guide/agent-workflow.md", "docs/guide/agent-workflow.zh-CN.md",
+  "README.md", "README.zh-CN.md", "docs/guide/usage.md", "docs/guide/usage.zh-CN.md", "docs/guide/agent-workflow.md", "docs/guide/agent-workflow.zh-CN.md",
   "docs/protocol.md", "docs/media/host.png", "docs/media/host-zh.png", "SECURITY.md",
   "bin/owlgate-worker.bundle.mjs", "bin/owlgate.bundle.mjs", "orca-plugin.json",
 ];

@@ -32,7 +32,9 @@ function render(md, source) {
 }
 for (const zh of [false,true]) {
   const tr = (en, cn) => zh ? cn : en;
-  const source = tr('README.md','README.zh-CN.md');
+  // The README is a short landing page: its overview paragraph heads the site; every section comes from the usage guide.
+  const readmeSource = tr('README.md','README.zh-CN.md');
+  const source = tr('docs/guide/usage.md','docs/guide/usage.zh-CN.md');
   const readme = read(source);
   const entry = tr('docs/guide/agent-workflow.md','docs/guide/agent-workflow.zh-CN.md');
   const workflow = read(entry);
@@ -59,20 +61,20 @@ for (const zh of [false,true]) {
     ['review',tr('Ask another agent to check the committed diff.','请另一位 Agent 检查提交并复审修复结果。'),'owlgate review'],
     ['overnight',tr('Let routine choices proceed within limits you set.','授权范围内的小选择交给 Oracle，高风险决定留给你。'),'owlgate oracle decide'],
   ];
-  const summary = readme.split(/\r?\n\r?\n/).find(p => p.startsWith('OwlGate '));
-  if (!summary) throw Error("Missing OwlGate overview in "+source);
+  const summary = read(readmeSource).split(/\r?\n\r?\n/).find(p => p.startsWith('OwlGate '));
+  if (!summary) throw Error("Missing OwlGate overview in "+readmeSource);
   const hero = '<main><div class="hero"><div><h1>'+tr('Less supervision.<br><strong>More progress.</strong>','少些盯守，<br><strong>多些进展。</strong>')+'</h1>'+
-    render(summary,source)+'<div class="actions">'+link('start',tr('Get started →','快速开始 →'))+link('agents',tr('For agents','给 Agent 的指引'))+'</div></div>'+
+    render(summary,readmeSource)+'<div class="actions">'+link('start',tr('Get started →','快速开始 →'))+link('agents',tr('For agents','给 Agent 的指引'))+'</div></div>'+
     '<figure><img src="media/host'+suffix+'.png" alt="'+tr('Three worktrees with one needing attention','三个工作区中有一个需要人工处理')+'"><figcaption>'+
     tr('Orca example · Three worktrees, one needs you.','Orca 演示数据 · 三个工作区，只有一个需要你。')+'</figcaption></figure></div>'+
     '<div class="routes">'+cards.map(([key,desc,cmd])=>'<a href="'+file(key)+'"><h2>'+titles[key]+' ↗</h2><p>'+desc+'</p><code>'+cmd+'</code></a>').join('')+'</div>'+
     '<div class="intro"><h2>'+tr('Try a preview first','先试跑一次')+'</h2>'+preview+'</div></main>';
   const content = {
     start:body(tr('Quick Start','快速开始'))+'<h2 id="'+tr('orca-plugin-panel','orca-插件面板')+'">'+tr('Orca sidebar','Orca 侧栏')+'</h2>'+render(section(readme,'## '+tr('Orca Plugin Panel','Orca 插件面板')).split('<details>')[0],source),
-    plan:warning+example(1,tr('Plan review before coding','方案审核'))+render('![' + tr('Four plan review answers: APPROVE, REVISE, ASK_OWNER and CONFIRM','方案审核的四种答复：APPROVE、REVISE、ASK_OWNER 和 CONFIRM') + '](./docs/media/plan-results'+suffix+'.png)',source)+'<h2>plan.md</h2>'+render('\n\n~~~md\n'+read('skills/owlgate/examples/plan.md')+'~~~',entry),
+    plan:warning+example(1,tr('Plan review before coding','方案审核'))+render('![' + tr('Four plan review answers: APPROVE, REVISE, ASK_OWNER and CONFIRM','方案审核的四种答复：APPROVE、REVISE、ASK_OWNER 和 CONFIRM') + '](./docs/media/plan-results'+suffix+'.png)',readmeSource)+'<h2>plan.md</h2>'+render('\n\n~~~md\n'+read('skills/owlgate/examples/plan.md')+'~~~',entry),
     review:example(2,tr('Pre-push code review','推送前代码审查')) + '<p>'+link('models',titles.models)+'</p>',
     overnight:warning+example(3,tr('Overnight delegation when a choice comes up','夜间智能托管'))+'<h2>options.yaml</h2>'+render('\n\n~~~yaml\n'+read('skills/owlgate/examples/options.yaml')+'~~~',entry),
-    models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',source)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
+    models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',readmeSource)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
     scope:body(tr('Keep work within project scope','让改动符合项目定位'))+render(section(workflow,'## '+tr('Project scope','项目定位'),'## '+tr('Required plan evidence','需要方案的路径')),entry),
     agents:body(tr('Give your agent a starting point','给 Agent 一个起点'))+preview,
     cli:body(tr('CLI reference','命令索引')).replace('<details>','<details open>'),

@@ -30,7 +30,9 @@ describe("tools/showcase-sync", () => {
       "npm install -g owlgate",
       "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
     ]);
-    const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(readme);
+    // The README keeps the install lines; the step-by-step commands live in its usage guide.
+    const guide = readFileSync(join(process.cwd(), file === "README.md" ? "docs/guide/usage.md" : "docs/guide/usage.zh-CN.md"), "utf8");
+    const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(guide);
     const examples = block?.[1]?.split(/\r?\n/).filter((line) => line.startsWith("owlgate ")) ?? [];
     expect(examples).toEqual(["owlgate init", "owlgate doctor", "owlgate policy test", "owlgate review", "owlgate why HEAD"]);
     for (const line of examples) {

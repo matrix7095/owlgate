@@ -165,6 +165,8 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       getCommandKnownFlags,
       readmeEn: readFileSync(join(root, "README.md"), "utf8"),
       readmeZh: readFileSync(join(root, "README.zh-CN.md"), "utf8"),
+      usageEn: readFileSync(join(root, "docs/guide/usage.md"), "utf8"),
+      usageZh: readFileSync(join(root, "docs/guide/usage.zh-CN.md"), "utf8"),
       skillDoc: readFileSync(join(root, "skills/owlgate/SKILL.md"), "utf8"),
       manifest,
       iconPng: readFileSync(join(root, String(manifest.icon))),
