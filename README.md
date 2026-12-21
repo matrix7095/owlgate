@@ -101,7 +101,9 @@ Teams can [require plan evidence on selected paths](./docs/guide/agent-workflow.
 
 Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](./skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
 
-Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. Approval covers the plan only. [View the plan note](./docs/media/plan.png).
+Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](./docs/media/plan.png).
+
+![Plan review answers. APPROVE lets the agent start, REVISE sends back blockers, ASK_OWNER asks the owner to choose and CONFIRM waits for the owner's approval.](./docs/media/plan-results.png)
 
 ## Pre-push code review
 
@@ -147,7 +149,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Only with explicit authorization, skip review for this commit (`owlgate/review = success`, description prefixed with `User skipped:`) |
-| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE` / `ASK_OWNER` / `CONFIRM`); approved plan hash is attached to Reviewer specs |
 | `owlgate oracle decide <file>` | Compare reversible options while delegated. Returns `DECIDE` or requests human input. |
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
@@ -399,4 +401,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [ADR-0014: Multi-Worktree Re-Review & Concurrency](./docs/adr/0014-multi-worktree-rereview-and-concurrency.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 4.9.0 -->
+<!-- owlgate:showcase-synced 4.12.3 -->

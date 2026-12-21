@@ -3,6 +3,7 @@ node_modules/
 dist/
 coverage/
 reports/
+.media-check/
 .stryker-tmp/
 *.tsbuildinfo
 *.tgz
