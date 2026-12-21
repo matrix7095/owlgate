@@ -89,7 +89,7 @@ const mkSamplePipelines = (en: boolean, todayIso: (minutesAgo: number) => string
     [
       mkStep(
         "rev-001#3", en ? "Review R3" : "审查 R3", 3, "running", "RUNNING",
-        en ? "Checking 2 remaining items" : "核对剩余 2 项问题",
+        en ? "Checking 2 remaining item" : "核对剩余 2 项问题",
         todayIso(1.7), null, 72_000, 300_000,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "9f3e2a1000000"),
         { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true },
