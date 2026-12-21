@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.13.0
+
+### Minor Changes
+
+- ad95d2a: Publish a verified PASS without starting a new review with `owlgate review --sync-only`. Show review history, worker status and timing more clearly.
+
 ## 4.12.9
 
 ### Patch Changes
