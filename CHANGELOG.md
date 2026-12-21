@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.12.5
+
+### Patch Changes
+
+- db1467d: Redraw the README walkthrough GIFs and panel views in code at 2x, so every showcase image renders through `pnpm run media` and shows the current version.
+
 ## 4.12.4
 
 ### Patch Changes
