@@ -87,6 +87,42 @@ jobs:
           pnpm run build:shipped
           git diff --exit-code bin/owlgate.bundle.mjs bin/owlgate-worker.bundle.mjs
 
+  panel-shots:
+    name: Panel shots (Orca renderer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Orca's renderer and the shot toolchain
+        run: pnpm run panel:install
+
+      - name: Compare panel shots with the committed baselines
+        run: pnpm run panel:check
+
+      - name: Upload the panel shot report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: panel-shots
+          path: .panel-check/
+          if-no-files-found: ignore
+
   pr-governance:
     name: PR Governance (ADR & Changeset)
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'

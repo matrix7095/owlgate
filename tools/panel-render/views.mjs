@@ -1,0 +1,31 @@
+import { readFileSync } from "node:fs";
+
+// README and docs-site panel images: the same scenarios as the baselines, drawn at 2x in the dark
+// theme, with the presses that open the view each image shows. `pnpm run panel:update` redraws them.
+// They are not compared in CI, so a release (which bumps the version they show) never fails the check.
+const view = (out, scenario, press) => ({ out, scenario, acts: press ? [{ press }] : [] });
+const step = (label) => ({ type: "ListItem", text: { re: `▸ ${label}` } });
+
+export const README_VIEWS = [
+  view("docs/media/host.png", "timeline_host_en"),
+  view("docs/media/host-zh.png", "timeline_host"),
+  view("docs/media/attention.png", "timeline_host_en", { type: "Button", text: { re: "^Needs attention" } }),
+  view("docs/media/attention-zh.png", "timeline_host", { type: "Button", text: { re: "^待处理" } }),
+  view("docs/media/plan.png", "timeline_worktree_en", step("Plan")),
+  view("docs/media/plan-zh.png", "timeline_worktree", step("方案")),
+  view("docs/media/fix.png", "timeline_worktree_en", step("Review R2")),
+  view("docs/media/fix-zh.png", "timeline_worktree", step("审查 R2")),
+  view("docs/media/lease.png", "lease_drawer_en"),
+  view("docs/media/lease-zh.png", "lease_drawer"),
+  view("docs/media/policy.png", "settings_policy_en"),
+  view("docs/media/policy-zh.png", "settings_policy"),
+];
+
+// The showcase shows the current release and the demo model name the README story uses.
+const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+export const SHOWCASE_NAMES = {
+  "claude-opus-5-5": "fable-5-2",
+  "opus-5-5": "fable-5-2",
+  "Claude Opus 5.5": "Fable 5.2",
+  "v1.10.5": `v${version}`,
+};

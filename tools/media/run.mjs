@@ -6,9 +6,9 @@
 //
 // Options: --install (fetch the toolchain once), --site-baseline <url> (default: the live Pages site), --no-site.
 // The toolchain (@resvg/resvg-js, gifenc, playwright-core and its Chromium) is not a project dependency. --install puts
-// it in node_modules/.cache/owlgate-media. Fonts come from the system: Inter for the scenes, JetBrains Mono for the
-// panel views (DejaVu Sans Mono is the fallback) and a CJK font with a bold face for Chinese (PingFang SC, Microsoft
-// YaHei or Noto Sans CJK SC are found automatically). Add font folders with OWLGATE_FONT_DIRS (path-delimiter list).
+// it in node_modules/.cache/owlgate-media. Fonts come from the system: Inter for the scenes, JetBrains Mono for code
+// (DejaVu Sans Mono is the fallback) and a CJK font with a bold face for Chinese (PingFang SC, Microsoft YaHei or
+// Noto Sans CJK SC are found automatically). Add font folders with OWLGATE_FONT_DIRS (path-delimiter list).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +20,6 @@ import { coverSvg } from "./cover.mjs";
 import { delegationDemo, reviewDemo } from "./demos.mjs";
 import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
-import { PANEL_VIEWS, panelSvg } from "./panel.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -32,7 +31,8 @@ const option = (name, fallback) => { const i = args.indexOf(`--${name}`); return
 
 // Each source renders to one committed image. README images are drawn at 2x for sharp text on high-density screens.
 // The catalog cover must stay exactly 1600 x 1000 (docs/design/identity.md), so it renders at 1x.
-// A source with `frames` is an animated GIF; the others are PNGs.
+// A source with `frames` is an animated GIF; the others are PNGs. The panel images (host, attention,
+// plan, fix, lease, policy) come from the real panel code: see tools/panel-render and `pnpm run panel:update`.
 const bilingual = (name, make) => [
   { out: `docs/media/${name}`, lang: "en" },
   { out: `docs/media/${name.replace(/\.(png|gif)$/, "-zh.$1")}`, lang: "zh-CN" },
@@ -40,7 +40,6 @@ const bilingual = (name, make) => [
 export const SOURCES = [
   ...bilingual("review.gif", (lang) => ({ frames: () => reviewDemo(lang) })),
   ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
-  ...PANEL_VIEWS.flatMap((view) => bilingual(`${view}.png`, (lang) => ({ svg: () => panelSvg(view, lang) }))),
   ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
   ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
