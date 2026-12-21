@@ -9900,9 +9900,11 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_list_step_aria: ["Step {label}", "\u6B65\u9AA4 {label}"],
   timeline_next_arbitrate: ["Review the rulings and resolve remaining disputes.", "\u8BF7\u67E5\u770B\u88C1\u51B3\uFF0C\u786E\u8BA4\u4ECD\u6709\u4E89\u8BAE\u7684\u95EE\u9898\u3002"],
   timeline_next_blockers: ["Review the remaining findings and decide how to fix them.", "\u8BF7\u6838\u5BF9\u5269\u4F59\u95EE\u9898\uFF0C\u51B3\u5B9A\u5982\u4F55\u4FEE\u590D\u3002"],
+  timeline_next_confirm: ["The plan awaits your confirmation. Reply in the original conversation to continue or request changes.", "\u65B9\u6848\u5F85\u4F60\u786E\u8BA4\u3002\u8BF7\u5728\u539F\u5BF9\u8BDD\u4E2D\u56DE\u590D\u662F\u5426\u7EE7\u7EED\u3002"],
   timeline_next_decide: ["Review the options and choose one manually.", "\u8BF7\u67E5\u770B\u5019\u9009\u65B9\u6848\uFF0C\u518D\u624B\u52A8\u9009\u62E9\u3002"],
   timeline_next_invalid: ["Check the review log for an invalid response.", "\u672C\u8F6E\u7ED3\u8BBA\u65E0\u6548\uFF0C\u8BF7\u68C0\u67E5\u5BA1\u67E5\u8BB0\u5F55\u3002"],
   timeline_next_l2_block: ["Blocked by L2 policy: {detail}", "\u547D\u4E2D L2 \u7EA2\u7EBF\uFF1A{detail}"],
+  timeline_next_owner: ["The plan needs a decision. Review the options in the original conversation.", "\u65B9\u6848\u6709\u5F85\u51B3\u95EE\u9898\u3002\u8BF7\u5728\u539F\u5BF9\u8BDD\u4E2D\u67E5\u770B\u9009\u9879\u5E76\u51B3\u5B9A\u3002"],
   timeline_next_plan: ["Read the plan and feedback before revising.", "\u8BF7\u67E5\u770B\u65B9\u6848\u548C\u8BC4\u5BA1\u610F\u89C1\uFF0C\u518D\u51B3\u5B9A\u5982\u4F55\u4FEE\u6539\u3002"],
   timeline_next_question: ["Reply to the reviewer\u2019s question in the terminal.", "\u5BA1\u67E5\u5458\u6709\u95EE\u9898\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u56DE\u590D\u3002"],
   timeline_next_question_no_handle: ["Check the reviewer\u2019s question in Orca.", "\u8BF7\u5728 Orca \u4E2D\u67E5\u770B\u5BA1\u67E5\u5458\u7684\u95EE\u9898\u3002"],
@@ -10125,7 +10127,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.12.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.12.8", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -22224,7 +22226,7 @@ function registerNavigationAndEventHandlers(ctx) {
         ...evState ? { state: evState } : {},
         ...evTerminalId ? { terminalId: evTerminalId } : {},
         ...evSessionId ? { sessionId: evSessionId } : {}
-      }), ctx.orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "done") && ctx.snapshots.schedulePairedBackgroundStatusRefresh(ctx.state.activeHostId)));
+      }), ctx.orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "waiting" || evState === "done") && ctx.snapshots.schedulePairedBackgroundStatusRefresh(ctx.state.activeHostId)));
     }, ctx.deps.agentDebounceMs ?? AGENT_DEBOUNCE_MS), unrefTimer(ctx.state.agentStatusTimer));
   })), ctx.trackDisposable(ctx.orca.events?.on("workspace.created", (raw) => {
     if (ctx.state.workerDisposed) return;
