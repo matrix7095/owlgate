@@ -20,8 +20,14 @@ async function main(): Promise<void> {
   const host = document.getElementById('root')!
   host.style.width = `${width}px`
   createRoot(host).render(<PluginDeclarativeView tree={tree} onEvent={ignore} onLoadImage={loadImage} />)
+  // React commits asynchronously (and lazy parts suspend first): wait until something is drawn.
+  const started = performance.now()
+  while (!host.querySelector('*')) {
+    if (performance.now() - started > 15_000) throw new Error('the view drew nothing within 15 s')
+    await new Promise((r) => setTimeout(r, 50))
+  }
   await document.fonts.ready
-  // Two frames: React commits, then images and layout settle.
+  // Two frames: images start loading and layout settles.
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
   await Promise.all([...document.images].map((img) => (img.complete ? null : new Promise((r) => { img.onload = img.onerror = r }))))
   window.__shotReady = true
