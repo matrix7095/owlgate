@@ -37,9 +37,10 @@ const NOW = "2026-03-10T06:30:00Z";
 const THEMES = ["dark", "light"];
 const WIDTH = 480;
 // A pixel counts as changed past pixelmatch's colour threshold; anti-aliased edges are ignored.
-// A shot fails when more than MAX_CHANGED_RATIO of its pixels change, which a one-word edit exceeds.
+// Shots from the same runner are identical, so a shot fails once more than a few pixels change:
+// even a one-letter edit changes dozens.
 const PIXEL_THRESHOLD = 0.1;
-const MAX_CHANGED_RATIO = 0.0002;
+const MAX_CHANGED_PIXELS = 4;
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
@@ -233,10 +234,9 @@ function compare(file, actual) {
   }
   const diff = new PNG({ width: after.width, height: after.height });
   const changed = cacheRequire()("pixelmatch").default(before.data, after.data, diff.data, after.width, after.height, { threshold: PIXEL_THRESHOLD });
-  const ratio = changed / (after.width * after.height);
-  return ratio > MAX_CHANGED_RATIO
-    ? { status: "changed", note: `${changed} px (${(ratio * 100).toFixed(3)}%) changed`, diff: PNG.sync.write(diff) }
-    : { status: "same" };
+  return changed > MAX_CHANGED_PIXELS
+    ? { status: "changed", note: `${changed} px changed`, diff: PNG.sync.write(diff) }
+    : { status: "same", note: changed ? `${changed} px within tolerance` : undefined };
 }
 
 function report(rows) {
@@ -317,6 +317,7 @@ async function main() {
   const stale = only ? [] : committed.filter((f) => !pngs.has(f));
   for (const f of stale) rows.push({ file: f, status: "removed", note: "no scenario draws it any more" });
   report(rows);
+  for (const r of rows.filter((x) => x.status === "same" && x.note)) console.log(`same     ${r.file}  ${r.note}`);
   const bad = rows.filter((r) => r.status !== "same");
   for (const r of bad) console.log(`${r.status.padEnd(8)} ${r.file}${r.note ? `  ${r.note}` : ""}`);
   console.log(`${rows.length - bad.length} of ${rows.length} panel shots match. Report: .panel-check/index.html`);
