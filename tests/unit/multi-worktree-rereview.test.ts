@@ -179,6 +179,25 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       expect(r1.plainText).not.toMatch(/ready to push|ready to merge|mergeable/i);
       const firstCaseId = String(r1.output.data?.["caseId"]);
 
+      const headSha = String(r1.output.data?.["headSha"]);
+      const baseSha = execFileSync("git", ["rev-parse", "main"], { cwd: dir, encoding: "utf8" }).trim();
+      const publish = vi.fn(forge.setCommitStatus);
+      const sync = { ...ctx, forge: { ...forge, setCommitStatus: publish, getPullRequest: async (n: string) =>
+        n === "7" ? { number: n, headSha, baseSha, baseBranch: "main", state: "open" as const } : null } };
+      const syncArgs = ["review", "--sync-only", "--json"];
+      for (const flags of [[], ["--base", "main"], ["--pr", "7"]]) {
+        const res = await runCli([...syncArgs, ...flags], sync);
+        expect(res.output).toMatchObject({ ok: true, data: { caseId: firstCaseId, alreadyPassed: true, round: 1, forgeStatus: { written: true } } });
+      }
+      for (const flags of [["--pr", "8"], ["--base", "HEAD"], ["--force"], ["--skip", "--reason", "no"], ["--base"], ["--pr", "7", "--base", "main"]]) {
+        expect((await runCli([...syncArgs, ...flags], sync)).exitCode).toBe(2);
+      }
+      expect((await runCli(syncArgs, { ...sync, cliVersion: "different" })).output.error?.code).toBe("SYNC_UNAVAILABLE");
+      expect(publish).toHaveBeenCalledTimes(3);
+      publish.mockResolvedValueOnce({ ok: false });
+      expect((await runCli(syncArgs, sync)).output.error?.code).toBe("SYNC_PUBLISH_FAILED");
+      expect(listModelsCalls).toBe(1);
+
       // Advance main on unrelated file and merge.
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "other.ts"), "export const b = 1;\n", "utf8");
@@ -187,6 +206,8 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       execFileSync("git", ["checkout", "feat/fold"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
 
+      expect((await runCli(syncArgs, sync)).output.error?.code).toBe("SYNC_UNAVAILABLE");
+      expect(publish).toHaveBeenCalledTimes(4);
       const rCarry = await runCli(["review", "--json"], ctx);
       expect(rCarry.exitCode).toBe(0);
       expect(rCarry.output.data?.["carriedForward"]).toBe(true);

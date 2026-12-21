@@ -50,7 +50,7 @@ export function withSkipFooter(lines: readonly string[], recovery: string): stri
 export function publishNote(status: { readonly written: boolean; readonly kind: string }): string {
   if (status.written) return "\nCommit status published.";
   return status.kind === "generic-git" ? "\nCommit status unavailable for this remote."
-    : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then rerun `owlgate review` on the same commit.";
+    : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
 export function whyCommand(caseId: unknown): string | undefined {

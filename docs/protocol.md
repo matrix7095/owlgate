@@ -12,6 +12,12 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
 | `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | ASK_OWNER`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
+### Publishing a missing status
+
+Check that `owlgate review --help` lists `--sync-only` before use. Older clients ignore unknown flags. After pushing a reviewed commit, use `owlgate review --sync-only --json` with the same comparison base. Supply either `--base <ref>` or a numeric `--pr <n>` if needed. PR sync requires an open PR at HEAD with a verifiable target SHA available locally. A successful sync returns `alreadyPassed: true`, the original case and round, and `forgeStatus.written: true`. It does not start a worker or add a round.
+
+A missing or stale PASS, including a legacy round without a matching policy fingerprint, fails with `SYNC_UNAVAILABLE` (exit 2). Check `error.details.reason` and inspect the case. Human decisions still stop publication. A platform write failure returns `SYNC_PUBLISH_FAILED` (exit 10). Check platform access before retrying. A sync cannot force or skip a review.
+
 ### Doctor protection check
 
 `doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing or incomplete GitHub requirement or an unverified publisher restriction sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).

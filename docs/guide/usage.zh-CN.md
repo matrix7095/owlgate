@@ -129,6 +129,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 |---|---|
 | `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
 | `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
+| `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 仅经用户明确授权时跳过当前提交的审查（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
 | `owlgate oracle plan <file> [--note <rationale>] [--force]` | 编码前方案评审（`APPROVE` / `REVISE` / `ASK_OWNER` / `CONFIRM`），记录方案哈希并在审查时附给 Reviewer |
