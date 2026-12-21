@@ -128,6 +128,24 @@ it("serializes matching plans and only recovers the same pinned plan and success
   } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+it("reports verdict-only percentiles separately from interruptions, versions and recovered results", () => {
+  const store = new SqliteV1Store(":memory:");
+  try {
+    store.upsertCase(first);
+    const startedAt = "2026-01-01T00:00:00Z";
+    for (const [i, ms] of [300, 100, 200, 800, 900, 400].entries()) {
+      store.upsertRound({ ...round, round: i + 1, startedAt, endedAt: new Date(Date.parse(startedAt) + ms).toISOString(),
+        cliVersion: i === 5 ? "v2" : "v1", reason: i === 3 ? "test [coordinator interrupted]" : "test",
+        result: i === 3 ? null : JSON.stringify({ verdict: "PASS", recovered_from: i === 4 ? "old" : null }) });
+    }
+    const { activity } = summarizeActivity(store.reportActivity("2020-01-01"), false);
+    expect(activity.performance).toMatchObject([
+      { kind: "review", version: "v1", timedRounds: 3, medianMs: 200, p90Ms: 300, interrupted: 1, recovered: 1 },
+      { version: "v2", timedRounds: 1, medianMs: 400 },
+    ]);
+  } finally { store.close(); }
+});
+
 it("separates recovery, repeat attempts, missing phases and publication in reports", () => {
   const store = new SqliteV1Store(":memory:");
   try {

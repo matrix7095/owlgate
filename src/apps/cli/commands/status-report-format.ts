@@ -204,6 +204,7 @@ export function formatReportPlainText(summary: ReportSummaryData, warnings: read
     ...activity.timings.map(t => `  · ${t.phase} · ${t.samples ? (t.totalMs / t.samples / 1000).toFixed(2) + "s average" : "unknown"} · ${t.samples} timed rounds`),
     ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
     ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),
+    ...activity.performance.map(g => `  · ${g.kind} ${g.version} ${g.model} · files ${g.files} · ${g.timedRounds}/${g.rounds} timed · median ${g.medianMs === null ? "unknown" : (g.medianMs / 1000).toFixed(1) + "s"} · P90 ${g.p90Ms === null ? "unknown" : (g.p90Ms / 1000).toFixed(1) + "s"} · ${g.interrupted} interrupted · ${g.recovered} recovered · ${g.repeatedSnapshot} repeated snapshots${g.kind === "arbitrate" ? " · " + g.upheld + " upheld / " + g.overruled + " overruled" : ""}`),
     ...(usage ? [
       `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions · ${usage.matchedPercent === null ? "unknown" : usage.matchedPercent + "%"} of identified sessions`,
       ...usage.models.map((m) => `  · ${m.model} · ${m.tokens} tokens across ${m.sessions} sessions`),

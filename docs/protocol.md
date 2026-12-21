@@ -18,6 +18,10 @@ Check that `owlgate review --help` lists `--sync-only` before use. Older clients
 
 A missing or stale PASS, including a legacy round without a matching policy fingerprint, fails with `SYNC_UNAVAILABLE` (exit 2). Check `error.details.reason` and inspect the case. Human decisions still stop publication. A platform write failure returns `SYNC_PUBLISH_FAILED` (exit 10). Check platform access before retrying. A sync cannot force or skip a review.
 
+### Performance samples
+
+`report --json` groups `activity.performance` by agent/model, CLI version, task kind and reviewed file count (0–5, 6–20, 21+, unknown). Review timing uses completed PASS/BLOCK rounds. Oracle timing uses completed decisions. The median averages the middle pair and P90 uses nearest rank. Skips, carried results and recovered conclusions do not add timing samples. Recovery counts refer to the receiving case. Interruption counts refer to the original round. Repeated snapshots include intentional full reviews, so the count alone does not measure waste. Arbitration rulings describe the arbitrator's sample only.
+
 ### Doctor protection check
 
 `doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing or incomplete GitHub requirement or an unverified publisher restriction sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
