@@ -565,7 +565,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     progress(`${scope.reason} ${scope.fileCount} file(s) in the diff.`);
     if (riskWarnings.length > 0) progress(`High-risk review warning (${risk.tier}): ${formatRiskMatchesCompact(riskWarnings)}`);
     progress(trackingLine(caseId));
-    const workerTitle = formatWorkerTerminalTitle("review", round);
+    const workerTitle = formatWorkerTerminalTitle("review", round, undefined, repo);
       const retainReviewer = async (dispatchId: string) => {
         if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
           progress("Orca could not keep the reviewer tab open. A later review may start a new session.");
@@ -681,7 +681,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
             runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
           });
         } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {
-          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
+          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
         }
         return failReview(fail.code, fail.message, fail.exitCode, fail.details);
       }
@@ -753,7 +753,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
-        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
+        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
         return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, ...riskWarningJsonFields, forgeStatus }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);
       }
 
