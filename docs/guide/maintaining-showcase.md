@@ -1,6 +1,6 @@
 # Maintaining Showcase Docs & Orca Plugin Assets
 
-This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
+This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, the usage guides (`docs/guide/usage.md`, `usage.zh-CN.md`), `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
 
 Follow the [identity guide](../design/identity.md). Name plan review, pre-push code review and overnight delegation in the first screen. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
 
@@ -19,7 +19,7 @@ Keep `npm install -g owlgate` as the first installation option. The release scri
 
 ## Agent Sync Procedure
 
-Run `pnpm run docs:build` to check both [site languages](../site/README.md). The Pages build reads the two READMEs, both workflow guides, and the packaged Skill examples. When renaming headings, update the builder in the same PR.
+Run `pnpm run docs:build` to check both [site languages](../site/README.md). The Pages build reads the overview paragraph of the two READMEs, the two usage guides, both workflow guides, and the packaged Skill examples. When renaming headings, update the builder in the same PR.
 
 1. **Inspect capability delta**:
    ```bash
@@ -31,7 +31,8 @@ Run `pnpm run docs:build` to check both [site languages](../site/README.md). The
    - Match GitHub About, package and catalog descriptions and the Skill description to the same three tasks. Change repository settings only when authorized. Preserve the `orca-plugin` topic for [community catalog discovery](https://github.com/stablyai/orca-community-plugins).
    - Check both [English](agent-workflow.md) and [Chinese](agent-workflow.zh-CN.md) workflows against the packaged inputs in `skills/owlgate/examples/`. Distinguish example configurations from real PR data. Link to a merged case and state which claims rely on local records.
    - Keep the English `review.gif`, `delegation.gif`, `host.png`, `model-routing.png` and `plan-results.png` and their Chinese `-zh` counterparts in `docs/media/`. The scenes and the cover are drawn in code under `tools/media/` (one shared kit in `owl.mjs`, the two GIF walkthroughs in `demos.mjs`): edit the copy there, run `pnpm run media` to re-render them and `pnpm run media:check` to compare them with the committed images and screenshot the docs site (see [Check images and the docs site](../../CONTRIBUTING.md#check-images-and-the-docs-site)). The panel images (`host`, `attention`, `plan`, `fix`, `lease`, `policy`) are drawn from the real panel code by Orca's renderer: `pnpm run panel:update` redraws them with the baselines (see [Panel shots](../../CONTRIBUTING.md#panel-shots)); which scenario and press each one shows is in `tools/panel-render/views.mjs`. Use a standalone Markdown image with localized alt text and a relative `./docs/media/` path. Stage new media before `pnpm run docs:check`. Read each scene at README width and make the surrounding prose useful without motion.
-   - Ensure every command in `src/apps/cli/dispatch.ts` (`CLI_COMMANDS`) is documented accurately in both `README.md` and `README.zh-CN.md`.
+   - Keep each README a short landing page ([identity rules](../design/identity.md#visual-sources)); detail goes in the usage guide of the same language.
+   - Ensure every command in `src/apps/cli/dispatch.ts` (`CLI_COMMANDS`) is documented accurately in each README or its usage guide (the CLI reference lives in the guide).
    - Keep `README.md` strictly English (only the top `> [中文文档](./README.zh-CN.md)` link may contain CJK characters).
    - Update the Orca Plugin Panel section and `orca-plugin.json` (`description`, `cover.alt`) if panel views, settings, or host capabilities changed.
    - Update the bottom watermark in `README.md` to match the current `package.json` `version`:

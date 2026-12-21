@@ -63,6 +63,9 @@ export interface DocsConsistencyInput {
   readonly getCommandKnownFlags?: (command: string, subcommand?: string) => readonly string[];
   readonly readmeEn: string;
   readonly readmeZh: string;
+  /** docs/guide/usage(.zh-CN).md: the README is a short landing page and links here for the rest. */
+  readonly usageEn?: string;
+  readonly usageZh?: string;
   readonly skillDoc?: string;
   readonly manifest: {
     readonly description?: unknown;
@@ -309,9 +312,10 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     errors.push("CLI_COMMANDS registry is empty.");
   }
 
+  // Each README and its usage guide together must document every command.
   for (const [label, content] of [
-    ["README.md", input.readmeEn],
-    ["README.zh-CN.md", input.readmeZh],
+    [input.usageEn === undefined ? "README.md" : "README.md + docs/guide/usage.md", input.readmeEn + "\n" + (input.usageEn ?? "")],
+    [input.usageZh === undefined ? "README.zh-CN.md" : "README.zh-CN.md + docs/guide/usage.zh-CN.md", input.readmeZh + "\n" + (input.usageZh ?? "")],
   ] as const) {
     for (const cmd of input.cliCommands) {
       const documentedRe = new RegExp("`owlgate\\s+" + escapeRegExp(cmd) + "(?:\\s|`)", "m");
@@ -331,6 +335,8 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     const flagDocs: Array<readonly [string, string, boolean]> = [
       ["README.md", input.readmeEn, false],
       ["README.zh-CN.md", input.readmeZh, false],
+      ...(input.usageEn !== undefined ? [["docs/guide/usage.md", input.usageEn, false] as const] : []),
+      ...(input.usageZh !== undefined ? [["docs/guide/usage.zh-CN.md", input.usageZh, false] as const] : []),
       ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
     ];
     for (const [label, content, checkUnknownCmd] of flagDocs) {
@@ -358,20 +364,30 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   if (input.guides) {
-    for (const [name, text, suffix] of [
-      ["README.md", input.readmeEn, ""],
-      ["README.zh-CN.md", input.readmeZh, "-zh"],
+    // The README shows the two walkthroughs; the Host view and model routing may live in the usage guide.
+    // Guide links (../media/, ../../skills/) are read as repository paths.
+    const fromGuide = (text: string) => text.replaceAll("](../media/", "](./docs/media/").replaceAll("](../../", "](./");
+    for (const [name, text, guide, suffix] of [
+      ["README.md", input.readmeEn, input.usageEn, ""],
+      ["README.zh-CN.md", input.readmeZh, input.usageZh, "-zh"],
     ] as const) {
-      const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm, "");
-      const images = new Set(Array.from(prose.matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
+      const proseOf = (t: string) => t.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm, "");
+      const imagesIn = (t: string) => new Set(Array.from(proseOf(t).matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
         .filter((match) => match[1]?.trim()).map((match) => match[2]));
-      for (const demo of [`review${suffix}.gif`, `delegation${suffix}.gif`, `host${suffix}.png`, `model-routing${suffix}.png`]) {
+      const readmeImages = imagesIn(text);
+      const anyImages = new Set([...readmeImages, ...(guide !== undefined ? imagesIn(fromGuide(guide)) : [])]);
+      const demos = [[`review${suffix}.gif`, readmeImages, name], [`delegation${suffix}.gif`, readmeImages, name],
+        [`host${suffix}.png`, anyImages, guide === undefined ? name : `${name} or its usage guide`],
+        [`model-routing${suffix}.png`, anyImages, guide === undefined ? name : `${name} or its usage guide`]] as const;
+      for (const [demo, images, where] of demos) {
         const path = `docs/media/${demo}`;
-        if (!images.has(path)) errors.push(`${name} needs a localized demo with alt text: ${path}`);
+        if (!images.has(path)) errors.push(`${where} needs a localized demo with alt text: ${path}`);
         if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
       }
-      for (const match of prose.matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
-        if (!input.guides.files.has(match[1]!)) errors.push(`${name} links to a missing example: ${match[1]}`);
+      for (const [label, t] of [[name, text], ...(guide !== undefined ? [[name.replace("README", "usage guide of README"), fromGuide(guide)]] : [])] as const) {
+        for (const match of proseOf(t).matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
+          if (!input.guides.files.has(match[1]!)) errors.push(`${label} links to a missing example: ${match[1]}`);
+        }
       }
     }
     for (const [label, content] of [
@@ -513,6 +529,9 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
     : extractCliCommandsFromDispatch(readFileSync(join(repoDir, "src/apps/cli/dispatch.ts"), "utf8"));
   const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
   const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
+  const usagePath = (name: string) => join(repoDir, "docs/guide", name);
+  const usageEn = existsSync(usagePath("usage.md")) ? readFileSync(usagePath("usage.md"), "utf8") : undefined;
+  const usageZh = existsSync(usagePath("usage.zh-CN.md")) ? readFileSync(usagePath("usage.zh-CN.md"), "utf8") : undefined;
   const skillPath = join(repoDir, "skills/owlgate/SKILL.md");
   const skillDoc = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
   const manifest = JSON.parse(readFileSync(join(repoDir, "orca-plugin.json"), "utf8")) as {
@@ -535,6 +554,8 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
     ...(specMod ? { commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags } : {}),
     readmeEn,
     readmeZh,
+    ...(usageEn !== undefined ? { usageEn } : {}),
+    ...(usageZh !== undefined ? { usageZh } : {}),
     ...(skillDoc !== undefined ? { skillDoc } : {}),
     manifest,
     iconPng,
