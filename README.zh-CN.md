@@ -42,7 +42,7 @@ owlgate version
 如果想固定版本，可以改用 [GitHub 发布包](https://github.com/matrix7095/owlgate/releases/latest)。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.12.3.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.12.4.tar.gz
 ```
 
 **让 Agent 接入。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装好 OwlGate skill 和会话提醒：
