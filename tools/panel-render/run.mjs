@@ -187,6 +187,7 @@ async function shoot(shots, trees) {
   const server = await serve(page, trees);
   const base = `http://127.0.0.1:${server.address().port}/`;
   const { chromium } = cacheRequire()("playwright-core");
+  // OWLGATE_CHROMIUM points at another Chromium build; its shots then differ slightly from CI's.
   const browser = await chromium.launch(process.env.OWLGATE_CHROMIUM ? { executablePath: process.env.OWLGATE_CHROMIUM } : {});
   const out = new Map();
   try {
@@ -196,11 +197,14 @@ async function shoot(shots, trees) {
         colorScheme: shot.theme,
       });
       const tab = await context.newPage();
+      const problems = [];
+      tab.on("pageerror", (e) => problems.push(String(e)));
+      tab.on("console", (m) => { if (m.type() === "error") problems.push(m.text()); });
       await tab.clock.setFixedTime(new Date(NOW));
       await tab.goto(`${base}index.html?id=${encodeURIComponent(shot.tree)}&theme=${shot.theme}&width=${shot.width}`);
       await tab.waitForFunction(() => window.__shotReady === true, null, { timeout: 30_000 });
       const error = await tab.evaluate(() => window.__shotError);
-      if (error) throw new Error(`${shot.file}: ${error}`);
+      if (error || problems.length) throw new Error(`${shot.file}: ${[error, ...problems].filter(Boolean).join("\n")}`);
       if (process.env.OWLGATE_PANEL_DUMP && out.size < 2) {
         console.log("__DOM__", JSON.stringify(await tab.evaluate(() => {
           const r = document.getElementById("root");
