@@ -601,7 +601,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       if (checked.ok) {
         input.timing?.enter("validation");
         const r = prior.source;
-        input.progress?.(`Revalidating interrupted review ${r.caseId}`);
+        input.progress?.(`Revalidating interrupted ${input.recovery.current.kind} ${r.caseId}`);
         const roundRecord = makeRoundRecord({
           caseId: input.caseId, round: input.round, headSha: input.headSha, trigger: input.trigger, ruleIndex: input.ruleIndex,
           reason: input.reason, agent: r.agent, model: r.model, family: r.family, effort: r.effort,
@@ -622,7 +622,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     const rendered = input.renderSpec(conclusionPath, retryErrors);
     writeFileSync(specPath, rendered, "utf8");
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
-    input.progress?.(retryCount ? "Retrying an invalid response in the same round" : `Starting ${label}`);
+    input.progress?.(retryErrors ? "Retrying an invalid response in the same round" : `Starting ${label}`);
     input.timing?.enter("start");
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
@@ -689,7 +689,23 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
 
     const failure = poll.read && workerFailure(poll.read);
-    if (failure) return { ok: false, kind: "worker_failed", failure, ...base };
+    if (failure) {
+      const read = poll.read;
+      if (failure === "failed" && read?.dispatchId === dispatchId && read.outcome === "failed" &&
+          read.workerState === "failed" && read.dispatchState === "failed" && !read.attention.length &&
+          !retryCount && input.recovery && !existsSync(conclusionPath) && input.canRetryInvalid(0, ["missing conclusion"])) {
+        const release = await input.orca.workerRelease?.({ dispatchId }).catch(() => null);
+        if (release?.ok && release.dispatchId === dispatchId && (release.state === "released" || release.state === "already_released") &&
+            Date.now() < effectiveDeadlineMs && !existsSync(conclusionPath) && input.recovery.clean()) {
+          activeTerminal = null;
+          sessionId = null;
+          retryCount++;
+          input.progress?.("Failed dispatch released without a conclusion. Retrying once.");
+          continue;
+        }
+      }
+      return { ok: false, kind: "worker_failed", failure, ...base };
+    }
 
     input.progress?.(`Validating ${label} response`);
     let parsed: unknown = null, parseErrors: string[] = [];
@@ -720,6 +736,7 @@ function workerFailure({ outcome, workerState, dispatchState }: Pick<OrcaWorkerR
   const states = [outcome, workerState, dispatchState];
   if (states.includes("cancelled") || states.includes("canceled")) return "cancelled";
   if (states.includes("stopped")) return "stopped";
+  if (states.includes("lost")) return "lost";
   if (states.includes("abandoned")) return "abandoned";
   if (states.includes("circuit_broken")) return "blocked by Orca after repeated failures";
   if (states.includes("failed")) return "failed";
@@ -754,7 +771,9 @@ export async function pollWorkerUntilDone(input: {
       if (full) lastStatusAt = now;
       if (isWorktreeTampered(input.repoRoot, input.headSha, { headOnly: !full })) return { kind: "tampered" };
     }
-    const read = await input.orca.workerRead({ dispatchId: input.dispatchId, limit: 1 });
+    const response = await input.orca.workerRead({ dispatchId: input.dispatchId, limit: 1 }).catch(() => null);
+    const read: OrcaWorkerReadResult = response?.dispatchId === input.dispatchId ? response
+      : { ok: false, dispatchId: input.dispatchId, attention: [] };
     if (isWorkerSettled(read)) return { kind: "settled", read };
     if (read.ok && read.attention.includes("input") && input.runId) {
       const q = (await input.orca.readInbox(`run:${input.runId}`)).find((m) => m.type === "question" && (!m.dispatchId || m.dispatchId === input.dispatchId));

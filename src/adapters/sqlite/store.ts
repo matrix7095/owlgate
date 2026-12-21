@@ -241,13 +241,21 @@ export class SqliteV1Store implements StorePort {
     return recovered;
   }
 
-  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): void {
+  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): string | undefined {
     const { caseId, round, updatedAt } = record;
     const key = "round-owner:" + caseId;
     const agentKey = opts?.agent?.trim().toLowerCase() || null;
     let value: string;
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (record.kind === "plan" && record.planPath) {
+        const active = this.listCases({ kind: "plan", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath, status: "running" })
+          .find(c => c.planPath && normalizeWorktreePath(c.planPath) === normalizeWorktreePath(record.planPath));
+        if (active) {
+          this.db.exec("COMMIT");
+          return active.caseId;
+        }
+      }
       const previous = round > 1 ? this.getCase(caseId) : null;
       value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agentKey ? { agent: agentKey } : {}), previous });
       this.upsertCase(record);
@@ -256,6 +264,7 @@ export class SqliteV1Store implements StorePort {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
     this.ownedRounds.set(key, value);
+    return undefined;
   }
 
   countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> {

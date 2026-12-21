@@ -100,6 +100,34 @@ it("requires an intact pinned result, the same context and a confirmed successfu
   } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+it("serializes matching plans and only recovers the same pinned plan and successful dispatch", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "owlgate-plan-recovery-"));
+  const path = join(stateDir, "test.sqlite");
+  const plan = { ...first, caseId: "plan-12345678", role: "oracle" as const, kind: "plan" as const,
+    planPath: join(stateDir, "plan.md"), planHash: "hash", lastReviewedSha: headSha, baseSha: null };
+  const source = { ...round, caseId: plan.caseId };
+  const current = { ...plan, caseId: "plan-22222222", updatedAt: new Date(Date.now() + 1000).toISOString() };
+  const before = new SqliteV1Store(path);
+  before.beginRunningCase(plan);
+  before.upsertRound(source);
+  expect(before.beginRunningCase(current)).toBe(plan.caseId);
+  expect(before.getCase(current.caseId)).toBeNull();
+  before.close();
+  const store = new SqliteV1Store(path);
+  try {
+    const dir = join(stateDir, "cases", plan.caseId, "round-1");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "conclusion.json"), JSON.stringify({ result: "ASK_OWNER" }));
+    const ctx = { current, stateDir, policy: "policy", render: () => "spec", clean: () => true };
+    pinInterruptedReview(store, { ...ctx, current: plan }, source, "spec");
+    const { orca } = resolveOrcaPort({ cwd: stateDir, orca: { workerSucceeded: async id => id === "dispatch" } }, stateDir);
+    expect(store.beginRunningCase(current)).toBeUndefined();
+    expect(await readInterruptedReview(store, orca, { ...ctx, current: { ...current, planHash: "different" } }, source)).toBeNull();
+    expect(await readInterruptedReview(store, orca, { ...ctx, clean: () => false }, source)).toBeNull();
+    expect(await readInterruptedReview(store, orca, ctx, source)).toMatchObject({ parsed: { result: "ASK_OWNER" } });
+  } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
+});
+
 it("separates recovery, repeat attempts, missing phases and publication in reports", () => {
   const store = new SqliteV1Store(":memory:");
   try {
