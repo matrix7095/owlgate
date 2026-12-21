@@ -199,6 +199,8 @@ Use `owlgate report --usage` to estimate whole-session token totals from local t
 
 Use `owlgate status --short` for one row per worktree in the latest 100 cases. `owlgate status --all --attention` narrows that history to blocked worktrees, errors, tampering and requests for human input. Use `owlgate why <case_id>` to inspect a result. The interactive case view lists unresolved blockers with file locations when available.
 
+For a case whose latest round ended with an Orca dispatch ID, `owlgate why <case_id>` offers a read-only Orca command (`data.workerReadCommand` in JSON). Run it in the original host's Orca terminal to inspect up to 40 rows without restarting the agent. The output can contain private details. If Orca has no saved output, the case still shows the recorded decision. A transcript never grants approval.
+
 The default window is 100 cases. Use `--limit 500` for a larger window or `owlgate status --all --attention --limit all` to scan every case across local repositories. Full scans can take more time and memory. The summary still shows one result per worktree. Among active requests with the same attention verdict, the newest takes priority. JSON includes `limit` (a positive integer or `"all"`) and `hasMore` for omitted older cases.
 
 Both views are read-only. They skip badges, policy scripts, model discovery, transcripts, diff statistics and 30-day reports. Use `--all` outside a checkout. An explicitly invalid `--repo-root` always fails in these views. Add `--json` for structured rows. Use the original status command for `--compact` or `--include-policy`. A recorded verdict describes history. The push gate still evaluates the commit being pushed.

@@ -1,3 +1,4 @@
+import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
 import { inspectPlanGate, PLAN_RECOVERY, PLAN_UNAVAILABLE, OWNER_REQUIRED } from "../../shared/plan-evidence.js";
 import { needsPlan } from "../../../kernel/plan-evidence.js";
 import { existsSync } from "node:fs";
@@ -359,6 +360,9 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(r?.agent ? { agent: r.agent } : {}), ...(r?.model ? { model: r.model } : {}),
         ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
       };
+      const history = byId && r?.endedAt && r.orcaDispatchId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(r.orcaDispatchId)
+        ? ["orca", ...buildWorkerReadArgs({ dispatchId: r.orcaDispatchId, source: "auto", limit: 40 })].join(" ")
+        : null;
       const current = status !== c.status ? ` | Current case: ${c.status}` : "";
       const summary = buildHumanSummary(payload) + current + (pendingConfirmation ? ` | ${oracleVerdictLabel(result?.["result"], result?.["soft_landed"] === true)}, waiting for the owner's plan confirmation` : "");
       const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
@@ -368,12 +372,13 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
             riskDetails.matches,
           )
         : [];
-      return withWhyText(okOutput("why", { ...payload, summary }, warnList), [
+      return withWhyText(okOutput("why", { ...payload, summary, ...(history ? { workerReadCommand: history } : {}) }, warnList), [
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
         ...(isPlainRecord(payload["planEvidence"]) ? [`Plan: ${String(payload["planEvidence"]["caseId"])} · policy ${String(payload["planEvidence"]["policySha"])}`] : []),
         ...riskLines,
         ...(byId ? [`Worktree: ${c.worktreePath} · round ${c.round} · updated ${c.updatedAt}`] : []),
+        ...(history ? ["Read worker output if available (original Orca host, read-only):", history] : []),
         ...(byId && !r ? ["No round details recorded."] : []),
         ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
         ...(byId && status === "tampered" ? ["Next: Run `git status` and verify HEAD before retrying."] : []),

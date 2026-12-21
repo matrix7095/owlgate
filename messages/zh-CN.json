@@ -651,6 +651,8 @@
   "timeline_next_decide": "请查看候选方案，再手动选择。",
   "timeline_next_invalid": "本轮结论无效，请检查审查记录。",
   "timeline_next_l2_block": "命中 L2 红线：{detail}",
+  "timeline_next_confirm": "方案待你确认。请在原对话中回复是否继续。",
+  "timeline_next_owner": "方案有待决问题。请在原对话中查看选项并决定。",
   "timeline_next_plan": "请查看方案和评审意见，再决定如何修改。",
   "timeline_next_question": "审查员有问题，请在终端回复。",
   "timeline_next_question_no_handle": "请在 Orca 中查看审查员的问题。",

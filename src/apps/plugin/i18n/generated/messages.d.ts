@@ -727,9 +727,11 @@ export declare const m: {
   readonly timeline_list_step_aria: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
   readonly timeline_next_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_blockers: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_confirm: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_invalid: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_l2_block: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_next_owner: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_question: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_question_no_handle: (params?: Record<string, never>, opts?: I18nOptions) => string;

@@ -651,13 +651,15 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           return failReview("ORCA_DISPATCH_FAILED", session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, 10, { caseId, round, notes: session.notes });
         }
         const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
+        const workerMessage = session.kind === "worker_failed" ? `Reviewer ${session.failure} in Orca.` : "";
         const fail = {
+          worker_failed: { status: "error" as const, reason: `${session.roundRecord.reason} [${workerMessage}]`, close: true, code: "ORCA_WORKER_FAILED", message: workerMessage, exitCode: 10, details: { caseId, round, dispatchId: session.dispatchId }, forgeState: "error" as const, forgeDesc: workerMessage },
           tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "error" as const, forgeDesc: "Worktree modified during review; round voided" },
           timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "error" as const, forgeDesc: `Review timed out (${timeoutMinutes}m)` },
           question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "Review requires human input" },
           invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "Invalid review conclusion; human required" },
         }[session.kind];
-        store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
+        store.upsertCase(reusableCase && (session.kind === "timeout" || session.kind === "worker_failed") ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
         caseSettled = true;
         const attention = session.kind === "question" ? "reviewer_question" : session.kind === "invalid" ? "invalid_conclusion" : null;
         const failResultPayload = JSON.stringify({ ...(attention ? { attention } : {}), ...persistedRiskWarningFields,
@@ -675,7 +677,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         if (fail.close) {
           await teardownAndDrainWorker(orca, {
             dispatchIds: collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds),
-            activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid",
+            activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid" || session.kind === "worker_failed",
             runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
           });
         } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {

@@ -597,6 +597,10 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       "timeline_worktree_en",
       "timeline_worktree_empty",
       "timeline_worktree_empty_en",
+      "timeline_confirm",
+      "timeline_confirm_en",
+      "timeline_owner",
+      "timeline_owner_en",
       "timeline_question",
       "timeline_question_en",
       "timeline_project",
@@ -648,7 +652,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       const res = resolveChangedPanelTargets([unmapped]);
       expect(res.skip, unmapped).toBe(false);
       expect(res.fullRebuild, unmapped).toBe(true);
-      expect(res.views.length, unmapped).toBe(16);
+      expect(res.views.length, unmapped).toBe(20);
       expect(res.views, unmapped).toContain("delegation_active");
       expect(res.views, unmapped).toContain("delegation_active_en");
     }
@@ -749,7 +753,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(missingJson.skip).toBe(false);
       expect(missingJson.fullRebuild).toBe(true);
       expect(missingJson.discoveryFailed).toBe(true);
-      expect(missingJson.views).toHaveLength(16);
+      expect(missingJson.views).toHaveLength(20);
       expect(missingJson.views).toContain("delegation_active");
       expect(missingJson.views).toContain("delegation_active_en");
 
@@ -775,7 +779,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(orphanJson.skip).toBe(false);
       expect(orphanJson.fullRebuild).toBe(true);
       expect(orphanJson.discoveryFailed).toBe(true);
-      expect(orphanJson.views).toHaveLength(16);
+      expect(orphanJson.views).toHaveLength(20);
     } finally {
       rmSync(repo.dir, { recursive: true, force: true });
     }
@@ -815,7 +819,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       const missing = runCheck(["--base", "missing-review-ref"], "missing");
       expect(missing.res.status, missing.res.stderr).toBe(0);
       expect(missing.launchText).toContain("-DoShots");
-      expect(missing.views).toHaveLength(16);
+      expect(missing.views).toHaveLength(20);
       expect(missing.views).toContain("delegation_active");
       expect(missing.views).toContain("delegation_active_en");
 

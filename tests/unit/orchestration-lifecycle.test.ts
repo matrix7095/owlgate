@@ -6,6 +6,7 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  OrcaCliPort,
   buildCheckMessagesArgs,
   buildWorkerReleaseArgs,
   buildWorkerStopArgs,
@@ -59,7 +60,8 @@ describe("orchestration lifecycle & prompt loading", () => {
       workerRead: async () => {
         const completed = ++reads === 3;
         return { ok: true, dispatchId: "d", attention: [], activity: "done",
-          workerState: completed ? "succeeded" : "lost", dispatchState: completed ? "completed" : "dispatched",
+          workerState: completed ? "succeeded" : reads === 1 ? "lost" : "stopped",
+          dispatchState: completed ? "completed" : reads === 1 ? "dispatched" : undefined,
           outcome: completed ? "succeeded" : "in_progress" };
       },
     } as unknown as OrcaPort;
@@ -67,6 +69,28 @@ describe("orchestration lifecycle & prompt loading", () => {
       checkTamper: false, timeoutMs: 1000, pollIntervalMs: 1 });
     expect(result.kind).toBe("settled");
     expect(reads).toBe(3);
+  });
+
+  it.each(["settled", "question", "timeout"] as const)("limits reads without losing %s signals", async kind => {
+    const orca = new OrcaCliPort();
+    const projection = {
+      stage: { worker: kind === "settled" ? "succeeded" : "running", dispatch: kind === "settled" ? "completed" : "dispatched" },
+      outcome: kind === "settled" ? "succeeded" : "in_progress",
+      attention: { categories: kind === "question" ? ["input"] : [] },
+    };
+    const run = vi.spyOn(orca as unknown as { run(args: string[]): Promise<{ stdout: string }> }, "run")
+      .mockImplementation(async args => ({ stdout: JSON.stringify({ ok: true, result: {
+        projection, transcript: { rows: args.includes("--limit") ? ["one"] : ["one", "two"] },
+      } }) }));
+    vi.spyOn(orca, "readInbox").mockResolvedValue([{ id: "msg", dispatchId: "d", type: "question", body: "Continue?" }]);
+    const full = await orca.workerRead({ dispatchId: "d" });
+    expect(await orca.workerRead({ dispatchId: "d", limit: 1 })).toEqual(full);
+    run.mockClear();
+    const result = await pollWorkerUntilDone({ orca, repoRoot: ".", dispatchId: "d", runId: "r", headSha: "",
+      checkTamper: false, timeoutMs: 30, pollIntervalMs: 5 });
+    expect(result.kind).toBe(kind);
+    expect(run.mock.calls[0]?.[0].slice(-2)).toEqual(["--limit", "1"]);
+    if (kind === "question") expect(result.questionBody).toBe("Continue?");
   });
 
   it("watches completion read-only and rechecks the unfiltered batch before collecting", async () => {
@@ -465,7 +489,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       terminalHandle: "term_ret",
       settled: true,
     });
-    expect(retainedClose).toEqual(["term_ret"]);
+    expect(retainedClose).toEqual([]);
 
     const stopCalls: OrcaWorkerStopRequest[] = [];
     const stopClose: string[] = [];
