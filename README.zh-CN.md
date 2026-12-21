@@ -34,7 +34,7 @@ owlgate guidance install
 固定版本安装：
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.12.8.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.12.9.tar.gz
 ```
 
 ## 了解更多
