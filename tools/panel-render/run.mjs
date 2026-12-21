@@ -201,6 +201,14 @@ async function shoot(shots, trees) {
       await tab.waitForFunction(() => window.__shotReady === true, null, { timeout: 30_000 });
       const error = await tab.evaluate(() => window.__shotError);
       if (error) throw new Error(`${shot.file}: ${error}`);
+      if (process.env.OWLGATE_PANEL_DUMP && out.size < 2) {
+        console.log("__DOM__", JSON.stringify(await tab.evaluate(() => {
+          const r = document.getElementById("root");
+          const first = r.querySelector("*"); const txt = [...r.querySelectorAll("*")].find((e) => e.childNodes.length && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+          const cs = (e) => e && (({ color, opacity, visibility, display, fontFamily, fontSize, transform }) => ({ color, opacity, visibility, display, fontFamily, fontSize, transform }))(getComputedStyle(e));
+          return { text: r.innerText.slice(0, 400), html: r.innerHTML.slice(0, 1500), rect: r.getBoundingClientRect(), first: cs(first), txt: cs(txt), txtRect: txt?.getBoundingClientRect(), sheets: document.styleSheets.length, rules: [...document.styleSheets].map((x) => { try { return x.cssRules.length; } catch { return -1; } }) };
+        })));
+      }
       out.set(shot.file, await tab.locator("#root").screenshot({ animations: "disabled", caret: "hide" }));
       await context.close();
     }
