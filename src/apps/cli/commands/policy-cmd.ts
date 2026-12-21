@@ -337,6 +337,11 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       } else if (!byId && c.kind === "plan") {
         status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : planResult === "ASK_OWNER" ? "human" : planResult === "CONFIRM" ? "confirm" : "unknown";
       }
+      const rawScope = result?.["review_scope"];
+      const reviewScope = isPlainRecord(rawScope) && ["default", "explicit", "pr"].includes(String(rawScope["baseSource"]))
+        ? { baseSource: rawScope["baseSource"], forced: rawScope["force"] === true,
+            ...(typeof rawScope["earlierCaseId"] === "string" && /^rev-[a-f0-9]+$/.test(rawScope["earlierCaseId"]) ? { earlierCaseId: rawScope["earlierCaseId"] } : {}) }
+        : null;
       const pendingConfirmation = c.kind === "plan" && c.status === "human" && isConfirmPending(result);
       if (pendingConfirmation) status = "confirm";
       const headSha = r?.headSha ?? c.lastReviewedSha;
@@ -346,6 +351,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
         round: r?.round ?? (byId ? c.round : null), headSha, action: status,
         ...(!byId ? { caseStatus: c.status } : {}),
+        ...(reviewScope ? { reviewScope } : {}),
         ...(isPlainRecord(result?.["plan_evidence"]) ? { planEvidence: result["plan_evidence"] } : {}),
         ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
         ...(pendingConfirmation ? { oracleResult: result?.["result"] ?? null, softLanded: result?.["soft_landed"] === true } : {}),
@@ -376,6 +382,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
         ...(isPlainRecord(payload["planEvidence"]) ? [`Plan: ${String(payload["planEvidence"]["caseId"])} · policy ${String(payload["planEvidence"]["policySha"])}`] : []),
+        ...(reviewScope ? [`Review request: ${reviewScope.forced ? "--force, " : ""}${reviewScope.baseSource === "explicit" ? "--base" : reviewScope.baseSource === "pr" ? "--pr" : "default base"}${reviewScope.earlierCaseId ? ", earlier PASS " + reviewScope.earlierCaseId : ""}`] : []),
         ...riskLines,
         ...(byId ? [`Worktree: ${c.worktreePath} · round ${c.round} · updated ${c.updatedAt}`] : []),
         ...(history ? ["Read worker output if available (original Orca host, read-only):", history] : []),

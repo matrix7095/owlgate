@@ -541,6 +541,7 @@ export declare const m: {
   readonly status_running: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_skipped: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_tampered: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly status_unconfirmed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_delegated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_delegated_rem: (params: { readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_delegation_off: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -723,6 +724,7 @@ export declare const m: {
   readonly timeline_inline_open: (params: { readonly open: string | number }, opts?: I18nOptions) => string;
   readonly timeline_inline_open_fixed: (params: { readonly open: string | number; readonly resolved: string | number }, opts?: I18nOptions) => string;
   readonly timeline_last_sync: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_last_update: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_list_project_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly timeline_list_step_aria: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
   readonly timeline_next_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;

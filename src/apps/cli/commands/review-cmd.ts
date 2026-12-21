@@ -19,7 +19,7 @@ import {
 } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
-import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
+import { formatWorkerTerminalTitle, reviewTabName } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
   buildReviewerSpec, reviewDiffMode, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
@@ -390,7 +390,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, fromId));
       return {
         ...okOutput("review", { caseId: fromId, round: carryRound, verdict: "PASS", headSha, scope, carriedForward: true, carriedForwardFrom: fromId, carriedForwardFromSha: fromSha, carryReason: carry.reason, sourceFileCount: carry.sourceFileCount, summary: carrySummary, findings: [], resolvedPriorIds: [], forgeStatus }),
-        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, ${headSha.slice(0, 7)} carried forward from ${fromSha7})${publishNote(forgeStatus)}\n`,
+        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, ${headSha.slice(0, 7)} carried forward from ${fromSha7})${publishNote(forgeStatus, true)}\n`,
       };
     };
 
@@ -617,7 +617,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     progress(`${scope.reason} ${scope.fileCount} file(s) in the diff.`);
     if (riskWarnings.length > 0) progress(`High-risk review warning (${risk.tier}): ${formatRiskMatchesCompact(riskWarnings)}`);
     progress(trackingLine(caseId));
-    const workerTitle = formatWorkerTerminalTitle("review", round, undefined, repo);
+    const tab = reviewTabName(repo, caseId, store.listCases({ kind: "review", status: "running", sinceIso: freshCutoffIso() })
+      .filter(c => c.caseId !== caseId).map(c => c.repo));
+    const workerTitle = formatWorkerTerminalTitle("review", round, undefined, tab);
       const retainReviewer = async (dispatchId: string) => {
         if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
           progress("Orca could not keep the reviewer tab open. A later review may start a new session.");
@@ -733,7 +735,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
             runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
           });
         } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {
-          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
+          await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
         }
         return failReview(fail.code, fail.message, fail.exitCode, fail.details);
       }
@@ -807,7 +809,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
-        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human", repo)).catch(() => {});
+        else if (!session.recoveredFrom && orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
         return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, ...riskWarningJsonFields, forgeStatus }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);
       }
 

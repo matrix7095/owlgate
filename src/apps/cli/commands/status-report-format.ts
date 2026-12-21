@@ -17,6 +17,7 @@ import {
 const REPORT_LINE_MAX_WIDTH = 120;
 
 export interface StatusCaseRowBase {
+  readonly unconfirmedSince?: string;
   readonly caseId: string; readonly repo: string; readonly branch: string | null; readonly worktreePath: string;
   readonly status: CaseStatus; readonly agent: string | null; readonly model: string | null; readonly sameFamily: boolean;
   readonly sessionId: string | null; readonly terminalHandle: string | null; readonly startedAt: string;
@@ -54,6 +55,7 @@ export interface ReportHumanNeededItem {
   readonly caseId: string; readonly role: CaseRole; readonly kind: CaseKind; readonly branch: string | null; readonly updatedAt: string;
 }
 export interface ReportSummaryData {
+  readonly unconfirmed: readonly { caseId: string; kind: string; since: string }[];
   readonly since: string; readonly totalCases: number;
   readonly scope:
     | { readonly mode: "project"; readonly repo: string; readonly repoRoot: string; readonly days: number | null }
@@ -101,11 +103,12 @@ export function buildStatusRows(
     const resolvedLastSessionId = tok.roundSessionIds.at(-1) ?? last?.sessionId ?? null;
     pipelineInputs.push({
       caseRecord: c, rounds, findings, caseTokens: tok.caseTokens, roundTokens: tok.roundTokens,
-      sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !r.endedAt),
+      sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !c.unconfirmedSince && !r.endedAt),
       matchedSessionIdByRound: tok.roundSessionIds,
       repoRoot: resolveLinkedPrimary(c.worktreePath),
     });
     const common = {
+      ...(c.unconfirmedSince ? { unconfirmedSince: c.unconfirmedSince } : {}),
       caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
       agent: last?.agent ?? null, model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
       sameFamily: isSameFamily(last?.reason), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
@@ -164,14 +167,14 @@ export function formatStatusPlainText(input: StatusTextInput): string {
     "", `Reviewer (${reviewers.length}):`,
     ...(reviewers.length
       ? reviewers.flatMap((r) => [
-          `  - ${r.branch ?? "-"} [${r.status}${r.sameFamily ? ", same-family" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`,
+          `  - ${r.branch ?? "-"} [${r.unconfirmedSince ? "unconfirmed since " + r.unconfirmedSince : r.status}${r.sameFamily ? ", same-family" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`,
           ...(r.risk && r.risk.matches.length > 0 ? [`      ${r.risk.reviewBlocking ? "L2 block" : "L2 warning"}: ${formatRiskMatchesInline(r.risk.matches)}`] : []),
         ])
       : ["  (none)"]),
     "", `Oracle (${oracles.length}):`,
     ...(oracles.length
       ? oracles.flatMap((o) => [
-          `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.status} ${o.model ?? "-"} (${o.caseId})`,
+          `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.unconfirmedSince ? "unconfirmed since " + o.unconfirmedSince : o.status} ${o.model ?? "-"} (${o.caseId})`,
           ...(o.risk && o.risk.matches.length > 0 ? [`      ${o.risk.reviewBlocking ? "L2 block" : "L2 warning"}: ${formatRiskMatchesInline(o.risk.matches)}`] : []),
         ])
       : ["  (none)"]),
@@ -194,6 +197,8 @@ export function formatReportPlainText(summary: ReportSummaryData, warnings: read
     `OwlGate Report (${summary.scope.mode === "project" ? `${summary.scope.repo}, ` : ""}since ${summary.since})`,
     `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
     ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
+    ...(summary.unconfirmed.length ? [`- Unconfirmed Orca activity: ${summary.unconfirmed.length}`,
+      ...summary.unconfirmed.map(item => `  · ${item.kind} ${item.caseId} · last update ${item.since}`)] : []),
     ...(supersededErrors.length > 0 ? [
       `- Superseded retry errors: ${errorSummary.superseded} of ${errorSummary.total} total error(s) (${errorSummary.unresolved} still in attention)`,
       ...supersededErrors.map((item) =>

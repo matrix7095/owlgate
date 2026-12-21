@@ -467,6 +467,8 @@
   "status_pass": "放行",
   "status_revise": "打回",
   "status_ruled": "已裁决",
+  "status_unconfirmed": "状态未确认",
+  "timeline_last_update": "上次更新",
   "status_running": "进行中",
   "status_skipped": "跳过",
   "status_tampered": "被篡改",

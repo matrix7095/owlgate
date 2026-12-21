@@ -18,6 +18,10 @@ Check that `owlgate review --help` lists `--sync-only` before use. Older clients
 
 A missing or stale PASS, including a legacy round without a matching policy fingerprint, fails with `SYNC_UNAVAILABLE` (exit 2). Check `error.details.reason` and inspect the case. Human decisions still stop publication. A platform write failure returns `SYNC_PUBLISH_FAILED` (exit 10). Check platform access before retrying. A sync cannot force or skip a review.
 
+### Review diagnostics
+
+`why <case-id>` reports `reviewScope` for completed reviews that recorded the request. It identifies forced runs, the source of the base and an earlier matching PASS when available. It does not record command arguments. After three minutes without an update or a confirmed Orca worker check, `status` marks running cases with `unconfirmedSince` and `report` lists them in `unconfirmed`. This is a last-contact timestamp. The underlying verdict stays unchanged. Neither command repairs the ledger or changes badges. Run `owlgate badge status` to reconcile expired badges.
+
 ### Performance samples
 
 `report --json` groups `activity.performance` by agent/model, CLI version, task kind and reviewed file count (0–5, 6–20, 21+, unknown). Review timing uses completed PASS/BLOCK rounds. Oracle timing uses completed decisions. The median averages the middle pair and P90 uses nearest rank. Skips, carried results and recovered conclusions do not add timing samples. Recovery counts refer to the receiving case. Interruption counts refer to the original round. Repeated snapshots include intentional full reviews, so the count alone does not measure waste. Arbitration rulings describe the arbitrator's sample only.

@@ -673,6 +673,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     input.progress?.(`Waiting for ${label} · timeout ${input.timeoutMinutes} min`);
     input.timing?.enter("worker");
     const poll = await pollWorkerUntilDone({
+      onConfirmed: at => input.store.recordWorkerCheck(input.caseId, input.round, at),
       ...(input.progress ? { onWait: waitingProgress(input.progress, label) } : {}),
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
@@ -753,6 +754,7 @@ const isWorkerSettled = (r: OrcaWorkerReadResult): boolean =>
 export interface PollWorkerOutcome { readonly kind: "settled" | "tampered" | "timeout" | "question"; readonly read?: OrcaWorkerReadResult; readonly questionBody?: string; }
 
 export async function pollWorkerUntilDone(input: {
+  readonly onConfirmed?: (at: number) => void;
   readonly onWait?: (elapsedMs: number, remainingMs: number, hint?: string) => void;
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
@@ -781,6 +783,10 @@ export async function pollWorkerUntilDone(input: {
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
+    if (read.ok && !workerFailure(read) && (read.activity === "working" || read.outcome === "in_progress" ||
+        read.workerState === "running" || read.workerState === "awaiting_agent" || read.workerState === "terminal_readying")) {
+      try { input.onConfirmed?.(Date.now()); } catch {}
+    }
     const hint = !read.ok ? "Orca status unavailable" : read.attention.includes("input") ? "check Orca for input"
       : read.workerState === "awaiting_agent" || read.workerState === "terminal_readying" ? "starting agent"
       : read.activity === "working" ? "agent working" : undefined;

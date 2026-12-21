@@ -260,6 +260,13 @@ export function computeRestoredWorktreeDisplay(
   return { action: "noop" };
 }
 
+export function reviewTabName(repo: string, caseId: string, activeRepos: readonly string[]): string {
+  const leaf = repo.split("/").at(-1)?.trim();
+  const shortId = caseId.replace(/^rev-/, "");
+  if (!leaf) return shortId;
+  return activeRepos.some(other => other.split("/").at(-1)?.trim() === leaf) ? leaf + " · " + shortId : leaf;
+}
+
 export function formatWorkerTerminalTitle(
   kind: "plan" | "review" | "decide" | "arbitrate",
   round: number,

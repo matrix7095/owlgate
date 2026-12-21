@@ -89,7 +89,7 @@ function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): Re
 
 type OracleDispatchResult =
   | { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null; readonly roundRecord: RoundRecord }
-  | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string };
+  | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string; readonly busyCase?: string };
 
 async function dispatchOracleSession(input: {
   readonly orca: OrcaPort; readonly store: SqliteV1Store; readonly repoRoot: string; readonly stateDir: string;
@@ -113,7 +113,7 @@ async function dispatchOracleSession(input: {
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.progress?.(trackingLine(input.caseRecord.caseId));
   const busyCase = input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
-  if (busyCase) return { ok: false, exitCode: 2, code: "PLAN_IN_PROGRESS",
+  if (busyCase) return { ok: false, busyCase, exitCode: 2, code: "PLAN_IN_PROGRESS",
     message: `This plan is already running. Inspect owlgate why ${busyCase} before retrying.` };
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
@@ -645,12 +645,14 @@ export async function handleOracle(
           recovery: {
             current: caseRec, stateDir, policy: JSON.stringify([policy, pick, planHash]),
             render: (id, path) => renderPlan(path, undefined, id),
-            clean: () => resolveCurrentBranch(repoRoot) === branch && !isWorktreeTampered(repoRoot, headSha) &&
-              readFileSync(planAbs, "utf8") === planContent,
+            clean: () => {
+              try { return resolveCurrentBranch(repoRoot) === branch && !isWorktreeTampered(repoRoot, headSha) && readFileSync(planAbs, "utf8") === planContent; }
+              catch { return false; }
+            },
           },
         } : {}),
       });
-      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId });
+      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId: dispatched.busyCase ?? caseId });
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);

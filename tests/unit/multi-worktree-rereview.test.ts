@@ -184,6 +184,9 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       const publish = vi.fn(forge.setCommitStatus);
       const sync = { ...ctx, forge: { ...forge, setCommitStatus: publish, getPullRequest: async (n: string) =>
         n === "7" ? { number: n, headSha, baseSha, baseBranch: "main", state: "open" as const } : null } };
+      const why = await runCli(["why", firstCaseId], { ...ctx, reviewProgress: () => {} });
+      expect(why.output.data?.["reviewScope"]).toEqual({ baseSource: "default", forced: false });
+      expect(why.plainText).toContain("Review request: default base");
       const syncArgs = ["review", "--sync-only", "--json"];
       for (const flags of [[], ["--base", "main"], ["--pr", "7"]]) {
         const res = await runCli([...syncArgs, ...flags], sync);

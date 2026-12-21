@@ -337,7 +337,9 @@ const path = require("node:path");
 const BASELINE_SCENARIOS = [
   "timeline_worktree",
   "timeline_worktree_en",
+  "timeline_unconfirmed",
   "timeline_question",
+  "timeline_unconfirmed_en",
   "timeline_question_en",
   "timeline_worktree_empty",
   "timeline_project",
