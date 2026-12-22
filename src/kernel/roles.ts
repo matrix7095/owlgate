@@ -207,7 +207,7 @@ export function filterAlreadyOverruledFindings(
     kept.push(f);
   }
   if (ignoredIds.length === 0 && !restoredUpheld) return { conclusion, ignoredOverruledIds: [] };
-  const effective = restoreUnresolvedBlockers(kept, priorOpenBlockers, resolvedSet, overruledIds, ignoredIds.length > 0, false, buildRestoredPriorBlocker);
+  const effective = restoreUnresolvedBlockers(kept, priorOpenBlockers, resolvedSet, overruledIds, ignoredIds.length > 0, buildRestoredPriorBlocker);
   const suffix = ignoredIds.length > 0 ? ` [ignored ${ignoredIds.length} already-overruled finding(s): ${ignoredIds.join(", ")}]` : "";
   return { conclusion: { ...conclusion, verdict: effective.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS", findings: effective, summary: `${conclusion.summary}${suffix}` }, ignoredOverruledIds: ignoredIds };
 }
@@ -290,7 +290,7 @@ export function enforceRoundConvergenceFreeze(conclusion: ReviewerConclusion, in
     withId: (f, id) => ({ ...f, id }),
   });
   if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
-  const effective = restoreUnresolvedBlockers(nextFindings, input.priorFindings, new Set(conclusion.resolved_prior_ids), input.overruledIds, downgraded.length > 0, false, buildRestoredPriorBlocker);
+  const effective = restoreUnresolvedBlockers(nextFindings, input.priorFindings, new Set(conclusion.resolved_prior_ids), input.overruledIds, downgraded.length > 0, buildRestoredPriorBlocker);
   const suffix = downgraded.length > 0 ? ` [downgraded ${downgraded.length} out-of-scope R${input.round} blocker(s): ${downgraded.map((d) => `${d.id}(${d.reason})`).join(", ")}]` : "";
   return { conclusion: { ...conclusion, verdict: effective.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS", findings: effective, summary: `${conclusion.summary}${suffix}` }, downgraded, rekeyedIds };
 }

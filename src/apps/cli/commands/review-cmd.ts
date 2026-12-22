@@ -19,11 +19,12 @@ import {
 } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
+import { normalizeRepoPath } from "../../../kernel/utils.js";
 import { formatWorkerTerminalTitle, reviewTabName } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
   buildReviewerSpec, reviewDiffMode, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
-  hydratePriorBlockerAcceptanceCriteria, validateReviewerConclusionSemantics, type OverruledFindingContext,
+  hydratePriorBlockerAcceptanceCriteria, resolveFindingPathForDiff, validateReviewerConclusionSemantics, type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { ForgePort } from "../../../ports/forge.js";
 import type { CaseRecord } from "../../../ports/store.js";
@@ -45,7 +46,11 @@ import {
 export interface ReviewCommandResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
 
 const OVERRULED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
-const normPath = (p: string | null): string | null => (p ? p.replace(/^\/+/, "").replace(/\\/g, "/") : null);
+/** Reviewers may write a finding's file as `src/a.ts`, `./src/a.ts` or an absolute path; compare all of them as one repo path. */
+const findingPath = (repoRoot: string, file: string | null): string | null => {
+  const resolved = resolveFindingPathForDiff(file, repoRoot);
+  return resolved.status === "relative" ? resolved.path : resolved.status === "empty" ? null : normalizeRepoPath(file!);
+};
 
 function formatRiskMatchDetailLines(heading: string, matches: readonly RiskRuleMatch[]): readonly string[] {
   if (matches.length === 0) return [];
@@ -65,7 +70,7 @@ function collectOverruledContext(
     ({ id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim, rulingReason: f.rulingReason });
   const push = (ctx: OverruledFindingContext) => {
     if (out.length >= 30) return;
-    const key = `${normPath(ctx.file) ?? ""}::${ctx.claim.trim().toLowerCase()}`;
+    const key = `${findingPath(repoRoot, ctx.file) ?? ""}::${ctx.claim.trim().toLowerCase()}`;
     if (!seenKeys.has(key)) { seenKeys.add(key); out.push(ctx); }
   };
   if (reusableCaseId) {
@@ -78,7 +83,7 @@ function collectOverruledContext(
     const sameOrAnc = prev.baseSha === baseSha || (!hasExplicitBase && Boolean(prev.baseSha && isCommitAncestor(repoRoot, prev.baseSha, baseSha)));
     const updatedMs = Date.parse(prev.updatedAt);
     if (prev.caseId === reusableCaseId || !sameOrAnc || (Number.isFinite(updatedMs) && updatedMs < cutoffMs)) continue;
-    for (const f of store.listFindings(prev.caseId, "overruled")) { const nf = normPath(f.file); if (nf === null || changedPathSet.has(nf)) push(toCtx(f)); }
+    for (const f of store.listFindings(prev.caseId, "overruled")) { const nf = findingPath(repoRoot, f.file); if (nf === null || changedPathSet.has(nf)) push(toCtx(f)); }
   }
   return { overruledContext: out, caseOverruledIds, caseOverruledById };
 }
@@ -217,7 +222,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
 
     const changedFiles = collectRangeChangedFiles(repoRoot, baseSha, headSha), changedPaths = changedFiles.map((f) => f.path);
-    const changedPathSet = new Set(changedPaths.map(normPath).filter((p): p is string => Boolean(p)));
+    const changedPathSet = new Set(changedPaths.map(normalizeRepoPath).filter(Boolean));
     const glob = new PicomatchGlobMatcher(), policyDiff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha, undefined, envOpt);
     const basePolicyForRef = loadPolicyForRef(repoRoot, baseSha, envOpt);
     const trustedGeneratedPaths = basePolicyForRef.ok ? resolveReviewConfig(basePolicyForRef.policy).generated_paths : [];
@@ -600,7 +605,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       latestBranchCase.branch === branch && latestBranchCase.worktreePath === worktreePath &&
       latestBranchCase.planHash === caseBaseRecord.planHash ? latestBranchCase : null;
     const earlierFindings = previousPass ? store.listFindings(previousPass.caseId)
-      .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(normPath(f.file)!))
+      .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(findingPath(repoRoot, f.file) ?? ""))
       .slice(0, 12).map(f => ({ source: previousPass.caseId, id: f.findingId, severity: f.severity,
         status: f.status, file: f.file, line: f.line, claim: f.claim.slice(0, 300) })) : [];
     const priorOpenBlockers = activePrior.filter((f) => f.severity === "blocker").map((f) => ({
