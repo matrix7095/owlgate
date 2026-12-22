@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.1.3
+
+### Patch Changes
+
+- 941ee8d: Plan reminders now say that a rule in the repository's instructions, or else in yours, replaces the default threshold for when a plan is needed. Plan confirmation and required plan evidence still apply.
+
 ## 5.1.2
 
 ### Patch Changes
