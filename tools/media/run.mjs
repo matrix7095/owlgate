@@ -21,6 +21,7 @@ import { delegationDemo, reviewDemo } from "./demos.mjs";
 import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
+import { reviewScopeSvg } from "./review-scope.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CACHE = join(ROOT, "node_modules", ".cache", "owlgate-media");
@@ -41,11 +42,12 @@ export const SOURCES = [
   ...bilingual("review.gif", (lang) => ({ frames: () => reviewDemo(lang) })),
   ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
   ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
+  ...bilingual("review-scope.png", (lang) => ({ svg: () => reviewScopeSvg(lang) })),
   ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
 ];
 
-const SITE_PAGES = ["index", "plan", "models", "index-zh", "plan-zh", "models-zh"];
+const SITE_PAGES = ["index", "plan", "review", "models", "index-zh", "plan-zh", "review-zh", "models-zh"];
 
 function loadTool(name) {
   for (const base of [ROOT, CACHE]) {

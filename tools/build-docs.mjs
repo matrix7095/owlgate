@@ -72,7 +72,7 @@ for (const zh of [false,true]) {
   const content = {
     start:body(tr('Quick Start','快速开始'))+'<h2 id="'+tr('orca-plugin-panel','orca-插件面板')+'">'+tr('Orca sidebar','Orca 侧栏')+'</h2>'+render(section(readme,'## '+tr('Orca Plugin Panel','Orca 插件面板')).split('<details>')[0],source),
     plan:warning+example(1,tr('Plan review before coding','方案审核'))+render('![' + tr('Four plan review answers: APPROVE, REVISE, ASK_OWNER and CONFIRM','方案审核的四种答复：APPROVE、REVISE、ASK_OWNER 和 CONFIRM') + '](./docs/media/plan-results'+suffix+'.png)',readmeSource)+'<h2>plan.md</h2>'+render('\n\n~~~md\n'+read('skills/owlgate/examples/plan.md')+'~~~',entry),
-    review:example(2,tr('Pre-push code review','推送前代码审查')) + '<p>'+link('models',titles.models)+'</p>',
+    review:example(2,tr('Pre-push code review','推送前代码审查')) + render('![' + tr('What each review reads: every change first, then the fix, then only new work, and nothing for the same commit','每次审查看哪些内容：先看全部改动，再看修复，之后只看新增部分，同一笔提交不再审查') + '](./docs/media/review-scope'+suffix+'.png)',readmeSource) + '<p>'+link('models',titles.models)+'</p>',
     overnight:warning+example(3,tr('Overnight delegation when a choice comes up','夜间智能托管'))+'<h2>options.yaml</h2>'+render('\n\n~~~yaml\n'+read('skills/owlgate/examples/options.yaml')+'~~~',entry),
     models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',readmeSource)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
     scope:body(tr('Keep work within project scope','让改动符合项目定位'))+render(section(workflow,'## '+tr('Project scope','项目定位'),'## '+tr('Required plan evidence','需要方案的路径')),entry),
