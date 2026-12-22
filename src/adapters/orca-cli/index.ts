@@ -60,7 +60,7 @@ export const getOrcaVersion = (execFn: OrcaExecFn = defaultOrcaExec): string | n
 export function parseInstalledAgents(jsonRaw: string): readonly { readonly id: string; readonly name: string }[] {
   const parsed = JSON.parse(jsonRaw) as { ok?: boolean; result?: { agents?: Array<{ id?: string; name?: string }> } };
   if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
-  return parsed.result.agents.filter((a): a is { id: string; name: string } => typeof a.id === "string" && typeof a.name === "string");
+  return parsed.result.agents.filter((a): a is { id: string; name: string } => isPlainObject(a) && typeof a.id === "string" && typeof a.name === "string");
 }
 
 const SUPPORTED_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh"]);
@@ -87,8 +87,9 @@ export function parseAgentModelsOutcome(agentId: string, jsonRaw: string, fallba
   }
   const entries: ModelCatalogEntry[] = [];
   for (const m of parsed.result.models) {
+    if (!isPlainObject(m)) continue;
     const id = m.id ?? m.resolvedModel;
-    if (!id || id === "default" || id.split("/").includes("group")) continue;
+    if (typeof id !== "string" || !id || id === "default" || id.split("/").includes("group")) continue;
     const efforts = Array.isArray(m.efforts)
       ? Array.from(new Set(m.efforts.map((e) => (e && typeof e === "object" ? e.value : undefined)).filter((v): v is "low" | "medium" | "high" | "xhigh" => typeof v === "string" && SUPPORTED_EFFORT_VALUES.has(v))))
       : undefined;
