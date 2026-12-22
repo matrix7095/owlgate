@@ -21,7 +21,7 @@ import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-qu
 import { confirmLine, confirmNextHint, confirmPlanQuestion, isPlanConfirmed, oracleVerdictLabel, planBody } from "../../../kernel/plan-confirmation.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
-import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
+import { DEFAULT_REVIEW_CONFIG, pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
 import { collectUniqueMatchedPaths, type RiskChangeType } from "../../../kernel/risk.js";
 import { enforcePlanRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
@@ -873,6 +873,9 @@ export async function handleOracle(
 export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const progress = reviewProgress(args.json ? undefined : (ctx.progress ?? ctx.reviewProgress));
   const [, caseId, findingId] = args.positionals, reason = stringFlag(args.flags, "reason")?.trim();
+  // A dispute can start Oracle arbitration, so it follows the same recursion guard as `oracle` (INV-07).
+  const gate = checkGateInitiationWithDb(ctx);
+  if (!gate.allowed) return failOracle("dispute", "RECURSIVE_GATE_BLOCKED", gate.reason, 2);
   if (!caseId || !findingId || !reason) return failOracle("dispute", "INVALID_DISPUTE_ARGS", "Usage: owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]", 2);
   const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   if (!rootRes.ok) return failOracle("dispute", "NOT_A_GIT_REPO", rootRes.message, 2);
@@ -893,8 +896,8 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
       forwarded = (await orca.sendMessage({ to: lastHandle, type: "handoff", subject: `Author dispute on ${findingId}`, body: `Case ${caseId}, finding ${findingId}: ${reason}`, ...(fromTerminal ? { fromTerminal } : {}) })).ok;
     }
     const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
-    const reviewCfg = loaded.ok ? resolveReviewConfig(loaded.policy) : null;
-    const shouldArb = boolFlag(args.flags, "arbitrate") || shouldAutoArbitrateRound(reviewCase.round, countDecidedArbitrations(store, reviewCase.repo, caseId), { arbitrateAfter: reviewCfg?.arbitrate_after ?? 3, maxRounds: reviewCfg?.max_rounds ?? 6 });
+    const reviewCfg = loaded.ok ? resolveReviewConfig(loaded.policy) : DEFAULT_REVIEW_CONFIG;
+    const shouldArb = boolFlag(args.flags, "arbitrate") || shouldAutoArbitrateRound(reviewCase.round, countDecidedArbitrations(store, reviewCase.repo, caseId), { arbitrateAfter: reviewCfg.arbitrate_after, maxRounds: reviewCfg.max_rounds });
     const baseData = { caseId, findingId, dispute: reason, forwardedToReviewer: forwarded };
     if (shouldArb) {
       const arb = await runManualArbitration(caseId, repoRoot, store, orca, isFake, ctx, explicitFrom, fromTerminal, undefined, progress);

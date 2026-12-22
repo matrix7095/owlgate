@@ -1,6 +1,7 @@
 import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
 import { inspectPlanGate, PLAN_RECOVERY, PLAN_UNAVAILABLE, OWNER_REQUIRED } from "../../shared/plan-evidence.js";
 import { needsPlan } from "../../../kernel/plan-evidence.js";
+import { normalizeRepoPath } from "../../../kernel/utils.js";
 import { existsSync } from "node:fs";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliOutput } from "../../../contracts/index.js";
@@ -258,7 +259,7 @@ export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     return errorOutput("policy test", "INVALID_STAGE", `Invalid --stage "${rawStage}". Expected one of: review, plan, decide.`, 2, "owlgate policy test --help");
   }
   const rawPaths = stringFlag(args.flags, "paths");
-  const explicitPaths = rawPaths !== undefined ? rawPaths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
+  const explicitPaths = rawPaths !== undefined ? [...new Set(rawPaths.split(",").map(normalizeRepoPath).filter(Boolean))] : undefined;
   const explain = boolFlag(args.flags, "explain");
   const isInteractive = !args.json && Boolean(ctx.reviewProgress);
   return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
