@@ -34,6 +34,14 @@ describe("round outcome", () => {
     expect(decodeRoundOutcome(encodeRoundResult(stored))).toMatchObject(expected);
   });
 
+  it("rejects an unknown key at compile time, also from a variable or a conditional spread", () => {
+    const misspelled = { verdict: "PASS", sync_fingerprnt: "f" } as const, recovered = Boolean(1);
+    // @ts-expect-error sync_fingerprnt is not a stored key
+    encodeRoundResult(misspelled);
+    // @ts-expect-error recoverd_from is not a stored key
+    encodeRoundResult({ verdict: "PASS", ...(recovered ? { recoverd_from: "rev-0" } : {}) });
+  });
+
   it("returns null for anything but a JSON object", () => {
     for (const raw of [null, undefined, "", "{", "[1]", "null", '"x"', "1"]) expect(decodeRoundOutcome(raw)).toBeNull();
   });
@@ -42,7 +50,7 @@ describe("round outcome", () => {
     const raw = { verdict: "MAYBE", result: 1, summary: " ", skipped: "true", soft_landed: 1, findings: [1, { id: "F1" }], resolved_prior_ids: [2, " F1 "], rulings: [null, { reason: "r" }], attempts: "2", plan_max_rounds: 1.5, review_scope: [] };
     const outcome = decodeRoundOutcome(JSON.stringify(raw))!;
     expect(outcome).toMatchObject({
-      verdict: null, result: null, summary: null, skipped: false, softLanded: false, findings: [{ id: "F1" }], resolvedPriorIds: ["F1"], rulings: [{ findingId: "", ruling: "", reason: "r" }], attempts: null, planMaxRounds: null, reviewScope: null,
+      verdict: null, verdictText: "MAYBE", result: null, summary: null, skipped: false, softLanded: false, findings: [{ id: "F1" }], resolvedPriorIds: ["F1"], rulings: [{ findingId: "", ruling: "", reason: "r" }], attempts: null, planMaxRounds: null, reviewScope: null,
       reviewerConclusion: { verdict: "MAYBE", summary: " ", findings: [1, { id: "F1" }], resolved_prior_ids: [2, " F1 "] },
     });
   });

@@ -3,8 +3,6 @@ import { collectUniqueMatchedPaths, type L2ReviewMode, type RiskRuleMatch, type 
 import type { PlanReceipt } from "./plan-evidence.js";
 import { isPlainObject } from "./utils.js";
 
-// Rounds keep their result as JSON. This is the only module that knows its keys: add a key here first.
-
 interface StoredRiskFields {
   readonly risk?: RiskTier;
   readonly review_blocking?: boolean;
@@ -48,11 +46,15 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly rubric_downgrades?: readonly unknown[];
 }
 
-export const encodeRoundResult = (result: StoredRoundResult): string => JSON.stringify(result);
+type OnlyStoredKeys<T> = T & Readonly<Partial<Record<Exclude<keyof T, keyof StoredRoundResult>, never>>>;
+
+export const encodeRoundResult = <T extends StoredRoundResult>(result: OnlyStoredKeys<T>): string => JSON.stringify(result);
 
 /** A validated view of a stored result. A missing or malformed value is null, or false for a flag. */
 export interface RoundOutcome {
   readonly verdict: "PASS" | "BLOCK" | null;
+  /** The stored verdict for display. Old rounds can hold other words, such as ERROR. */
+  readonly verdictText: string | null;
   readonly result: string | null;
   /** The result that counts: soft landing, owner confirmation and escalation replace the model's `result`. */
   readonly effectiveResult: string | null;
@@ -106,6 +108,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
   const { verdict, attention } = p, result = nonEmptyString(p["result"]), maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
+    verdictText: nonEmptyString(verdict),
     result,
     effectiveResult: nonEmptyString(p["effective_result"]) ?? result,
     optionId: nonEmptyString(p["option_id"]),

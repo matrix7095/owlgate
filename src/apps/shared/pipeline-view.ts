@@ -67,13 +67,13 @@ const mapVerdict = (raw: string, kind: string): StepVerdict | null => {
 const statusToVerdict = (status: string, kind: string): StepVerdict => mapVerdict(status, kind) ?? (kind === "plan" ? "revise" : "block");
 
 function verdictFromOutcome(outcome: RoundOutcome | null, kind: string): StepVerdict | null {
-  const raw = (outcome?.effectiveResult ?? outcome?.verdict ?? "").toLowerCase();
+  const raw = (outcome?.effectiveResult ?? outcome?.verdictText ?? "").toLowerCase();
   return raw && raw !== "running" && raw !== "escalated" ? mapVerdict(raw, kind) : null;
 }
 
 function extractConclusion(outcome: RoundOutcome | null, fallbackStatus: string): string | null {
   const effective = outcome?.effectiveResult;
-  return (effective === "DECIDE" ? outcome?.optionId : null) ?? effective ?? outcome?.verdict ?? (fallbackStatus ? fallbackStatus.toUpperCase() : null);
+  return (effective === "DECIDE" ? outcome?.optionId : null) ?? effective ?? outcome?.verdictText ?? (fallbackStatus ? fallbackStatus.toUpperCase() : null);
 }
 
 function extractArbTarget(c: CaseRecord, reason: string, outcome: RoundOutcome | null): string | null {
