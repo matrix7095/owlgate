@@ -65,7 +65,7 @@ function findVerifiedCaseCommits(
     if (sep <= 0) continue;
     const sha = rec.slice(0, sep).trim();
     const values = rec.slice(sep + 1).split("\x1f").map((v) => v.trim().toLowerCase()).filter(Boolean);
-    if (/^[0-9a-f]{7,40}$/i.test(sha) && values.includes(want)) {
+    if (/^[0-9a-f]{7,64}$/i.test(sha) && values.includes(want)) {
       verifiedShas.push(sha);
     }
   }
@@ -169,7 +169,7 @@ export function executeDecideReview(input: ExecuteDecideReviewInput): ExecuteDec
     const trustedBaseSha = caseRec.baseSha?.trim() || null;
     const compBaseSha = comp.base_sha?.trim() || null;
     const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
-    if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
+    if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,64}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
         return manualFallback(
           `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,

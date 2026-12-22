@@ -19,7 +19,9 @@ import {
 import { inspectPlanGate, hasPlanReceipt, OWNER_REQUIRED, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "./plan-evidence.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
 
-const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+// The empty tree has one id per object format: SHA-1 (40 characters) and SHA-256 (64).
+const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const EMPTY_L2: L2RuleSet = { version: 1, path_globs: [], command_patterns: [], change_types: [] };
 
 export interface ReviewGateInput {
@@ -268,7 +270,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           }
         }
       }
-      diffBaseTree = baseSha ?? EMPTY_TREE_SHA;
+      diffBaseTree = baseSha ?? (headSha.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1);
     } else {
       branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
       baseSha = diffBaseTree = branchBaseDetails.baseSha;
@@ -291,8 +293,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       const { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       if (relaxed) gateRelaxed = true;
       const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
-      const trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null;
-      const basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null;
+      const basePolicyLoaded = baseSha ? loadPolicyForRef(repoRoot, baseSha, policyOpts) : null;
       const trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       const decision = decide(effectivePolicy, {
         event: input.event, changedFiles, risk: gateRelaxed ? "L2" : risk.tier,
