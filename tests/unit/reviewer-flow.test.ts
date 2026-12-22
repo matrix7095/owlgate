@@ -2369,6 +2369,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const repoSlug = `local/${basename(dir)}`;
       const planFile = join(stateDir, "approved-plan.md");
       writeFileSync(planFile, "# Plan\n## 1. Scope\nShip deterministic gate.\n", "utf8");
+      // Overruled findings are only carried for 14 days, so the seeded cases must stay recent.
+      const isoMinutesAgo = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
       const seedStore = new SqliteV1Store(dbPath);
       try {
         seedStore.upsertCase({
@@ -2384,8 +2386,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           lastReviewedSha: base1,
           planPath: planFile,
           planHash: "abc123",
-          createdAt: "2026-12-08T00:00:00Z",
-          updatedAt: "2026-12-08T00:00:30Z",
+          createdAt: isoMinutesAgo(60),
+          updatedAt: isoMinutesAgo(59),
         });
         seedStore.upsertCase({
           caseId: "rev-old-ov",
@@ -2400,8 +2402,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           lastReviewedSha: feat1,
           planPath: planFile,
           planHash: "abc123",
-          createdAt: "2026-12-08T00:01:00Z",
-          updatedAt: "2026-12-08T00:01:30Z",
+          createdAt: isoMinutesAgo(58),
+          updatedAt: isoMinutesAgo(57),
         });
         seedStore.upsertFinding({
           caseId: "rev-old-ov",
