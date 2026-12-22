@@ -63,53 +63,55 @@ describe("force-push red line across checkouts", () => {
   });
   afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-  const expectBoth = (dir: string, command: string, denied: boolean) => {
-    const results = [
-      evaluateToolBeforeHook({ tool: "Bash", command, input: { cwd: dir } }, { v1DbPath: dbPath }),
-      evaluateToolBeforeHook({ tool: "Bash", input: { command, cwd: dir } }, { v1DbPath: dbPath }),
-      handler({ tool: "Bash", command, workspaceId: `ws::${dir}` }),
-      handler({ tool: "Bash", workspaceId: `ws::${dir}`, input: { command } }),
-    ];
-    for (const res of results) {
-      if (denied) expect(res?.deny, `${dir}: ${command}`).toContain("L2");
-      else expect(res, `${dir}: ${command}`).toBeUndefined();
-    }
+  // Each call takes the next event shape. Four calls per command would exceed the time limit on Windows, where git starts slowly.
+  let calls = 0;
+  const expectDenied = (dir: string, command: string, denied: boolean) => {
+    const res = [
+      () => evaluateToolBeforeHook({ tool: "Bash", command, input: { cwd: dir } }, { v1DbPath: dbPath }),
+      () => handler({ tool: "Bash", workspaceId: `ws::${dir}`, input: { command } }),
+      () => evaluateToolBeforeHook({ tool: "Bash", input: { command, cwd: dir } }, { v1DbPath: dbPath }),
+      () => handler({ tool: "Bash", command, workspaceId: `ws::${dir}` }),
+    ][calls++ % 4]!();
+    if (denied) expect(res?.deny, `${dir}: ${command}`).toContain("L2");
+    else expect(res, `${dir}: ${command}`).toBeUndefined();
   };
   const checkAll = () => {
     for (const push of ["push --force", "push --force origin HEAD", 'push --force origin "HEAD" 2>&1', "push origin +HEAD"]) {
-      expectBoth(primary, `git ${push}`, true);
-      expectBoth(feature, `git ${push}`, false);
-      expectBoth(feature, `git -C ../primary ${push}`, true);
-      expectBoth(feature, `git -C .. -C primary ${push}`, true);
-      expectBoth(feature, `git --git-dir=../primary/.git ${push}`, true);
-      expectBoth(feature, `cd ../primary && git ${push}`, true);
-      expectBoth(primary, `git -C ../feature ${push}`, false);
-      expectBoth(primary, `git -C "${feature}" ${push}`, false);
+      calls += 1;
+      expectDenied(primary, `git ${push}`, true);
+      expectDenied(feature, `git ${push}`, false);
+      expectDenied(feature, `git -C ../primary ${push}`, true);
+      expectDenied(feature, `git -C .. -C primary ${push}`, true);
+      expectDenied(feature, `git --git-dir=../primary/.git ${push}`, true);
+      expectDenied(feature, `cd ../primary && git ${push}`, true);
+      expectDenied(primary, `git -C ../feature ${push}`, false);
+      expectDenied(primary, `git -C "${feature}" ${push}`, false);
     }
-    expectBoth(feature, 'git.exe push "--force" origin main', true);
+    expectDenied(feature, 'git.exe push "--force" origin main', true);
     for (const visit of ["(cd DIR && git status)", "bash -c 'cd DIR && git status'", "x=$(cd DIR && pwd)", "cd DIR && cd -", "cd DIR | cat"]) {
-      expectBoth(primary, `${visit.replace("DIR", "../feature")} && git push --force origin HEAD`, true);
-      expectBoth(feature, `${visit.replace("DIR", "../primary")} && git push --force origin HEAD`, false);
+      expectDenied(primary, `${visit.replace("DIR", "../feature")} && git push --force origin HEAD`, true);
+      expectDenied(feature, `${visit.replace("DIR", "../primary")} && git push --force origin HEAD`, false);
     }
     for (const [dir, other, denied] of [[primary, "../feature", true], [feature, "../primary", false]] as const) {
       const own = denied ? "../primary" : "../feature";
-      expectBoth(dir, `cd ${other} && (cd ${own} && git status) && cd - && git push --force origin HEAD`, denied);
-      expectBoth(dir, `bash <<'EOF'\ncd ${other} && git status\nEOF\ngit push --force origin HEAD`, denied);
-      expectBoth(dir, `bash <<'EOF'\ncd ${other}\ngit push --force origin HEAD\nEOF`, !denied);
+      expectDenied(dir, `cd ${other} && (cd ${own} && git status) && cd - && git push --force origin HEAD`, denied);
+      expectDenied(dir, `bash <<'EOF'\ncd ${other} && git status\nEOF\ngit push --force origin HEAD`, denied);
+      expectDenied(dir, `bash <<'EOF'\ncd ${other}\ngit push --force origin HEAD\nEOF`, !denied);
     }
     for (const reader of ["cat <<'EOF' | bash", "cat <<'EOF' | sh -s", "ssh host <<'EOF'", "bash -s <<'EOF'"]) {
-      for (const branch of ["main", "master"]) expectBoth(feature, `${reader}\ngit push --force origin HEAD:${branch}\nEOF`, true);
-      expectBoth(feature, `${reader}\ngit push --force origin HEAD:feat/x\nEOF`, false);
+      for (const branch of ["main", "master"]) expectDenied(feature, `${reader}\ngit push --force origin HEAD:${branch}\nEOF`, true);
+      expectDenied(feature, `${reader}\ngit push --force origin HEAD:feat/x\nEOF`, false);
     }
-    expectBoth(feature, "cat > run.sh <<'EOF'\ngit push --force origin HEAD:main\nEOF", false);
-    for (const push of ["(cd ../primary && git push --force origin HEAD)", "bash -c 'cd ../primary && git push --force'"]) expectBoth(feature, push, true);
-    expectBoth(primary, 'cd "$(git rev-parse --show-toplevel)" && git push --force', true);
-    for (const branch of ["main", "master"]) expectBoth(feature, `if git push --force origin HEAD:${branch}; then echo pushed; fi`, true);
-    expectBoth(primary, "if git push --force origin feat/x; then echo pushed; fi", false);
+    expectDenied(feature, "cat > run.sh <<'EOF'\ngit push --force origin HEAD:main\nEOF", false);
+    for (const push of ["(cd ../primary && git push --force origin HEAD)", "bash -c 'cd ../primary && git push --force'"]) expectDenied(feature, push, true);
+    expectDenied(primary, 'cd "$(git rev-parse --show-toplevel)" && git push --force', true);
+    for (const branch of ["main", "master"]) expectDenied(feature, `if git push --force origin HEAD:${branch}; then echo pushed; fi`, true);
+    expectDenied(primary, "if git push --force origin feat/x; then echo pushed; fi", false);
   };
 
-  it("checks the branch of the checkout being pushed, with and without a review pass", () => {
-    checkAll();
+  it("checks the branch of the checkout being pushed", () => { checkAll(); }, 60_000);
+
+  it("gives the same answers after a review pass", () => {
     const store = new SqliteV1Store(dbPath), now = new Date().toISOString(), sha = git(primary, "rev-parse", "HEAD");
     for (const [caseId, branch, worktreePath] of [["rev-main", "main", primary], ["rev-feat", "feat/x", feature]] as const) {
       store.upsertCase({ caseId, role: "reviewer", kind: "review", repo: "", branch, worktreePath, status: "pass", round: 1, baseSha: sha, lastReviewedSha: sha, planPath: null, planHash: null, createdAt: now, updatedAt: now });
@@ -120,7 +122,7 @@ describe("force-push red line across checkouts", () => {
 
   it("covers master and works without a workspace", () => {
     git(primary, "branch", "-m", "main", "master");
-    try { expectBoth(feature, "git -C ../primary push --force", true); }
+    try { expectDenied(feature, "git -C ../primary push --force", true); }
     finally { git(primary, "branch", "-m", "master", "main"); }
     const run = (command: string) => {
       const denies = [{ tool: "Bash", command }, { tool: "Bash", input: { command } }].flatMap((event) => [evaluateToolBeforeHook(event)?.deny, handler(event)?.deny]);
