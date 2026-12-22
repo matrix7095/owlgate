@@ -87,10 +87,21 @@ describe("force-push red line across checkouts", () => {
       expectBoth(primary, `git -C "${feature}" ${push}`, false);
     }
     expectBoth(feature, 'git.exe push "--force" origin main', true);
-    for (const visit of ["(cd DIR && git status)", "bash -c 'cd DIR && git status'", "x=$(cd DIR && pwd)", "cd DIR && cd -"]) {
+    for (const visit of ["(cd DIR && git status)", "bash -c 'cd DIR && git status'", "x=$(cd DIR && pwd)", "cd DIR && cd -", "cd DIR | cat"]) {
       expectBoth(primary, `${visit.replace("DIR", "../feature")} && git push --force origin HEAD`, true);
       expectBoth(feature, `${visit.replace("DIR", "../primary")} && git push --force origin HEAD`, false);
     }
+    for (const [dir, other, denied] of [[primary, "../feature", true], [feature, "../primary", false]] as const) {
+      const own = denied ? "../primary" : "../feature";
+      expectBoth(dir, `cd ${other} && (cd ${own} && git status) && cd - && git push --force origin HEAD`, denied);
+      expectBoth(dir, `bash <<'EOF'\ncd ${other} && git status\nEOF\ngit push --force origin HEAD`, denied);
+      expectBoth(dir, `bash <<'EOF'\ncd ${other}\ngit push --force origin HEAD\nEOF`, !denied);
+    }
+    for (const reader of ["cat <<'EOF' | bash", "cat <<'EOF' | sh -s", "ssh host <<'EOF'", "bash -s <<'EOF'"]) {
+      for (const branch of ["main", "master"]) expectBoth(feature, `${reader}\ngit push --force origin HEAD:${branch}\nEOF`, true);
+      expectBoth(feature, `${reader}\ngit push --force origin HEAD:feat/x\nEOF`, false);
+    }
+    expectBoth(feature, "cat > run.sh <<'EOF'\ngit push --force origin HEAD:main\nEOF", false);
     for (const push of ["(cd ../primary && git push --force origin HEAD)", "bash -c 'cd ../primary && git push --force'"]) expectBoth(feature, push, true);
     expectBoth(primary, 'cd "$(git rev-parse --show-toplevel)" && git push --force', true);
     for (const branch of ["main", "master"]) expectBoth(feature, `if git push --force origin HEAD:${branch}; then echo pushed; fi`, true);
@@ -116,6 +127,8 @@ describe("force-push red line across checkouts", () => {
       expect(new Set(denies).size).toBe(1);
       return denies[0];
     };
+    for (const reader of ["cat <<'EOF' | bash", "ssh host <<'EOF'"]) expect(run(`${reader}\ngit push --force origin HEAD:main\nEOF`)).toContain("L2");
+    expect(run("cat > run.sh <<'EOF'\ngit push --force origin HEAD:main\nEOF")).toBeUndefined();
     for (const branch of ["main", "master"]) expect(run(`if git push --force origin HEAD:${branch}; then echo pushed; fi`)).toContain("L2");
     expect(run("if git push --force origin HEAD:feat/x; then echo pushed; fi")).toBeUndefined();
     expect(run('echo "git push --force origin main"')).toBeUndefined();

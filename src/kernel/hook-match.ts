@@ -19,40 +19,80 @@ function tokenize(input: string): string[] {
   return out;
 }
 
+const HEREDOC_RE = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/y;
+// The word must stand alone: `cat > run.sh <<EOF` only writes a file.
+const HEREDOC_SHELL_RE = /(?<![\w.-])(?:(?:ba|z|da)?sh|ssh|pwsh|powershell)(?![\w.-])/;
+
+function heredocTagAt(input: string, at: number): { readonly text: string; readonly tag: string } | null {
+  HEREDOC_RE.lastIndex = at;
+  const hit = input[at] === "<" ? HEREDOC_RE.exec(input) : null;
+  return hit && { text: hit[0], tag: hit[2]! };
+}
+
+/** Reads the heredoc body that starts at `start`. `end` is the last index of its closing line, or of the input. */
+function heredocBody(input: string, start: number, tag: string): { readonly text: string; readonly end: number } {
+  for (let at = start; at < input.length;) {
+    const newline = input.indexOf("\n", at), lineEnd = newline < 0 ? input.length : newline;
+    if (input.slice(at, lineEnd).trim() === tag) return { text: input.slice(start, at), end: lineEnd - 1 };
+    at = lineEnd + 1;
+  }
+  return { text: input.slice(start), end: input.length - 1 };
+}
+
+const startsComment = (input: string, at: number): boolean => input[at] === "#" && /[\s;&|()]/.test(input[at - 1] ?? "\n");
+const lineEndFrom = (input: string, at: number): number => { const n = input.indexOf("\n", at); return n < 0 ? input.length : n; };
+
 /** Index of the `)` that closes the `(` at `open`, or -1. */
 function closingParen(input: string, open: number): number {
-  let depth = 0, quote = "";
+  let depth = 0, quote = "", tags: string[] = [];
   for (let i = open; i < input.length; i += 1) {
-    const ch = input[i]!;
+    const ch = input[i]!, heredoc = quote ? null : heredocTagAt(input, i);
     if (ch === "\\" && quote !== "'") i += 1;
     else if (quote) { if (ch === quote) quote = ""; }
     else if (ch === "'" || ch === '"') quote = ch;
+    else if (startsComment(input, i)) i = lineEndFrom(input, i) - 1;
+    else if (heredoc) { tags.push(heredoc.tag); i += heredoc.text.length - 1; }
+    else if (ch === "\n") { for (const tag of tags) i = heredocBody(input, i + 1, tag).end; tags = []; }
     else if (ch === "(") depth += 1;
     else if (ch === ")" && (depth -= 1) === 0) return i;
   }
   return -1;
 }
 
-type ShellPart = { readonly kind: "command"; readonly text: string } | { readonly kind: "substitution"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" };
+type ShellPart = { readonly kind: "command"; readonly text: string; readonly child: boolean } | { readonly kind: "script"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" };
 
-/** Splits a script at unquoted separators and subshell parentheses. `$(...)` bodies become parts of their own. */
+/** `child` marks pipeline members and background commands, which run in a child shell. Splits a script at unquoted separators and subshell parentheses. `$(...)` bodies and heredocs that a shell reads become child scripts. */
 function shellParts(input: string): ShellPart[] {
   const out: ShellPart[] = [];
-  let cur = "", quote = "", unclosed = false;
-  const flush = () => { if (cur.trim()) out.push({ kind: "command", text: cur }); cur = ""; };
+  let cur = "", quote = "", unclosed = false, piped = false, lineStart = 0, tags: string[] = [];
+  const flush = (separator = "") => {
+    if (cur.trim()) out.push({ kind: "command", text: cur, child: piped || separator === "|" || separator === "&" });
+    piped = separator === "|"; cur = "";
+  };
   for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!, prev = input[i - 1] ?? "\n", next = input[i + 1] ?? "";
+    const ch = input[i]!, prev = input[i - 1] ?? "\n", next = input[i + 1] ?? "", heredoc = quote ? null : heredocTagAt(input, i);
     if (quote !== "'" && ((ch === "$" && next === "(" && !unclosed) || ch === "`")) {
       const start = ch === "`" ? i + 1 : i + 2, end = ch === "`" ? input.indexOf("`", start) : closingParen(input, i + 1);
-      if (end >= 0) { out.push({ kind: "substitution", text: input.slice(start, end) }); cur += "$()"; i = end; continue; }
+      if (end >= 0) { out.push({ kind: "script", text: input.slice(start, end) }); cur += "$()"; i = end; continue; }
       unclosed ||= ch === "$";
     }
     if (ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next))) { cur += ch + next; i += 1; }
     else if (quote) { if (ch === quote) quote = ""; cur += ch; }
     else if (ch === "'" || ch === '"') { quote = ch; cur += ch; }
-    else if (ch === "#" && /[\s;&|()]/.test(prev)) { while (i + 1 < input.length && input[i + 1] !== "\n") i += 1; }
+    else if (startsComment(input, i)) i = lineEndFrom(input, i) - 1;
+    else if (heredoc) { tags.push(heredoc.tag); cur += heredoc.text; i += heredoc.text.length - 1; }
+    else if (ch === "\n") {
+      flush();
+      const run = tags.length > 0 && HEREDOC_SHELL_RE.test(input.slice(lineStart, i));
+      for (const tag of tags) {
+        const body = heredocBody(input, i + 1, tag);
+        if (run) out.push({ kind: "script", text: body.text });
+        i = body.end;
+      }
+      tags = []; lineStart = i + 1;
+    }
     else if (ch === "(" || ch === ")") { flush(); out.push(ch === "(" ? { kind: "open" } : { kind: "close" }); }
-    else if (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && !/[<>]/.test(prev) && next !== ">")) flush();
+    else if (ch === ";" || ch === "|" || (ch === "&" && !/[<>]/.test(prev) && next !== ">")) { flush(ch === next ? "" : ch); if (ch === next) i += 1; }
     else cur += ch;
   }
   flush();
@@ -78,21 +118,6 @@ const PREFIX_RE = /^(?:env|command|builtin|exec|nohup|time|if|elif|while|until|t
 // These take values of their own, so the real command is the next git, gh or shell word, or a quoted script.
 const RUNNER_RE = /^(?:sudo|timeout|nice|ionice|stdbuf|setsid|xargs|find|watch|coproc|ssh|trap|script)$/;
 const SHELL_RE = /^(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?$/;
-const HEREDOC_RE = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/;
-
-/** Removes heredoc bodies, which are text unless a shell reads them. */
-function dropHeredocText(script: string): string {
-  if (!script.includes("<<")) return script;
-  let end: string | null = null;
-  const kept = script.split("\n").filter((line) => {
-    if (end !== null) { if (line.trim() === end) end = null; return false; }
-    const tag = HEREDOC_RE.exec(line);
-    if (tag && !/\b(?:ba|z|da)?sh\b/.test(line.slice(0, tag.index))) end = tag[2]!;
-    return true;
-  });
-  return end === null ? kept.join("\n") : script;
-}
-
 interface SimpleCommand { readonly tokens: readonly string[]; readonly dirs: readonly string[]; }
 
 function stripPrefixes(tokens: readonly string[]): readonly string[] {
@@ -114,12 +139,12 @@ function stripPrefixes(tokens: readonly string[]): readonly string[] {
 
 /** Lists the simple commands of a script with the directory changes in effect for each. Child shells keep theirs to themselves. */
 function simpleCommands(script: string, inherited: readonly string[] = []): SimpleCommand[] {
-  const out: SimpleCommand[] = [], outer: Array<readonly string[]> = [];
+  const out: SimpleCommand[] = [], outer: Array<{ readonly dirs: readonly string[]; readonly previous: readonly string[] }> = [];
   let dirs = inherited, previous = inherited;
-  for (const part of shellParts(dropHeredocText(script))) {
-    if (part.kind === "open") outer.push(dirs);
-    else if (part.kind === "close") dirs = outer.pop() ?? dirs;
-    else if (part.kind === "substitution") out.push(...simpleCommands(part.text, dirs));
+  for (const part of shellParts(script)) {
+    if (part.kind === "open") outer.push({ dirs, previous });
+    else if (part.kind === "close") ({ dirs, previous } = outer.pop() ?? { dirs, previous });
+    else if (part.kind === "script") out.push(...simpleCommands(part.text, dirs));
     else {
       const tokens = stripPrefixes(tokenize(part.text));
       if (tokens.length === 0) continue;
@@ -130,7 +155,7 @@ function simpleCommands(script: string, inherited: readonly string[] = []): Simp
       else if (RUNNER_RE.test(name)) out.push(...tokens.filter((t) => /\s/.test(t)).flatMap((t) => simpleCommands(t, dirs)));
       else if (name === "cd" || name === "pushd" || name === "popd") {
         const target = tokens.slice(1).find((t) => t === "-" || !t.startsWith("-")) ?? (name === "popd" ? "-" : "~");
-        [previous, dirs] = [dirs, target === "-" ? previous : [...dirs, target]];
+        if (!part.child) [previous, dirs] = [dirs, target === "-" ? previous : [...dirs, target]];
       } else out.push({ tokens, dirs });
     }
   }
