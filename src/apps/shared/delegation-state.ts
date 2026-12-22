@@ -249,7 +249,7 @@ export function grantBoundedDelegationLease(input: {
   } else {
     const ttlSpec = input.forDuration?.trim() || cfg.default_lease_ttl || DEFAULT_DELEGATION_TTL;
     const ttlMs = parseDurationMs(ttlSpec);
-    if (ttlMs === null) return { ok: false, error: `Invalid lease duration "${ttlSpec}" (expected e.g. 2h, 8h, 30m).` };
+    if (ttlMs === null) return { ok: false, error: `Invalid lease duration "${ttlSpec}" (expected e.g. 2h, 8h, 30m; at most 36500d).` };
     expiresAtMs = nowMs + ttlMs;
   }
 
@@ -322,7 +322,7 @@ export async function returnOnlineDelegation(input: {
   } else if (input.forDuration?.trim()) {
     const ttlMs = parseDurationMs(input.forDuration.trim());
     if (ttlMs === null) {
-      return { ok: false, error: `Invalid override duration "${input.forDuration}" (expected e.g. 2h, 8h, 30m).` };
+      return { ok: false, error: `Invalid override duration "${input.forDuration}" (expected e.g. 2h, 8h, 30m; at most 36500d).` };
     }
     explicitExpiresAtMs = nowMs + ttlMs;
   }

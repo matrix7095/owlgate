@@ -273,6 +273,12 @@ describe("quotas, presence integer validation, and guidance recovery hints", () 
         expect(res.output.error?.message).not.toContain("NaN");
         expect(res.output.error?.next_command).toBe("owlgate presence --help");
       }
+      for (const sub of ["resting", "online"]) {
+        const huge = await runCli(["presence", sub, "--for", "99999999999d", "--json"], { cwd: dir, v1DbPath: dbPath });
+        expect(huge.exitCode, sub).toBe(2);
+        expect(huge.output.error?.code, sub).toBe("INVALID_LEASE_ARGS");
+        expect(huge.output.error?.message, sub).toContain("at most 36500d");
+      }
       const badAgent = await runCli(["guidance", "install", "--agent", "bogus", "--json"], {
         cwd: dir,
         v1DbPath: join(dir, "guidance.sqlite"),

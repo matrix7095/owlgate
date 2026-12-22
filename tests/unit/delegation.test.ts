@@ -57,6 +57,9 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(parseDurationMs("1d")).toBe(86_400_000);
     expect(parseDurationMs("0m")).toBeNull();
     expect(parseDurationMs("abc")).toBeNull();
+    expect(parseDurationMs("36500d")).toBe(36_500 * 86_400_000);
+    expect(parseDurationMs("36501d")).toBeNull();
+    expect(parseDurationMs("99999999999d")).toBeNull();
 
     expect(isValidIanaTimezone("Asia/Shanghai")).toBe(true);
     expect(isValidIanaTimezone("America/New_York")).toBe(true);
