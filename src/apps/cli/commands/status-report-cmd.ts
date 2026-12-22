@@ -158,7 +158,7 @@ export function handleV1Status(
       pipelineInputs: shownInputs, delegation, liveCheckouts: resolvedRepoRoot ? [resolvedRepoRoot] : [], resolveEffectivePrimary: cachedEffectivePrimary,
       ...(includePolicy ? { rubrics: { repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) } } : {}),
     });
-    const { presence, paused, worktreeBadge, rubricsCatalog, rubricsWarnings } = snapshot;
+    const { snapshotVersion, presence, paused, worktreeBadge, rubricsCatalog, rubricsWarnings } = snapshot;
     const pipelines = compact ? compactWorktreePipelines(snapshot.pipelines, { activeRepoRoot: resolvedRepoRoot }) : snapshot.pipelines;
     const statusPrimaryRoot = resolvedRepoRoot ? (cachedEffectivePrimary(resolvedRepoRoot) ?? resolvedRepoRoot) : null;
     const statusScope: ReportProjectScope | null = !includeAll && repoFilter && resolvedRepoRoot && statusPrimaryRoot
@@ -176,7 +176,7 @@ export function handleV1Status(
     return {
       ...okOutput("status", {
         ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
-        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
+        ...(cliVersion ? { cliVersion } : {}), snapshotVersion, repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(projectReports.length > 0 ? { projectReports } : {}),
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),

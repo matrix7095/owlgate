@@ -8,10 +8,11 @@ import {
   validateOwlGatePolicyOverlay as raw_validateOwlGatePolicyOverlay,
   validateOwlGatePolicy as raw_validateOwlGatePolicy,
   validateReviewerConclusion as raw_validateReviewerConclusion,
+  validateStatusSnapshot as raw_validateStatusSnapshot,
   type RawValidationError,
   type RawValidator,
 } from "./validators.generated.mjs";
-import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion } from "./types.generated.js";
+import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion, StatusSnapshot } from "./types.generated.js";
 
 export interface ContractValidationIssue {
   readonly path: string;
@@ -69,4 +70,8 @@ export function validateReviewerConclusion(input: unknown): ContractValidationRe
   return runValidator(raw_validateReviewerConclusion, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "621a29a263ad19d07c5a4407f17ea338c57779d01b0f5f8ee0f94b988466704c";
+export function validateStatusSnapshot(input: unknown): ContractValidationResult<StatusSnapshot> {
+  return runValidator(raw_validateStatusSnapshot, input);
+}
+
+export const CONTRACTS_SCHEMA_DIGEST = "6c34d674ff42c9909c846c1902c89fd5a32af0e75be8d59e40969babec623ace";

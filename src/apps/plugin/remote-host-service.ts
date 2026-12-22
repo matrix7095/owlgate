@@ -2,7 +2,7 @@ import { extractRoundRiskDetails } from "../../kernel/round-outcome.js";
 import { parseCodexTrustReceipt, type AgentSkillState, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { isValidDelegationRouteState, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
-import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
+import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type { DelegationDecisionRecord } from "../../ports/store.js";
 import {
@@ -14,6 +14,7 @@ import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "
 import { cleanPolicyFieldSources } from "./policy-utils.js";
 import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import { PANEL_STATUS_ARGS } from "../shared/panel-status.js";
+import { readStatusSnapshot } from "../shared/status-snapshot.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
   type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRiskView, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
@@ -355,6 +356,41 @@ function parseRemoteRubricsCatalog(raw: unknown): readonly RubricCatalogItemView
   return out;
 }
 
+type RemoteStatus = Pick<V1PanelSnapshot, "pipelines" | "projectReports" | "worktreeDiff" | "delegation" | "worktreeBadge" | "rubricsCatalog" | "rubricsWarnings">;
+type RemoteStatusReading = { readonly status: RemoteStatus | null; readonly problem: string | null; readonly pluginOutdated?: boolean };
+
+function readRemoteStatus(data: Readonly<Record<string, unknown>>): RemoteStatusReading {
+  const reading = readStatusSnapshot(data);
+  if (reading.kind === "unversioned") return readUnversionedStatus(data);
+  if (reading.kind === "newer") return { status: null, problem: `uses status format ${reading.version}, which this plugin cannot read`, pluginOutdated: true };
+  if (reading.kind === "invalid") return { status: null, problem: `sent status data that this plugin cannot read (${reading.path})` };
+  const { pipelines, projectReports, worktreeDiff, delegation, worktreeBadge, rubricsCatalog, rubricsWarnings } = reading.snapshot;
+  return {
+    problem: null,
+    status: {
+      pipelines, delegation: delegation as DelegationSnapshotView, worktreeBadge,
+      ...(projectReports ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}), ...(rubricsCatalog ? { rubricsCatalog } : {}), ...(rubricsWarnings ? { rubricsWarnings } : {}),
+    },
+  };
+}
+
+function readUnversionedStatus(data: Readonly<Record<string, unknown>>): RemoteStatusReading {
+  const delegation = mapRemoteDelegation(data["delegation"]), worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
+  const missing = [...(Array.isArray(data["pipelines"]) ? [] : ["pipelines"]), ...(delegation ? [] : ["delegation"])];
+  const badge = isPlainObj(data["worktreeBadge"]) ? data["worktreeBadge"] : {}, rubricsCatalog = parseRemoteRubricsCatalog(data["rubricsCatalog"]);
+  return {
+    problem: missing.length > 0 ? `lacks ${missing.join(", ")} data` : null,
+    status: {
+      pipelines: mapObjList(data["pipelines"], mapRemotePipeline), projectReports: mapObjList(data["projectReports"], mapRemoteProjectQualityReport),
+      ...(delegation ? { delegation } : {}), ...(worktreeDiff ? { worktreeDiff } : {}), ...(rubricsCatalog ? { rubricsCatalog } : {}), rubricsWarnings: strArr(data["rubricsWarnings"]),
+      worktreeBadge: {
+        enabled: typeof badge["enabled"] === "boolean" ? badge["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
+        style: isWorktreeBadgeStyle(badge["style"]) ? badge["style"] : DEFAULT_WORKTREE_BADGE_CONFIG.style,
+      },
+    },
+  };
+}
+
 export async function buildPairedEnvSnapshot(
   envName: string,
   options: {
@@ -390,8 +426,7 @@ export async function buildPairedEnvSnapshot(
       const data = result.output?.data;
       if (!discovering || !result.forwarded || !result.ok || data?.["repoRoot"] !== selected ||
           data["cliVersion"] !== PLUGIN_VERSION || !Array.isArray(data["pipelines"])) return;
-      const row = data["pipelines"].find((r: unknown) => isPlainObj(r) && r["worktreePath"] === selected);
-      const pipeline = isPlainObj(row) ? mapRemotePipeline(row) : null;
+      const pipeline = readRemoteStatus(data).status?.pipelines.find((p) => p.worktreePath === selected);
       if (!pipeline) return;
       options.onPreview?.({
         hostId: options.hostId, repoRoot: selected, hosts: [], repos: [], pipelines: [pipeline],
@@ -425,9 +460,8 @@ export async function buildPairedEnvSnapshot(
   }
 
   const data = statusRes.output.data;
-  const hasRemotePipelines = Array.isArray(data["pipelines"]);
-  const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
-  const projectReports = Array.isArray(data["projectReports"]) ? mapObjList(data["projectReports"], mapRemoteProjectQualityReport) : undefined;
+  const { status: remote, problem, pluginOutdated } = readRemoteStatus(data);
+  const { pipelines = [], projectReports, worktreeDiff, delegation, worktreeBadge = DEFAULT_WORKTREE_BADGE_CONFIG, rubricsCatalog, rubricsWarnings } = remote ?? {};
   const liveCliVersion = normalizeVersion(asStr(data["cliVersion"]));
   const cliVersion = liveCliVersion;
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
@@ -525,28 +559,13 @@ export async function buildPairedEnvSnapshot(
     const normEff = normRepoPathKey(effectiveRepo);
     effectiveRepos = effectiveRepos.map((r) => (normRepoPathKey(r.path) === normEff && r.hasOverride === undefined ? { ...r, hasOverride: activeRepoOverride } : r));
   }
-  const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const rawPresence: "online" | "resting" = data["presence"] === "resting" ? "resting" : "online";
-  const delegation = mapRemoteDelegation(data["delegation"]);
-  const missingStatusFields: string[] = [];
-  if (!hasRemotePipelines) missingStatusFields.push("pipelines");
-  if (!liveCliVersion) missingStatusFields.push("cliVersion");
-  if (!delegation) missingStatusFields.push("delegation");
-  const incompatibleStatus = missingStatusFields.length > 0;
-  const cliUpdateAvailable = incompatibleStatus || Boolean(liveCliVersion && compareSemver(PLUGIN_VERSION, liveCliVersion) > 0);
-  const hostError = incompatibleStatus
-    ? `Remote host ${envName} CLI is outdated${liveCliVersion ? ` (v${liveCliVersion})` : ""} and lacks ${missingStatusFields.join(", ")} data; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`
+  const pluginBehind = pluginOutdated || Boolean(liveCliVersion && compareSemver(liveCliVersion, PLUGIN_VERSION) > 0);
+  const incompatible = problem ?? (liveCliVersion ? null : "lacks cliVersion data");
+  const cliUpdateAvailable = Boolean(incompatible && !pluginBehind) || Boolean(liveCliVersion && compareSemver(PLUGIN_VERSION, liveCliVersion) > 0);
+  const hostError = incompatible
+    ? `Remote host ${envName}${liveCliVersion ? ` (v${liveCliVersion})` : ""} ${incompatible}; ${pluginBehind ? "update the OwlGate plugin" : `upgrade remote owlgate CLI to v${PLUGIN_VERSION}`}.`
     : null;
-
-  const rawBadge = data["worktreeBadge"];
-  const worktreeBadge: WorktreeBadgeConfig = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge)
-    ? {
-        enabled: typeof (rawBadge as Record<string, unknown>)["enabled"] === "boolean" ? ((rawBadge as Record<string, unknown>)["enabled"] as boolean) : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
-        style: isWorktreeBadgeStyle((rawBadge as Record<string, unknown>)["style"]) ? ((rawBadge as Record<string, unknown>)["style"] as WorktreeBadgeStyle) : DEFAULT_WORKTREE_BADGE_CONFIG.style,
-      }
-    : DEFAULT_WORKTREE_BADGE_CONFIG;
-  const rubricsCatalog = parseRemoteRubricsCatalog(data["rubricsCatalog"]);
-  const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w): w is string => typeof w === "string") : undefined;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
     ...(!hostError && Array.isArray(data["pipelines"]) && data["pipelines"].length === pipelines.length ? { timelineSyncedAt: nowIso } : {}),

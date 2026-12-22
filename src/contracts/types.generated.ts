@@ -291,3 +291,229 @@ export interface ReviewerFinding {
   prior_id: string | null;
   rubric_id?: string | null;
 }
+
+// Source: contracts/schemas/status-snapshot.schema.json
+/**
+ * The part of `owlgate status --json` that the CLI and the panel share. Readers accept unknown keys. A new enumerated value or a changed meaning needs a new snapshotVersion.
+ */
+export interface StatusSnapshot {
+  snapshotVersion: 1;
+  presence: "online" | "resting";
+  paused: boolean;
+  delegation: StatusDelegation;
+  worktreeBadge: StatusBadge;
+  pipelines: StatusPipeline[];
+  projectReports?: StatusProjectReport[];
+  worktreeDiff?: StatusWorktreeDiff;
+  rubricsCatalog?: StatusRubric[];
+  rubricsWarnings?: string[];
+}
+export interface StatusDelegation {
+  presence: "online" | "resting";
+  route: "paused" | "pep_blocked" | "lease" | "script_resting" | "script_online" | "quiet_window" | "default_online";
+  reason: string;
+  allowOracleDecide: boolean;
+  enabled: boolean;
+  activeLease: null | StatusLease;
+  remainingLeaseMs: number | null;
+  remainingBudget: number | null;
+  quietWindow: null | StatusQuietWindow;
+  script: string | null;
+  scriptProbe: null | StatusScriptProbe;
+  pendingDecisions: StatusDecision[];
+  reasonCode?: string;
+  reasonParams?: {
+    [k: string]: string | number | undefined;
+  };
+  onlineOverrideUntil?: string | null;
+  recentDecisions?: StatusDecision[];
+}
+export interface StatusLease {
+  leaseId: string;
+  scopeType: "repo" | "global";
+  repo: string | null;
+  maxDecisions: number;
+  usedDecisions: number;
+  grantedAt: string;
+  expiresAt: string;
+}
+export interface StatusQuietWindow {
+  start: string;
+  end: string;
+  timezone: string;
+}
+export interface StatusScriptProbe {
+  ok: boolean;
+  state?: "online" | "resting" | "default";
+  reason?: string | null;
+  error?: string;
+  durationMs?: number;
+}
+export interface StatusDecision {
+  caseId: string;
+  leaseId: string | null;
+  route: string;
+  optionId: string | null;
+  confidence: string | null;
+  rationale: string | null;
+  compensationJson: string | null;
+  reviewStatus: "pending" | "accepted" | "rolled_back";
+  reviewedAt: string | null;
+  createdAt: string;
+}
+export interface StatusBadge {
+  enabled: boolean;
+  style: "emoji" | "minimal" | "text";
+}
+export interface StatusPipeline {
+  worktreePath: string;
+  repo: string;
+  branch: string | null;
+  updatedAt: string;
+  state: "running" | "pass" | "blocked" | "human" | "idle";
+  totals: StatusTotals;
+  steps: StatusStep[];
+  findings: StatusFinding[];
+}
+export interface StatusTotals {
+  durationMs: number | null;
+  tokens: number | null;
+  findings: number;
+  resolved: number;
+  open: number;
+  blockers?: number;
+  blockersResolved?: number;
+  blockersOpen?: number;
+  advisories?: number;
+}
+export interface StatusStep {
+  key: string;
+  caseId: string;
+  role: "reviewer" | "oracle";
+  kind: string;
+  label: string;
+  round: number;
+  agent: string | null;
+  model: string | null;
+  effort: string | null;
+  family: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  tokens: number | null;
+  verdict:
+    | "running"
+    | "block"
+    | "pass"
+    | "approve"
+    | "revise"
+    | "decided"
+    | "ruled"
+    | "skipped"
+    | "human"
+    | "error"
+    | "tampered";
+  conclusion: string | null;
+  summary: string | null;
+  trigger: StatusTrigger;
+  raised: string[];
+  resolved: string[];
+  sessionId: string | null;
+  terminalHandle: string | null;
+  sessionAlive: boolean;
+  unconfirmedSince?: string;
+  attention?: "reviewer_question" | "invalid_conclusion";
+  remaining?: string[];
+  targetCaseId?: string | null;
+  ruledFindingIds?: string[];
+  rulings?: StatusRuling[];
+  risk?: StatusRisk;
+}
+export interface StatusTrigger {
+  kind: string;
+  ruleIndex: number | null;
+  reason: string;
+  headSha: string | null;
+}
+export interface StatusRuling {
+  findingId: string;
+  ruling: string;
+  reason: string;
+}
+export interface StatusRisk {
+  tier: "L0" | "L1" | "L2";
+  reviewBlocking: boolean;
+  ruleIds: string[];
+  reasons: string[];
+  matchedFiles: string[];
+  matches: StatusRiskMatch[];
+}
+export interface StatusRiskMatch {
+  id: string;
+  reason: string;
+  matchedPaths: string[];
+  reviewMode: "block" | "warn";
+}
+export interface StatusFinding {
+  id: string;
+  severity: "blocker" | "major" | "minor";
+  claim: string;
+  file: string | null;
+  line: number | null;
+  acceptanceCriteria: string | null;
+  status: "open" | "resolved" | "overruled" | "upheld";
+  firstRound: number;
+  lastRound: number;
+  dispute: string | null;
+  rulingReason: string | null;
+  caseId?: string;
+  evidence?: string | null;
+  repro?: string | null;
+}
+export interface StatusProjectReport {
+  repo: string;
+  repoRoot: string | null;
+  worktreePath: string;
+  worktreePaths: string[];
+  windowDays: number;
+  reviewedCases: number;
+  firstPassCount: number;
+  averageRounds: number | null;
+  medianRoundDurationMs: number | null;
+  multiRoundBlockers: number;
+  hotspotFiles: StatusHotspotFile[];
+  rubricStats: StatusRubricStat[];
+}
+export interface StatusHotspotFile {
+  file: string;
+  casesCount: number;
+  findingsCount: number;
+  blockerCount: number;
+}
+export interface StatusRubricStat {
+  rubricId: string;
+  total: number;
+  overruled: number;
+  effectiveFalsePositiveRate: number;
+}
+export interface StatusWorktreeDiff {
+  worktreePath: string;
+  scope: "working" | "branch" | "clean";
+  files: number;
+  added: number;
+  deleted: number;
+}
+export interface StatusRubric {
+  id: string;
+  namespace: "owlgate" | "user" | "repo";
+  version: number;
+  description: string;
+  roles: ("reviewer" | "oracle")[];
+  stages: ("review" | "plan" | "decide" | "arbitrate")[];
+  paths: string[];
+  defaultEnforcement: "off" | "advisory" | "blocking";
+  estimatedTokens: number;
+  sourcePath: string;
+  hasPrecheck: boolean;
+  preview: string;
+}
