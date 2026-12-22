@@ -18,7 +18,7 @@ Keep settings, databases and Git fixtures isolated in tests. Include evidence fo
 ## What belongs in Git
 
 - Commit source, the lockfile, reviewed documentation and media, shared review rubrics, and test data used by an active test. Use fictional accounts, projects and host names. Include a reference to the consuming test when adding a fixture.
-- Keep personal policy, SSH targets, credentials, databases, package tarballs, raw captures and investigation notes outside the repository. See [the ignore rules](.gitignore). For the Windows test host, use the [local settings in AGENTS.md](AGENTS.md#after-a-panel-or-ui-change).
+- Keep personal policy, SSH targets, credentials, databases, package tarballs, raw captures and investigation notes outside the repository. See [the ignore rules](.gitignore). For the Windows test host, use the [local settings in the maintainer workflow](docs/guide/maintainer-workflow.md#after-a-panel-or-ui-change).
 - Regenerate contracts and translations from their sources. The release PR owns both shipped bundles. These files allow the CLI and plugin to start from a release tag.
 - Retire completed implementation plans once the maintained guides cover the behavior. Preserve decision records, marking superseded decisions and linking to the replacement. Link historical source files at an immutable commit.
 
