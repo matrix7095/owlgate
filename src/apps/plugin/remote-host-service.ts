@@ -80,9 +80,8 @@ const matchesHiddenPolicyPath = (policyPath: string | null, hiddenSet: ReadonlyS
 function mapRemoteFinding(raw: Record<string, unknown>): FindingView | null {
   const [id, claim] = [asStr(raw["id"]), asStr(raw["claim"])];
   if (!id || !claim) return null;
-  const caseId = asStr(raw["caseId"]);
   return {
-    ...(caseId ? { caseId } : {}), id, claim,
+    caseId: asStr(raw["caseId"]) ?? "", id, claim,
     severity: raw["severity"] === "blocker" || raw["severity"] === "minor" ? raw["severity"] : "major",
     file: asStr(raw["file"]), line: asNumOrNull(raw["line"]), acceptanceCriteria: asStr(raw["acceptanceCriteria"]),
     evidence: asStr(raw["evidence"]), repro: asStr(raw["repro"]),

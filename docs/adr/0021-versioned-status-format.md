@@ -12,7 +12,7 @@ On a real ledger the copy changed nothing. It only dropped two delegation fields
 
 - `contracts/schemas/status-snapshot.schema.json` describes the status that the CLI and the panel share. `owlgate status --json` carries `snapshotVersion: 1`. Policy payloads stay outside it because they have their own schema.
 - Readers accept unknown keys, so adding an optional key keeps the version. A new enumerated value, a new required key or a changed meaning needs the next version.
-- The panel uses a valid payload as it is. For any other payload it shows no rows and says which part it cannot read and which side to upgrade. It never guesses. Rules that a schema cannot express, such as a lease that has spent more than its budget, are checked in `readStatusSnapshot`.
+- The panel uses a valid payload as it is. For any other payload it shows no rows and says which part it cannot read and which side to upgrade. It never guesses, and it discards the rows it cached for that host. A failed connection still keeps them. Rules that a schema cannot express, such as a lease that has spent more than its budget or a finding listed twice, are checked in `readStatusSnapshot`.
 - A payload without `snapshotVersion` comes from an older CLI and still goes through the old hand-written copy. That copy is removed in a later release, after which such a host must upgrade, as in [ADR-0012](0012-drop-legacy-compat-and-simplify-architecture.md).
 
 ## Consequences

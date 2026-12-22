@@ -10,6 +10,7 @@ import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-servic
 import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import { readForwardedDelegation } from "../../src/apps/shared/delegation-state.js";
+import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
 import { buildStatusSnapshot, readStatusSnapshot } from "../../src/apps/shared/status-snapshot.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
 
@@ -56,7 +57,10 @@ describe("versioned status format", () => {
     ["finding status", (d) => { d.pipelines[0].findings[0].status = "parked"; }, "/pipelines/0/findings/0/status"],
     ["group state", (d) => { d.pipelines[0].state = "parked"; }, "/pipelines/0/state"],
     ["version type", (d) => { d.snapshotVersion = "1"; }, "/snapshotVersion"],
-    ["missing part", (d) => { delete d.delegation; }, "/"],
+    ["missing part", (d) => { delete d.delegation; }, "/delegation"],
+    ["finding without its review", (d) => { delete d.pipelines[0].findings[0].caseId; }, "/pipelines/0/findings/0/caseId"],
+    ["finding with an empty review", (d) => { d.pipelines[0].findings[0].caseId = ""; }, "/pipelines/0/findings/0/caseId"],
+    ["repeated finding", (d) => { d.pipelines[0].findings.push(d.pipelines[0].findings[0]); }, "/pipelines/0/findings/1"],
     ["overspent lease", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: { ...lease, usedDecisions: 3 } }); }, "/delegation"],
     ["lease route without a lease", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: null }); }, "/delegation"],
   ])("asks for an upgrade instead of guessing an unknown %s", async (_name, edit, path) => {
@@ -68,6 +72,10 @@ describe("versioned status format", () => {
 
   it("accepts a consistent lease", () => {
     expect(readStatusSnapshot(payload((d) => Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: lease }))).kind).toBe("ok");
+  });
+
+  it("accepts the same finding id in two reviews", () => {
+    expect(readStatusSnapshot(payload((d) => d.pipelines[0].findings.push({ ...d.pipelines[0].findings[0], caseId: "rev-2" }))).kind).toBe("ok");
   });
 
   it("asks for a plugin update when the other host is newer", async () => {
@@ -104,5 +112,56 @@ describe("versioned status format in the worker", () => {
     expect((await read()).pipelines).toHaveLength(1);
     data = payload((d) => { d.pipelines[0].steps[0].verdict = "postponed"; });
     for (let i = 0; i < 2; i++) expect(await read()).toMatchObject({ pipelines: [], hostError: expect.stringContaining("/pipelines/0/steps/0/verdict") });
+  });
+});
+
+describe("versioned status format in the panel", () => {
+  const base = loadPanelCheckScenarios()["timeline_worktree"]!.requests!["v1.snapshot"] as V1PanelSnapshot;
+  const hosts = [{ hostId: "local", label: "Local", kind: "local" as const, reachable: true, stale: false }, { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false }];
+  const host = (snap: V1PanelSnapshot): V1PanelSnapshot => { const at = new Date().toISOString(); return { ...snap, hosts, refreshedAt: at, lastSuccessAt: at, dataStale: false }; };
+  const good = async () => host(await remote(payload((d) => { d.pipelines[0].branch = "feat/old-row"; })));
+  const rejected = async () => host(await remote(payload((d) => { d.snapshotVersion = 2; })));
+
+  async function panel(first: V1PanelSnapshot) {
+    const state = { live: first, cached: null as V1PanelSnapshot | null };
+    const h = mountPanel({
+      initialStorage: { activeHost: "env:Gcp", followWorkspace: false, panelTab: "timeline" },
+      requests: {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }), "v1.activeHost.set": () => ({ ok: true }),
+        "v1.snapshot": (p: { hostId?: string; cachedOnly?: boolean }) => (p.hostId === "local" ? { ...host(base), hostId: "local" } : p.cachedOnly ? state.cached : state.live),
+      },
+    });
+    h.setup(); await h.flush(12);
+    const reopen = async () => { pickHostRow(h, "本地"); await h.flush(12); pickHostRow(h, "Gcp"); await h.flush(12); };
+    const refresh = async () => { h.press(findNodes(h.Panel(), (n) => n.props["icon"] === "refresh")[0]!); await h.flush(12); };
+    return { h, state, reopen, refresh, text: () => collectText(h.Panel()) };
+  }
+
+  it.each(["push", "refresh"])("never shows an old row again after a rejected %s", async (via) => {
+    const p = await panel(await good()), bad = await rejected();
+    try {
+      expect(p.text()).toContain("feat/old-row");
+      p.state.live = bad;
+      if (via === "push") { p.h.emitEvent("v1.snapshot.updated", bad); await p.h.flush(12); } else await p.refresh();
+      for (const again of [p.reopen, async () => { p.h.setup(); await p.h.flush(12); }]) {
+        await again();
+        expect(p.text()).not.toContain("feat/old-row");
+        expect(p.text()).toContain("update the OwlGate plugin");
+      }
+      p.state.live = await good();
+      await p.reopen();
+      expect(p.text()).toContain("feat/old-row");
+      expect(p.text()).not.toContain("update the OwlGate plugin");
+    } finally { p.h.dispose(); }
+  });
+
+  it("keeps the last rows when the connection fails", async () => {
+    const p = await panel(await good());
+    try {
+      p.state.live = { ...(await good()), pipelines: [], dataStale: true, hostError: "relay_disconnected" };
+      p.h.emitEvent("v1.snapshot.updated", p.state.live); await p.h.flush(12);
+      await p.reopen();
+      expect(p.text()).toContain("feat/old-row");
+    } finally { p.h.dispose(); }
   });
 });

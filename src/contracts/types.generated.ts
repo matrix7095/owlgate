@@ -466,7 +466,7 @@ export interface StatusFinding {
   lastRound: number;
   dispute: string | null;
   rulingReason: string | null;
-  caseId?: string;
+  caseId: string;
   evidence?: string | null;
   repro?: string | null;
 }

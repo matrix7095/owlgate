@@ -36,6 +36,7 @@
     "StatusFinding": {
       "type": "object",
       "required": [
+        "caseId",
         "id",
         "severity",
         "claim",
@@ -76,7 +77,7 @@
         "rulingReason": {
           "type": ["string", "null"]
         },
-        "caseId": { "type": "string" },
+        "caseId": { "type": "string", "minLength": 1 },
         "evidence": {
           "type": ["string", "null"]
         },

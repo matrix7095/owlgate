@@ -18,6 +18,7 @@ export interface ContractValidationIssue {
   readonly path: string;
   readonly keyword: string;
   readonly message: string;
+  readonly missingProperty?: string;
 }
 
 export type ContractValidationResult<T> =
@@ -45,6 +46,7 @@ function runValidator<T>(
         path: err.instancePath || "/",
         keyword: err.keyword,
         message: `${err.message ?? "validation failed"}${extraProp}`,
+        ...(typeof err.params["missingProperty"] === "string" ? { missingProperty: err.params["missingProperty"] } : {}),
       };
     }),
   };
@@ -74,4 +76,4 @@ export function validateStatusSnapshot(input: unknown): ContractValidationResult
   return runValidator(raw_validateStatusSnapshot, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "6c34d674ff42c9909c846c1902c89fd5a32af0e75be8d59e40969babec623ace";
+export const CONTRACTS_SCHEMA_DIGEST = "3123a508f52ff7d226e86e43bc724a2e5af58e3b45b16fcc7e09d423b2d865a5";

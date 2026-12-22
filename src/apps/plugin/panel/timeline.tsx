@@ -398,7 +398,7 @@ function StepDetailBox({
   const disputedItems = step.kind === "arbitrate"
     ? (step.rulings ?? []).map((r) => ({ key: `${step.key}:${r.findingId}`, dispute: targetById.get(r.findingId)?.dispute ?? null, rulingReason: r.reason || null })).filter((x) => Boolean(x.dispute || x.rulingReason))
     : Array.from(byId.values()).filter((f) => (step.raised.includes(f.id) || step.resolved.includes(f.id) || (step.remaining?.includes(f.id) ?? false)) && Boolean(f.dispute || f.rulingReason))
-        .map((f) => ({ key: `${f.caseId ?? step.caseId}:${f.id}`, dispute: f.dispute, rulingReason: f.rulingReason }));
+        .map((f) => ({ key: `${f.caseId || step.caseId}:${f.id}`, dispute: f.dispute, rulingReason: f.rulingReason }));
   const sha = shortSha7(step.trigger.headSha);
   const triggerParts = [step.trigger.ruleIndex !== null ? m.timeline_rule_index({ index: step.trigger.ruleIndex }, o) : null, step.trigger.reason || null].filter(Boolean);
   const renderFindingBlock = (f: FindingView, keyPrefix: string) => {
@@ -410,7 +410,7 @@ function StepDetailBox({
     const loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
     const ac = f.acceptanceCriteria?.trim() || null, ev = f.evidence?.trim() || null, rp = f.repro?.trim() || null;
     return (
-      <Stack key={`${keyPrefix}-${f.caseId ?? step.caseId}-${f.id}`} gap="none">
+      <Stack key={`${keyPrefix}-${f.caseId || step.caseId}-${f.id}`} gap="none">
         <Row gap="xs" align="center" wrap>
           <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>{findingSeverityLabel(f.severity, locale)}</Text>
           <Grow><Text size="xs">{f.claim}</Text></Grow>
@@ -463,7 +463,7 @@ function StepDetailBox({
         <Stack gap="xs">
           <Text size="xs" tone="success" weight="medium">{m.timeline_fixed_heading({ count: resolvedItems.length }, o)}</Text>
           {resolvedItems.map((f) => (
-            <Row key={`res-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
+            <Row key={`res-${f.caseId || step.caseId}-${f.id}`} gap="xs" align="center" wrap>
               <Text size="xs" tone="success">{m.timeline_fixed_badge({}, o)}</Text>
               <Grow><Text size="xs" muted>{f.claim}</Text></Grow>
             </Row>

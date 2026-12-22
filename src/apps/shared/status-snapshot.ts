@@ -53,8 +53,24 @@ export function readStatusSnapshot(data: Readonly<Record<string, unknown>>): Sta
   if (version === undefined) return { kind: "unversioned" };
   if (typeof version === "number" && version > SNAPSHOT_VERSION) return { kind: "newer", version };
   const parsed = validateStatusSnapshot(data);
-  if (!parsed.ok) return { kind: "invalid", path: parsed.issues[0]?.path ?? "/" };
-  return isConsistentDelegation(parsed.value.delegation) ? { kind: "ok", snapshot: parsed.value } : { kind: "invalid", path: "/delegation" };
+  if (!parsed.ok) {
+    const { path = "/", missingProperty } = parsed.issues[0] ?? {};
+    return { kind: "invalid", path: missingProperty ? `${path === "/" ? "" : path}/${missingProperty}` : path };
+  }
+  const path = isConsistentDelegation(parsed.value.delegation) ? repeatedFindingPath(parsed.value) : "/delegation";
+  return path ? { kind: "invalid", path } : { kind: "ok", snapshot: parsed.value };
+}
+
+function repeatedFindingPath({ pipelines }: StatusSnapshot): string | null {
+  for (const [p, { findings }] of pipelines.entries()) {
+    const seen = new Set<string>();
+    for (const [i, { caseId, id }] of findings.entries()) {
+      const key = JSON.stringify([caseId, id]);
+      if (seen.has(key)) return `/pipelines/${p}/findings/${i}`;
+      seen.add(key);
+    }
+  }
+  return null;
 }
 
 function isConsistentDelegation({ presence, route, activeLease: lease }: StatusSnapshot["delegation"]): boolean {

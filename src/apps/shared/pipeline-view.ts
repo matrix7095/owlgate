@@ -11,7 +11,7 @@ export type PipelineAttentionKind = "human" | "error";
 export type PipelineStepRiskMatchView = RiskRuleMatch;
 export type PipelineStepRiskView = StoredRiskDetails;
 export interface FindingView {
-  readonly caseId?: string; readonly id: string; readonly severity: FindingSeverity; readonly claim: string;
+  readonly caseId: string; readonly id: string; readonly severity: FindingSeverity; readonly claim: string;
   readonly file: string | null; readonly line: number | null; readonly acceptanceCriteria: string | null;
   readonly evidence?: string | null; readonly repro?: string | null;
   readonly status: FindingStatus; readonly firstRound: number; readonly lastRound: number;
