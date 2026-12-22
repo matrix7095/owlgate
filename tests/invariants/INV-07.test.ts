@@ -360,6 +360,7 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
         ["oracle", "plan", planFile, "--json"],
         ["oracle", "decide", planFile, "--json"],
         ["oracle", "arbitrate", "rev-40m", "--json"],
+        ["dispute", "rev-40m", "F1", "--reason", "validated upstream", "--arbitrate", "--json"],
       ]) {
         const oraLive = await runCli(oraArgs, {
           cwd: otherDir,

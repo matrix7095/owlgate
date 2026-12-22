@@ -388,6 +388,14 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       };
       expect(withAdrRubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
       expect(withAdrRubrics.active.some((a) => a.id === "owlgate/reviewer-lean-diff")).toBe(true);
+
+      const spelled = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--paths", "./src/ports/store.ts, docs\\adr\\0011-x.md,src/ports/store.ts", "--repo-root", repo]), {
+        cwd: repo, orca: fakeOrca, env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(repo, "absent.yaml") },
+      });
+      expect(spelled.exitCode).toBe(0);
+      const spelledData = spelled.output.data as { changedFiles: string[]; rubrics: { skipped: { id: string; skipReason: string }[] } };
+      expect(spelledData.changedFiles).toEqual(["src/ports/store.ts", "docs/adr/0011-x.md"]);
+      expect(spelledData.rubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
