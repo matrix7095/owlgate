@@ -596,10 +596,9 @@ describe("CLI unknown commands, status/report/config", () => {
       runGit(repoA, ["worktree", "add", "-b", "feat/unpruned", repoAUnprunedRemoved]);
       rmSync(repoAUnprunedRemoved, { recursive: true, force: true });
 
-      const fixedDate = new Date("2026-12-10T12:00:00Z");
-      const nowMs = fixedDate.getTime();
+      const nowMs = Date.now(); // `--days 30` counts back from the real clock
       const isoDaysAgo = (d: number, addSec = 0) => new Date(nowMs - d * 86_400_000 + addSec * 1000).toISOString();
-      const codexSessionDir = join(homeDir, ".codex", "sessions", "2026", "12", "05");
+      const codexSessionDir = join(homeDir, ".codex", "sessions", ...isoDaysAgo(5).slice(0, 10).split("-"));
       mkdirSync(codexSessionDir, { recursive: true });
       writeFileSync(
         join(codexSessionDir, "rollout-a1.jsonl"),
