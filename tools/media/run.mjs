@@ -23,6 +23,7 @@ import { modelRoutingSvg } from "./model-routing.mjs";
 import { CJK, CJK_FAMILIES } from "./owl.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
 import { reviewScopeSvg } from "./review-scope.mjs";
+import { screenshotSvg } from "./screenshots.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CACHE = join(ROOT, "node_modules", ".cache", "owlgate-media");
@@ -46,6 +47,7 @@ export const SOURCES = [
   ...bilingual("review-scope.png", (lang) => ({ svg: () => reviewScopeSvg(lang) })),
   ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
+  ...["review", "attention", "delegation"].map((name) => ({ out: `assets/screenshots/${name}.png`, svg: () => screenshotSvg(name), scale: 1 })),
 ];
 
 const SITE_PAGES = ["index", "plan", "review", "models", "index-zh", "plan-zh", "review-zh", "models-zh"];

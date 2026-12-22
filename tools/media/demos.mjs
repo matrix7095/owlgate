@@ -43,33 +43,34 @@ const pill = (x, cy, label, color, lang, { anchor = "end" } = {}) => {
     ${text(left + w / 2, cy + 5.5, label, { size, weight: 700, fill: color, anchor: "middle", family: fontFor(lang) })}`;
 };
 
+// A real case: PR #178, plan-91430eca and rev-8105e16b. Keep the steps and verdicts as recorded.
 const REVIEW = {
   en: {
-    counter: (n) => `EXAMPLE 0${n} / 04`, timeline: "Gate timeline",
+    counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Gate timeline",
     steps: [
-      { title: "Check the plan", sub: ["Switch hosts without mixing up", "their panel data."], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "Catch a missing ID", sub: ["The cache uses only the project path.", "Same path, wrong host."], code: [["$", "owlgate review"]] },
-      { title: "Fix the cache key", sub: ["The author adds the host ID to", "separate the cache entries."], code: [["-", "key(path)"], ["+", "key(hostId, path)"]] },
-      { title: "Verify the fix", sub: ["The reviewer checks both hosts.", "Each panel loads the right data."], code: [["$", "owlgate review"]] },
+      { title: "Approve the plan", sub: ["The plan reworks how OwlGate", "reads its own command flags."], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "Block the commit", sub: ["After the change, --skip false", "counts as --skip."], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
+      { title: "Fix the parser", sub: ["The author makes the parser", "keep an explicit false."], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
+      { title: "Pass the fix", sub: ["The reviewer checks the new commit.", "Both blockers are resolved."], code: [["$", "owlgate review"]] },
     ],
     rows: [
-      { label: "Plan", by: "Oracle", verdict: "Approve", tone: GREEN, note: "plan.md" },
-      { label: "Review R1", by: "Reviewer", verdict: "Block", tone: RED, note: "Cache key missing host ID" },
-      { label: "Review R2", by: "Reviewer", verdict: "Pass", tone: GREEN, note: "Host IDs now isolate cache entries" },
+      { label: "Plan", by: "Claude", verdict: "Approve", tone: GREEN, note: "Claude · no blockers" },
+      { label: "Review R1", by: "Codex", verdict: "Block", tone: RED, note: "Codex · --skip false turns skip on" },
+      { label: "Review R2", by: "Codex", verdict: "Pass", tone: GREEN, note: "Codex · both blockers resolved" },
     ],
   },
   zh: {
-    counter: (n) => `示例 0${n} / 04`, timeline: "门禁时间线",
+    counter: (n) => `真实案例 0${n} / 04`, timeline: "门禁时间线",
     steps: [
-      { title: "评审方案", sub: ["切换主机时，面板只显示", "当前主机的数据。"], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "发现问题", sub: ["缓存只按路径区分项目。", "两台主机路径相同，就会读错数据。"], code: [["$", "owlgate review"]] },
-      { title: "作者修复", sub: ["作者把主机 ID 加进缓存键。", "每台主机单独存一份数据。"], code: [["-", "key(path)"], ["+", "key(hostId, path)"]] },
-      { title: "复审放行", sub: ["审查员确认，切换主机后，", "面板显示的数据来自正确的主机。"], code: [["$", "owlgate review"]] },
+      { title: "批准方案", sub: ["方案要改写 OwlGate", "解析命令参数的方式。"], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "拦下提交", sub: ["改动之后，--skip false", "被当成了 --skip。"], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
+      { title: "作者修复", sub: ["作者修改解析器，", "保留明确写出的 false。"], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
+      { title: "复审放行", sub: ["审查员检查新提交，", "两个阻塞问题都已解决。"], code: [["$", "owlgate review"]] },
     ],
     rows: [
-      { label: "方案", by: "Oracle", verdict: "批准", tone: GREEN, note: "plan.md" },
-      { label: "审查 R1", by: "Reviewer", verdict: "拦截", tone: RED, note: "缓存键缺少主机 ID" },
-      { label: "审查 R2", by: "Reviewer", verdict: "放行", tone: GREEN, note: "缓存已按主机 ID 隔离" },
+      { label: "方案", by: "Claude", verdict: "批准", tone: GREEN, note: "Claude · 没有阻塞问题" },
+      { label: "审查 R1", by: "Codex", verdict: "拦截", tone: RED, note: "Codex · --skip false 变成了跳过" },
+      { label: "审查 R2", by: "Codex", verdict: "放行", tone: GREEN, note: "Codex · 两个阻塞问题已解决" },
     ],
   },
 };
@@ -104,7 +105,7 @@ function reviewFrame(lang, stepIndex, progress) {
       ${T(x0 + 64, y + 36, done ? row.note : row.by, { size: 16, fill: done ? INK.body : DIM, family: done && row.note.endsWith(".md") ? MONO : fontFor(lang) })}
       ${done ? pill(x0 + cw - 28, y, row.verdict, row.tone, lang) : T(x0 + cw - 44, y + 7, "—", { size: 20, fill: DIM, anchor: "middle" })}`;
   });
-  return svg(W, H, `${ground(W, H)}${topBar(W, lang, { context: "fix/panel-host-cache", contextIcon: "branch", counter: c.counter(stepIndex + 1), progress })}${left}${right}`);
+  return svg(W, H, `${ground(W, H)}${topBar(W, lang, { context: "PR #178", contextIcon: "branch", counter: c.counter(stepIndex + 1), progress })}${left}${right}`);
 }
 
 const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);

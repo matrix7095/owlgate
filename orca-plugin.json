@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "5.1.0",
-  "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca, within each project's stated scope. Route reviews across Codex, Claude Code and Antigravity.",
+  "description": "Have another agent check your commits before you push. Code review, plan review and overnight delegation for Claude Code, Codex and Antigravity in Orca.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
@@ -13,8 +13,25 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate for Orca coding agents. Review plans before coding, check commits before push and delegate routine decisions overnight."
+    "alt": "OwlGate. Another agent checks your commits before you push. Code review, plan review and overnight delegation."
   },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/review.png",
+      "alt": "OwlGate panel with a blocked review. Two findings show the file, the line and the fix criteria, and one earlier finding is verified as fixed.",
+      "caption": "What the reviewer caught, with the file, the line and what a fix must do"
+    },
+    {
+      "path": "assets/screenshots/attention.png",
+      "alt": "OwlGate Host view filtered to the one worktree out of three that needs a person.",
+      "caption": "Only the worktrees that need you"
+    },
+    {
+      "path": "assets/screenshots/delegation.png",
+      "alt": "OwlGate delegation settings with four hours and the current repository selected.",
+      "caption": "Hours and repository limits for overnight delegation"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.292"
   },

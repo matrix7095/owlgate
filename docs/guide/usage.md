@@ -18,7 +18,7 @@ Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent
 
 **Already installed?** Run `owlgate version`. To inspect an existing setup, start with `owlgate policy test --explain`. It previews the rule and candidate models without starting a review or publishing a status.
 
-**New installation.** Install the [OwlGate CLI from npm](https://www.npmjs.com/package/owlgate) and check the installed version. Install the optional [Orca sidebar](#orca-plugin-panel) separately.
+**New installation.** To get the CLI and the [Orca sidebar](#orca-plugin-panel) together, install the plugin as shown in the [README](../../README.md#quick-start). For the CLI alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the installed version.
 
 ```sh
 npm install -g owlgate
