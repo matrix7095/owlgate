@@ -13,7 +13,7 @@ The owner was offered two options on 2026-12-22: keep blocking and correct the s
 
 - `owlgate check-push` evaluates every pushed ref, prints one reminder per finding and exits 0. `data.reminders` carries `code`, `message`, `ref`, `headSha` and `nextCommand`. Usage and repository errors still exit 2.
 - The Orca hook shows a notification for a missing review and lets the command run. Orca offers a plugin only "deny" or "continue", so the agent itself reads the reminder in the `git push` output.
-- An agent's force push to `main` or `master` stays denied. This is a safety red line, not a review gate, so it no longer depends on the review record. The hook reads the arguments of each `git push` and the branch checked out where that push runs. The rule is code, so a branch policy cannot weaken it. Aliases, variables and scripts are not expanded.
+- An agent's force push to `main` or `master` stays denied. This is a safety red line, not a review gate, so it no longer depends on the review record. The hook splits the shell line into commands, reads the arguments of each `git push` and checks the branch checked out where that push runs. The rule is code, so a branch policy cannot weaken it. Aliases, variables and scripts are not expanded.
 - `owlgate init` no longer writes branch protection, and `ForgePort.requireStatus` is removed. Existing rules on a host are left as they are. An owner who wants a hard stop requires `owlgate/review` on the Git host.
 - `owlgate doctor` still reads branch rules, but a missing requirement is not a warning. Rules it cannot read still are.
 

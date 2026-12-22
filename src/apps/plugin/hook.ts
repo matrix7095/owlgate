@@ -16,8 +16,10 @@ function forcePushesDefaultBranch(command: string, cwd: string | null): boolean 
   return findForcePushTargets(command).some(({ dirs, branch }) => {
     if (branch === "default") return true;
     const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
-    if (!paths.some((path) => isAbsolute(path))) return false;
-    try { return /^(?:main|master)$/.test(resolveCurrentBranch(resolve(...paths))); } catch { return false; }
+    const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
+    const checkout = target && existsSync(target) ? target : cwd;
+    if (!checkout) return false;
+    try { return /^(?:main|master)$/.test(resolveCurrentBranch(checkout)); } catch { return false; }
   });
 }
 

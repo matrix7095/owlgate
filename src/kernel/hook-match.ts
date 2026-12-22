@@ -2,25 +2,60 @@ import type { PolicyEvent } from "./policy.js";
 
 export interface HookCommandMatch { readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge"; }
 
-function scanShell(input: string, mode: "segments" | "tokens"): string[] {
-  const out: string[] = [], keepQuote = mode === "segments";
-  let cur = "", inSingle = false, inDouble = false, escaped = false;
-  const flush = () => { if (keepQuote || cur.length > 0) { out.push(cur); cur = ""; } };
+// Inside double quotes a backslash only escapes these.
+const DOUBLE_QUOTE_ESCAPES = /["\\$`\n]/;
+
+function tokenize(input: string): string[] {
+  const out: string[] = [];
+  let cur = "", quote = "";
   for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!;
-    if (escaped) { if (keepQuote || ch !== "\n") cur += ch; escaped = false; }
-    else if (ch === "\\" && !inSingle && (!inDouble || /["\\$`\n]/.test(input[i + 1] ?? ""))) { escaped = true; if (keepQuote) cur += ch; }
-    else if (ch === "'" && !inDouble) { inSingle = !inSingle; if (keepQuote) cur += ch; }
-    else if (ch === '"' && !inSingle) { inDouble = !inDouble; if (keepQuote) cur += ch; }
-    else if (!inSingle && !inDouble) {
-      if (keepQuote && (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && !/[<>]/.test(input[i - 1] ?? "") && input[i + 1] !== ">"))) {
-        flush();
-        if ((ch === "|" || ch === "&") && input[i + 1] === ch) i += 1;
-      } else if (!keepQuote && /\s/.test(ch)) flush();
-      else cur += ch;
-    } else cur += ch;
+    const ch = input[i]!, next = input[i + 1] ?? "";
+    if (ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next))) { if (next !== "\n") cur += next; i += 1; }
+    else if (quote ? ch === quote : ch === "'" || ch === '"') quote = quote ? "" : ch;
+    else if (!quote && /\s/.test(ch)) { if (cur) out.push(cur); cur = ""; }
+    else cur += ch;
   }
-  if (keepQuote ? cur.trim().length > 0 : cur.length > 0) out.push(cur);
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Index of the `)` that closes the `(` at `open`, or -1. */
+function closingParen(input: string, open: number): number {
+  let depth = 0, quote = "";
+  for (let i = open; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (ch === "\\" && quote !== "'") i += 1;
+    else if (quote) { if (ch === quote) quote = ""; }
+    else if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")" && (depth -= 1) === 0) return i;
+  }
+  return -1;
+}
+
+type ShellPart = { readonly kind: "command"; readonly text: string } | { readonly kind: "substitution"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" };
+
+/** Splits a script at unquoted separators and subshell parentheses. `$(...)` bodies become parts of their own. */
+function shellParts(input: string): ShellPart[] {
+  const out: ShellPart[] = [];
+  let cur = "", quote = "", unclosed = false;
+  const flush = () => { if (cur.trim()) out.push({ kind: "command", text: cur }); cur = ""; };
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!, prev = input[i - 1] ?? "\n", next = input[i + 1] ?? "";
+    if (quote !== "'" && ((ch === "$" && next === "(" && !unclosed) || ch === "`")) {
+      const start = ch === "`" ? i + 1 : i + 2, end = ch === "`" ? input.indexOf("`", start) : closingParen(input, i + 1);
+      if (end >= 0) { out.push({ kind: "substitution", text: input.slice(start, end) }); cur += "$()"; i = end; continue; }
+      unclosed ||= ch === "$";
+    }
+    if (ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next))) { cur += ch + next; i += 1; }
+    else if (quote) { if (ch === quote) quote = ""; cur += ch; }
+    else if (ch === "'" || ch === '"') { quote = ch; cur += ch; }
+    else if (ch === "#" && /[\s;&|()]/.test(prev)) { while (i + 1 < input.length && input[i + 1] !== "\n") i += 1; }
+    else if (ch === "(" || ch === ")") { flush(); out.push(ch === "(" ? { kind: "open" } : { kind: "close" }); }
+    else if (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && !/[<>]/.test(prev) && next !== ">")) flush();
+    else cur += ch;
+  }
+  flush();
   return out;
 }
 
@@ -39,29 +74,67 @@ function skipCommandFlags(tokens: readonly string[], start: number, valueFlags: 
   return i;
 }
 
-const WRAPPER_RE = /^(?:env|command|exec|nohup|time|sudo|then|do|else)$/;
+const PREFIX_RE = /^(?:env|command|builtin|exec|nohup|time|if|elif|while|until|then|do|else|!|\{)$/;
+// These take values of their own, so the real command is the next git, gh or shell word, or a quoted script.
+const RUNNER_RE = /^(?:sudo|timeout|nice|ionice|stdbuf|setsid|xargs|find|watch|coproc|ssh|trap|script)$/;
 const SHELL_RE = /^(?:(?:ba|z|da)?sh|pwsh|powershell)(?:\.exe)?$/;
+const HEREDOC_RE = /(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1/;
 
-/** Splits a shell line into simple commands as unquoted tokens, without wrappers such as `env` or `bash -c`. */
-function simpleCommands(command: string): string[][] {
-  return scanShell(command, "segments").flatMap((segment) => {
-    const trimmed = segment.replace(/^[({\s]+/, "").replace(/[)}\s]+$/, "");
-    if (!trimmed || trimmed.startsWith("#")) return [];
-    const tokens = scanShell(trimmed, "tokens");
-    let i = 0;
-    while (i < tokens.length) {
-      const tok = tokens[i]!;
-      if (ENV_ASSIGN_RE.test(tok)) i += 1;
-      else if (WRAPPER_RE.test(basenameOf(tok))) {
-        i += 1;
-        while (i < tokens.length && (tokens[i]!.startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]!))) i += 1;
-      } else break;
-    }
-    const rest = tokens.slice(i);
-    if (rest.length === 0) return [];
-    const script = SHELL_RE.test(basenameOf(rest[0]!)) ? rest[rest.findIndex((t) => /^-(?:\w*c|command)$/i.test(t)) + 1] : undefined;
-    return script !== undefined && script !== rest[0] ? simpleCommands(script) : [rest];
+/** Removes heredoc bodies, which are text unless a shell reads them. */
+function dropHeredocText(script: string): string {
+  if (!script.includes("<<")) return script;
+  let end: string | null = null;
+  const kept = script.split("\n").filter((line) => {
+    if (end !== null) { if (line.trim() === end) end = null; return false; }
+    const tag = HEREDOC_RE.exec(line);
+    if (tag && !/\b(?:ba|z|da)?sh\b/.test(line.slice(0, tag.index))) end = tag[2]!;
+    return true;
   });
+  return end === null ? kept.join("\n") : script;
+}
+
+interface SimpleCommand { readonly tokens: readonly string[]; readonly dirs: readonly string[]; }
+
+function stripPrefixes(tokens: readonly string[]): readonly string[] {
+  let i = 0;
+  while (i < tokens.length) {
+    const name = basenameOf(tokens[i]!);
+    if (ENV_ASSIGN_RE.test(tokens[i]!)) i += 1;
+    else if (RUNNER_RE.test(name)) {
+      const at = tokens.findIndex((t, j) => j > i && (/^(?:git|gh)(?:\.exe)?$/.test(basenameOf(t)) || SHELL_RE.test(basenameOf(t))));
+      if (at < 0) break;
+      i = at;
+    } else if (PREFIX_RE.test(name)) {
+      i += 1;
+      while (i < tokens.length && (tokens[i]!.startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]!))) i += 1;
+    } else break;
+  }
+  return tokens.slice(i);
+}
+
+/** Lists the simple commands of a script with the directory changes in effect for each. Child shells keep theirs to themselves. */
+function simpleCommands(script: string, inherited: readonly string[] = []): SimpleCommand[] {
+  const out: SimpleCommand[] = [], outer: Array<readonly string[]> = [];
+  let dirs = inherited, previous = inherited;
+  for (const part of shellParts(dropHeredocText(script))) {
+    if (part.kind === "open") outer.push(dirs);
+    else if (part.kind === "close") dirs = outer.pop() ?? dirs;
+    else if (part.kind === "substitution") out.push(...simpleCommands(part.text, dirs));
+    else {
+      const tokens = stripPrefixes(tokenize(part.text));
+      if (tokens.length === 0) continue;
+      const name = basenameOf(tokens[0]!);
+      const scriptAt = SHELL_RE.test(name) ? tokens.findIndex((t) => /^-(?:\w*c|command)$/i.test(t)) + 1 : 0;
+      if (scriptAt > 0) out.push(...simpleCommands(tokens[scriptAt] ?? "", dirs));
+      else if (name === "eval") out.push(...simpleCommands(tokens.slice(1).join(" "), dirs));
+      else if (RUNNER_RE.test(name)) out.push(...tokens.filter((t) => /\s/.test(t)).flatMap((t) => simpleCommands(t, dirs)));
+      else if (name === "cd" || name === "pushd" || name === "popd") {
+        const target = tokens.slice(1).find((t) => t === "-" || !t.startsWith("-")) ?? (name === "popd" ? "-" : "~");
+        [previous, dirs] = [dirs, target === "-" ? previous : [...dirs, target]];
+      } else out.push({ tokens, dirs });
+    }
+  }
+  return out;
 }
 
 function matchTokens(tokens: readonly string[]): HookCommandMatch | null {
@@ -81,7 +154,7 @@ function matchTokens(tokens: readonly string[]): HookCommandMatch | null {
 }
 
 export function matchGatedShellCommand(command: string): HookCommandMatch | null {
-  for (const tokens of simpleCommands(command)) { const hit = matchTokens(tokens); if (hit) return hit; }
+  for (const { tokens } of simpleCommands(command)) { const hit = matchTokens(tokens); if (hit) return hit; }
   return null;
 }
 
@@ -117,7 +190,7 @@ function forcePushBranch(rawArgs: readonly string[]): ForcePushTarget["branch"] 
   for (const refspec of refspecs) {
     if (!force && !refspec.startsWith("+")) continue;
     const [src = "", dst = src] = refspec.replace(/^\+/, "").split(":");
-    if (dst === "HEAD" || dst === "@") { current = true; continue; }
+    if (dst === "HEAD" || dst === "@" || dst.includes("$")) { current = true; continue; }
     const ref = dst.startsWith("refs/") ? dst : `refs/heads/${dst.replace(/^heads\//, "")}`;
     const star = ref.indexOf("*");
     if ((src === "" && dst === "") || DEFAULT_REFS.some((r) => (star < 0 ? r === ref : r.startsWith(ref.slice(0, star))))) return "default";
@@ -127,9 +200,8 @@ function forcePushBranch(rawArgs: readonly string[]): ForcePushTarget["branch"] 
 
 /** Finds the pushes in a shell line that would force-update main/master or the branch that is checked out. */
 export function findForcePushTargets(command: string): ForcePushTarget[] {
-  const out: ForcePushTarget[] = [], cwd: string[] = [];
-  for (const tokens of simpleCommands(command)) {
-    if (tokens[0] === "cd" && tokens[1]) cwd.push(tokens[1]);
+  const out: ForcePushTarget[] = [];
+  for (const { tokens, dirs: cwd } of simpleCommands(command)) {
     if (matchTokens(tokens)?.event !== "push") continue;
     const at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true), dirs = [...cwd];
     for (let i = 1; i < at; i += 1) {

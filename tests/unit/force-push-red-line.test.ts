@@ -20,16 +20,28 @@ describe("force-push arguments", () => {
     "git push --force origin 'refs/heads/*:refs/heads/*'", "git push --force origin :", "git push -o ci.skip --force origin main",
     "git push \\\n  --force origin main", "(cd /x && git push --force origin main)", "bash -lc 'git push --force origin main'",
     "GIT_TRACE=1 sudo git push --force origin main", "sleep 1 & git push --force origin main", "git push --force origin feat/x main",
+    "if git push --force origin HEAD:main; then echo pushed; fi", "if ! git push --force origin HEAD:master; then exit 1; fi", "while ! git push --force origin main; do sleep 1; done",
+    "out=$(git push --force origin main 2>&1)", 'echo "$(git push --force origin main)"', "echo `git push --force origin main`", "# don't worry\ngit push --force origin main",
+    "timeout 60 git push --force origin main", "sudo -u bob git push --force origin main", "{ git push --force origin main; }", 'eval "git push --force origin main"',
+    "bash <<'EOF'\ngit push --force origin main\nEOF", "ssh host 'cd app && git push --force origin main'", "find . -exec git push --force origin main \\;", "grep '<<EOF' a.sh\ngit push --force origin main", "case x in x) git push --force origin main;; esac",
   ])("finds the default branch in %s", (command) => { expect(branches(command)).toEqual(["default"]); });
 
-  it.each(["git push --force", "git push -f origin", 'git push --force origin "HEAD"', "git push --force origin HEAD 2>&1", "git push origin +HEAD", "git push -f 2> /dev/null", "git push --force origin @"])(
+  it.each(["git push --force", "git push -f origin", 'git push --force origin "HEAD"', "git push --force origin HEAD 2>&1", "git push origin +HEAD", "git push -f 2> /dev/null", "git push --force origin @", 'git push --force origin "$(git branch --show-current)"'])(
     "leaves %s to the checked-out branch", (command) => { expect(branches(command)).toEqual(["current"]); });
 
   it.each([
     "git push origin main", "git push", "git push --force origin feat/main-nav", "git push --force origin main:feat/x", "git push origin +feat/x main",
     "git push --force origin 'refs/heads/feat/*:refs/heads/feat/*'", 'echo "git push --force origin main"', "echo git push --force origin main",
     'git commit -m "git push --force origin main"', "git push --force-if-includes origin main", "git push --follow-tags origin main", "git push origin main 2>&1", "",
+    "if git push --force origin feat/x; then echo pushed; fi", "cat > a.md <<'EOF'\ngit push --force origin main\nEOF", "git status # git push --force origin main",
+    "git commit -m \"$(cat <<'EOF'\nfix: don't push\ngit push --force origin main\nEOF\n)\"",
   ])("allows %s", (command) => { expect(branches(command)).toEqual([]); });
+});
+
+it("stays fast on long commands", () => {
+  const started = performance.now();
+  for (const text of ["a <<X\n".repeat(2e4), "$(".repeat(5e4)]) findForcePushTargets(text);
+  expect(performance.now() - started).toBeLessThan(5000);
 });
 
 describe("force-push red line across checkouts", () => {
@@ -75,6 +87,14 @@ describe("force-push red line across checkouts", () => {
       expectBoth(primary, `git -C "${feature}" ${push}`, false);
     }
     expectBoth(feature, 'git.exe push "--force" origin main', true);
+    for (const visit of ["(cd DIR && git status)", "bash -c 'cd DIR && git status'", "x=$(cd DIR && pwd)", "cd DIR && cd -"]) {
+      expectBoth(primary, `${visit.replace("DIR", "../feature")} && git push --force origin HEAD`, true);
+      expectBoth(feature, `${visit.replace("DIR", "../primary")} && git push --force origin HEAD`, false);
+    }
+    for (const push of ["(cd ../primary && git push --force origin HEAD)", "bash -c 'cd ../primary && git push --force'"]) expectBoth(feature, push, true);
+    expectBoth(primary, 'cd "$(git rev-parse --show-toplevel)" && git push --force', true);
+    for (const branch of ["main", "master"]) expectBoth(feature, `if git push --force origin HEAD:${branch}; then echo pushed; fi`, true);
+    expectBoth(primary, "if git push --force origin feat/x; then echo pushed; fi", false);
   };
 
   it("checks the branch of the checkout being pushed, with and without a review pass", () => {
@@ -91,7 +111,14 @@ describe("force-push red line across checkouts", () => {
     git(primary, "branch", "-m", "main", "master");
     try { expectBoth(feature, "git -C ../primary push --force", true); }
     finally { git(primary, "branch", "-m", "master", "main"); }
-    const run = (command: string) => evaluateToolBeforeHook({ tool: "Bash", input: { command } })?.deny;
+    const run = (command: string) => {
+      const denies = [{ tool: "Bash", command }, { tool: "Bash", input: { command } }].flatMap((event) => [evaluateToolBeforeHook(event)?.deny, handler(event)?.deny]);
+      expect(new Set(denies).size).toBe(1);
+      return denies[0];
+    };
+    for (const branch of ["main", "master"]) expect(run(`if git push --force origin HEAD:${branch}; then echo pushed; fi`)).toContain("L2");
+    expect(run("if git push --force origin HEAD:feat/x; then echo pushed; fi")).toBeUndefined();
+    expect(run('echo "git push --force origin main"')).toBeUndefined();
     expect(run("git.exe push --force origin main")).toContain("L2");
     expect(run(`git -C "${primary}" push --force origin HEAD`)).toContain("L2");
     expect(run(`git -C "${feature}" push --force origin HEAD`)).toBeUndefined();
