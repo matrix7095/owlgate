@@ -172,6 +172,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         return {
           decision: "allow",
           reason: "policy_config_error",
+          headSha,
           notifyTitle: failedPolicy.notifyTitle,
           notifyBody: failedPolicy.notifyBody,
           notifyItems: [{

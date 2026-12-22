@@ -1,29 +1,24 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
-import { loadTrustedBaselineL2Rules } from "../../adapters/fs/policy.js";
+import { expandLeadingTilde } from "../../adapters/fs/path.js";
 import { resolveCurrentBranch } from "../../adapters/git/index.js";
-import { matchGatedShellCommand } from "../../kernel/hook-match.js";
+import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
 import { evaluateLocalReviewGate, type GateNoticeItem, type ReviewGateResult } from "../shared/review-gate.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 
 const FORCE_PUSH_DENY =
   "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
-const FORCE_PUSH_FALLBACK_RE = /\bgit\s+push\b[^\n]*(--force|-f\b|--force-with-lease)[^\n]*\b(main|master)\b/i;
-const GIT_GLOBAL_OPTIONS_RE = /\bgit((?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?))+)\s+push\b/gi;
-const IMPLICIT_FORCE_PUSH_RE = /\bgit\s+push\b(?=[^;&|\n]*\s(?:--force(?:-with-lease(?:=\S*)?)?|-[quvnd46]*f[quvnd46]*)(?=\s|$|[;&|]))(?:\s+-\S+)*(?:\s+[^-\s;&|]\S*)?(?:\s+-\S+)*(?:\s+HEAD)?(?:\s+-\S+)*\s*(?=$|[;&|\n])/i;
 
 /** Red line, separate from review reminders: an agent never force-pushes main/master. */
-function forcePushesDefaultBranch(rawCommand: string, repoRoot: string | null): boolean {
-  if (!/\bpush\b/i.test(rawCommand)) return false;
-  const command = rawCommand.replace(GIT_GLOBAL_OPTIONS_RE, "git push");
-  let explicit = FORCE_PUSH_FALLBACK_RE;
-  try {
-    const rule = loadTrustedBaselineL2Rules().command_patterns.find((r) => r.id === "L2-CMD-FORCE-PUSH-DEFAULT");
-    if (rule) explicit = new RegExp(rule.regex, "i");
-  } catch { /* Keep the fallback pattern. */ }
-  if (explicit.test(command)) return true;
-  if (!repoRoot || !IMPLICIT_FORCE_PUSH_RE.test(command)) return false;
-  try { return /^(?:main|master)$/.test(resolveCurrentBranch(repoRoot)); } catch { return false; }
+function forcePushesDefaultBranch(command: string, cwd: string | null): boolean {
+  return findForcePushTargets(command).some(({ dirs, branch }) => {
+    if (branch === "default") return true;
+    const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
+    if (!paths.some((path) => isAbsolute(path))) return false;
+    try { return /^(?:main|master)$/.test(resolveCurrentBranch(resolve(...paths))); } catch { return false; }
+  });
 }
 
 export interface ToolBeforeHookOptions {
@@ -185,7 +180,7 @@ export function evaluateToolBeforeHook(
     if (!cmdText) return undefined;
     const repoRoot = extractRepoPathFromEvent(event, options);
     const matched = matchGatedShellCommand(cmdText);
-    if (forcePushesDefaultBranch(cmdText, repoRoot) && (!repoRoot || matched)) return { deny: FORCE_PUSH_DENY };
+    if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
     if (repoRoot && matched) {
       const gate = evaluateLocalReviewGate({
         repoRoot,

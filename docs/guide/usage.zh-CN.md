@@ -54,7 +54,7 @@ owlgate why HEAD
 
 遇到 `BLOCK`，修复问题、提交后再审。看到 `PASS`，核对代码平台上同一笔提交的检查状态。Orca 负责运行 Agent，[代码平台](./forges.md)负责执行必需检查和合并。
 
-在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。已设置但无法完整核实时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
+在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
 ## 给 Agent 一个起点
 

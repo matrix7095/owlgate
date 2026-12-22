@@ -195,7 +195,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(notices()).toHaveLength(1);
       expect(notices()[0]).toContain("owlgate review");
 
-      // The red line does not depend on the review record: HEAD is unreviewed here, and main is checked out.
       for (const command of [
         "git push --force origin main", "git push -f origin master", "git push origin +main", "git push origin HEAD:main --force-with-lease",
         `git -C ${dir} push --force origin main`, `git -c user.name=x -C "${dir}" push -f origin main`,

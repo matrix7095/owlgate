@@ -306,6 +306,7 @@ process.stdout.write(formatCliStdout(res)); process.exitCode = res.exitCode;
       expect(res.status, res.stderr).toBe(0);
       const shown = res.stdout + res.stderr;
       expect(shown).toContain(`HEAD ${headSha.slice(0, 7)} has not passed Reviewer`);
+      for (const ref of ["refs/heads/feat/check", "refs/heads/feat/second"]) expect(shown).toContain(`(${ref})`);
       expect(shown).toContain("Reminder only");
       expect(execFileSync("git", ["rev-parse", "feat/check", "feat/second"], { cwd: remote, encoding: "utf8" }).trim().split("\n")).toEqual([headSha, headSha]);
     } finally {

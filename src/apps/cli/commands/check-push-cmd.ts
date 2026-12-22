@@ -26,15 +26,15 @@ const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
   ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true })
     : resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx), refreshCache: true });
 
-interface PushReminder { readonly code: string; readonly message: string; readonly headSha?: string; readonly nextCommand: string; }
+interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string; }
 
 function pushReminder(repoRoot: string, gate: ReturnType<typeof evaluateLocalReviewGate>): PushReminder {
   const head = gate.headSha ? { headSha: gate.headSha } : {};
   if (gate.reason === "plan_owner") return { code: "SCOPE_OWNER_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate why HEAD" };
   if (gate.reason === "plan_required") return { code: "PLAN_REVIEW_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate review" };
-  if (gate.reason === "policy_config_error") return { code: "POLICY_CONFIG_ERROR", message: gate.denyMessage ?? "Invalid review policy.", ...head, nextCommand: "owlgate policy test" };
+  if (gate.reason === "policy_config_error") return { code: "POLICY_CONFIG_ERROR", message: gate.denyMessage ?? gate.notifyBody ?? "Invalid review policy.", ...head, nextCommand: "owlgate policy test" };
   let current: string | null = null;
-  try { current = resolveHeadSha(repoRoot); } catch { /* The checkout may not have a HEAD yet. */ }
+  try { current = resolveHeadSha(repoRoot); } catch {}
   return current && current === gate.headSha
     ? { code: "UNREVIEWED_HEAD", ...head, nextCommand: "owlgate review",
       message: `owlgate: HEAD ${current.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.` }
@@ -64,7 +64,7 @@ export function handleCheckPush(
     } catch { return null; }
   };
   const targetRemote = args.positionals[1]?.trim() || undefined;
-  const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
+  const targets: Array<{ ref?: string; targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
   if (nonDel.length > 0) {
     for (const u of nonDel) {
       const peeledHead = peel(u.localSha);
@@ -73,6 +73,7 @@ export function handleCheckPush(
       const isNewRemoteRef = isZeroSha(u.remoteSha);
       const targetBaseSha = u.remoteSha && !isNewRemoteRef ? (peel(u.remoteSha) ?? u.remoteSha) : undefined;
       targets.push({
+        ref: u.remoteRef,
         targetHeadSha: peeledHead ?? u.localSha, ...(targetBaseSha ? { targetBaseSha } : {}),
         ...(targetBranch ? { targetBranch } : {}), ...(targetRemote ? { targetRemote } : {}), ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
       });
@@ -83,14 +84,15 @@ export function handleCheckPush(
   const warnings: string[] = [];
   const reminders: PushReminder[] = [];
   let shown: ReturnType<typeof evaluateLocalReviewGate> | null = null;
-  for (const t of targets) {
+  for (const { ref, ...t } of targets) {
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
     if (reminders.length === 0) shown = gate;
-    if (gate.decision === "allow") continue;
+    if (gate.decision === "allow" && gate.reason !== "policy_config_error") continue;
     const reminder = pushReminder(repoRoot, gate);
-    reminders.push(reminder);
-    if (!warnings.includes(reminder.message)) warnings.push(reminder.message);
+    reminders.push({ ...reminder, ...(ref ? { ref } : {}) });
+    const line = ref && reminder.code !== "POLICY_CONFIG_ERROR" ? `${reminder.message} (${ref})` : reminder.message;
+    if (!warnings.includes(line)) warnings.push(line);
   }
   const gate = shown!;
   const ok = okOutput("check-push", {
@@ -203,7 +205,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   checks["reviewProtection"] = { context, ...(inspection ?? { branch: null, state: "unsupported", source: "unknown", appIds: [], complete: false }) };
   if (inspection) {
     const branch = inspection.branch ?? "the default branch";
-    if (inspection.state === "required" && !inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
+    if (!inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
     if (inspection.source === "pinned") warnings.push(`Verify that the ${context} publisher matches the required GitHub App ID(s) on ${branch}: ${inspection.appIds.join(", ")}.`);
     else if (inspection.state === "required" && inspection.complete && inspection.source === "unknown") warnings.push(`Check the allowed publisher for ${context} on ${branch} in GitHub settings.`);
   }
