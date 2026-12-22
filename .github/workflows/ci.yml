@@ -69,6 +69,10 @@ jobs:
           OWLGATE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: pnpm run verify
 
+      - name: Build the current bundles
+        if: ${{ !matrix.full }}
+        run: pnpm run build
+
       - name: Run runtime test suite
         if: ${{ !matrix.full }}
         run: pnpm run test
