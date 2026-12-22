@@ -3,7 +3,7 @@ import type { CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, Findi
 import { mapCaseRow, mapFindingRow, mapLeaseRow, mapRoundRow, optStr, type RowObj } from "./store.js";
 
 export interface SqlQueryRunner {
-  readonly exec: (sql: string) => void;
+  readonly transaction: <T>(run: () => T, begin?: "BEGIN" | "BEGIN IMMEDIATE") => T;
   readonly getCached: (sql: string, ...params: (string | number | null)[]) => RowObj | undefined;
   readonly allCached: (sql: string, ...params: (string | number | null)[]) => RowObj[];
   readonly runCached: (sql: string, ...params: (string | number | null)[]) => { readonly changes: number | bigint };
@@ -70,8 +70,7 @@ export function queryRubricStatsForCases(runner: SqlQueryRunner, caseIds: readon
 }
 
 export function queryReviewerCasesHistory(runner: SqlQueryRunner, filter: { readonly sinceIso: string; readonly repo?: string | null; readonly limit?: number }) {
-  runner.exec("BEGIN");
-  try {
+  return runner.transaction(() => {
     const clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"], params: (string | number)[] = [filter.sinceIso];
     if (filter.repo) { clauses.push("repo = ?"); params.push(filter.repo); }
     if (filter.limit) params.push(Math.max(1, Math.floor(filter.limit)));
@@ -85,9 +84,8 @@ export function queryReviewerCasesHistory(runner: SqlQueryRunner, filter: { read
         for (const row of runner.allDirect(`SELECT * FROM findings ${inSql} ORDER BY case_id, finding_id`, ...chunk)) { const f = mapFindingRow(row); byId.get(f.caseId)?.findings.push(f); }
       }
     }
-    runner.exec("COMMIT");
     return entries;
-  } catch (err) { runner.exec("ROLLBACK"); throw err; }
+  }, "BEGIN");
 }
 
 export function settleDelegatedDecisionTx(
@@ -95,34 +93,25 @@ export function settleDelegatedDecisionTx(
   ops: { readonly getSetting: (k: string) => string | null; readonly upsertCase: (r: CaseRecord) => void; readonly upsertDelegationDecision: (r: DelegationDecisionRecord) => void },
   input: { readonly leaseId: string | null; readonly nowIso: string; readonly caseRecord: CaseRecord; readonly decisionRecord: DelegationDecisionRecord },
 ): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string } {
-  runner.exec("BEGIN IMMEDIATE");
-  try {
-    if (ops.getSetting("paused") === "1") { ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }); runner.exec("COMMIT"); return { settled: false, reason: "owlgate dispatches were paused before decision settlement." }; }
-    let lease: DelegationLeaseRecord | null = null;
-    if (input.leaseId) {
-      const res = runner.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions", input.leaseId, input.nowIso);
-      if (Number(res.changes ?? 0) !== 1) {
-        const curRow = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId), cur = curRow ? mapLeaseRow(curRow) : null;
-        const reason = !cur ? `Delegation lease "${input.leaseId}" no longer exists.` : cur.revokedAt !== null ? `Delegation lease "${input.leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= input.nowIso ? `Delegation lease "${input.leaseId}" expired before Oracle returned.` : `Delegation lease "${input.leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
-        ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }); runner.exec("COMMIT"); return { settled: false, reason };
-      }
-      const row = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
-      lease = row ? mapLeaseRow(row) : null;
-    } else {
-      const nowMs = Date.parse(input.nowIso);
-      const repoOverride = input.caseRecord.repo
-        ? parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(input.caseRecord.repo)))
-        : null;
-      const globalOverride = parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(null)));
-      if (isOnlineOverrideLive(repoOverride, nowMs) || isOnlineOverrideLive(globalOverride, nowMs)) {
-        ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
-        runner.exec("COMMIT");
-        return { settled: false, reason: "Online override became active before Oracle returned." };
-      }
+  const { leaseId, nowIso, caseRecord } = input, nowMs = Date.parse(nowIso);
+  const readLease = () => { const row = leaseId && runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId); return row ? mapLeaseRow(row) : null; };
+  const refusal = (): string | null => {
+    if (ops.getSetting("paused") === "1") return "owlgate dispatches were paused before decision settlement.";
+    if (!leaseId) {
+      const online = [...(caseRecord.repo ? [caseRecord.repo] : []), null]
+        .some((repo) => isOnlineOverrideLive(parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(repo))), nowMs));
+      return online ? "Online override became active before Oracle returned." : null;
     }
-    ops.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso });
+    const res = runner.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions", leaseId, nowIso);
+    if (Number(res.changes ?? 0) === 1) return null;
+    const cur = readLease();
+    return !cur ? `Delegation lease "${leaseId}" no longer exists.` : cur.revokedAt !== null ? `Delegation lease "${leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= nowIso ? `Delegation lease "${leaseId}" expired before Oracle returned.` : `Delegation lease "${leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
+  };
+  return runner.transaction(() => {
+    const reason = refusal();
+    ops.upsertCase({ ...caseRecord, status: reason ? "human" : "decided", updatedAt: nowIso });
+    if (reason) return { settled: false, reason };
     ops.upsertDelegationDecision(input.decisionRecord);
-    runner.exec("COMMIT");
-    return { settled: true, lease };
-  } catch (err) { try { runner.exec("ROLLBACK"); } catch {} throw err; }
+    return { settled: true, lease: readLease() };
+  });
 }
