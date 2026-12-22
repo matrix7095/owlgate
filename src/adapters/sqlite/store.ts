@@ -370,6 +370,23 @@ export class SqliteV1Store implements StorePort {
     );
   }
 
+  /** True while the stored case is still the one the caller last read or wrote. */
+  isCaseUnchanged(expected: CaseRecord): boolean {
+    const current = this.getCase(expected.caseId);
+    return Boolean(current && current.round === expected.round && current.status === expected.status && current.updatedAt === expected.updatedAt);
+  }
+
+  /** Compare-and-set: writes `next` only if no other process has moved the case on since `expected`. */
+  replaceCase(expected: CaseRecord, next: CaseRecord): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const unchanged = this.isCaseUnchanged(expected);
+      if (unchanged) this.upsertCase(next);
+      this.db.exec("COMMIT");
+      return unchanged;
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
   getCase(caseId: string): CaseRecord | null { const row = this.getRow("SELECT * FROM cases WHERE case_id = ?", caseId); return row ? mapCaseRow(row) : null; }
   findLatestCase(filter: CaseFilter): CaseRecord | null { return this.listCases({ ...filter, limit: 1 })[0] ?? null; }
 

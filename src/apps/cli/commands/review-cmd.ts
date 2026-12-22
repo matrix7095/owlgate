@@ -27,7 +27,7 @@ import {
   hydratePriorBlockerAcceptanceCriteria, resolveFindingPathForDiff, validateReviewerConclusionSemantics, type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { ForgePort } from "../../../ports/forge.js";
-import type { CaseRecord } from "../../../ports/store.js";
+import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
@@ -40,7 +40,7 @@ import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   discoverAvailableModels, resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveModelCatalogStateDir, resolveOrcaPort, resolvePolicyDiffForRange,
-  resolveReviewBaseDetails, runWorkerSessionLoop, stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, writeCommitStatusSafe,
+  resolveReviewBaseDetails, runWorkerSessionLoop, stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, type SessionBase, writeCommitStatusSafe,
 } from "./review-helpers.js";
 
 export interface ReviewCommandResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
@@ -535,10 +535,20 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
     timing.enter();
     let badgeSettled = false, forgeFinalized = false, caseSettled = false;
-    const releaseAcquiredSlot = (endIso: string, status: CaseRecord["status"] = "error") => {
-      if (caseSettled) return;
-      store.upsertCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status, updatedAt: endIso });
+    // A skip or another command can settle this case while the reviewer runs. Its result stands; ours is dropped.
+    const settleCase = (next: CaseRecord): boolean => {
       caseSettled = true;
+      return store.replaceCase(caseBaseRecord, next);
+    };
+    const releaseAcquiredSlot = (endIso: string, status: CaseRecord["status"] = "error"): boolean =>
+      caseSettled || settleCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status, updatedAt: endIso });
+    const superseded = async (record?: RoundRecord) => {
+      caseSettled = badgeSettled = forgeFinalized = true;
+      const current = store.getCase(caseId);
+      if (record && current?.round !== round) store.upsertRound({ ...record, endedAt: new Date().toISOString(), reason: `${decision.reason} [superseded]` });
+      if (current?.status !== "running") await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
+      return errorOutput("review", "REVIEW_CHANGED", "This review was replaced while the reviewer was running. Its result was not recorded or published.", 2,
+        `owlgate why ${caseId}`, { caseId, round, headSha });
     };
     try {
       if (startStep.action.kind === "dispatch_new" && startStep.action.closePreviousTerminal) {
@@ -631,7 +641,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       };
       const sessionDeadlineMs = waitedForSlot ? slotDeadlineMs : (Date.now() + totalBudgetMs);
       if (waitedForSlot && Date.now() >= sessionDeadlineMs) {
-        releaseAcquiredSlot(new Date().toISOString(), "error");
+        if (!releaseAcquiredSlot(new Date().toISOString(), "error")) return superseded();
         badgeSettled = true;
         await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription(`Review timed out (${timeoutMinutes}m)`, caseId)).catch(() => {});
         forgeFinalized = true;
@@ -689,11 +699,15 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         try { store.recordPublishTime(caseId, round, timing.ms.publish!); } catch {}
         return status;
       };
+      const stopOwnReviewer = (own: SessionBase, settled: boolean, dispatchIds = own.ownedDispatchIds) => teardownAndDrainWorker(orca, {
+        dispatchIds, activeDispatchId: own.dispatchId, terminalHandle: own.terminalHandle, settled,
+        runId: own.runId, fromTerminal, ownedDispatchIds: own.ownedDispatchIds, pollIntervalMs,
+      });
       if (!session.ok) {
         timing.enter();
         const endIso = new Date().toISOString();
         if (session.kind === "budget_exhausted") {
-          releaseAcquiredSlot(endIso, "error");
+          if (!releaseAcquiredSlot(endIso, "error")) return superseded();
           await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
           badgeSettled = true;
           await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription(`Review timed out (${timeoutMinutes}m)`, caseId)).catch(() => {});
@@ -701,7 +715,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           return failReview("REVIEW_TIMEOUT", `Reviewer timed out after ${timeoutMinutes}m.`, 10, { caseId, round, dispatchId: "" });
         }
         if (session.kind === "dispatch_failed") {
-          releaseAcquiredSlot(endIso, "error");
+          if (!releaseAcquiredSlot(endIso, "error")) return superseded();
           await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
           badgeSettled = true;
           await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("Review dispatch failed", caseId)).catch(() => {});
@@ -717,8 +731,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "Review requires human input" },
           invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "Invalid review conclusion; human required" },
         }[session.kind];
-        store.upsertCase(reusableCase && (session.kind === "timeout" || session.kind === "worker_failed") ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
-        caseSettled = true;
+        if (!settleCase(reusableCase && (session.kind === "timeout" || session.kind === "worker_failed") ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso })) {
+          await stopOwnReviewer(session, session.kind === "invalid" || session.kind === "worker_failed");
+          return superseded(session.roundRecord);
+        }
         const attention = session.kind === "question" ? "reviewer_question" : session.kind === "invalid" ? "invalid_conclusion" : null;
         const failResultPayload = encodeRoundResult({ ...(attention ? { attention } : {}), ...persistedRiskWarningFields,
           timing_ms: timing.ms, attempts: timing.attempts });
@@ -733,17 +749,18 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         badgeSettled = true;
         await publish(fail.forgeState, formatReviewStatusDescription(fail.forgeDesc, caseId)).catch(() => {});
         if (fail.close) {
-          await teardownAndDrainWorker(orca, {
-            dispatchIds: collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds),
-            activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid" || session.kind === "worker_failed",
-            runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
-          });
+          await stopOwnReviewer(session, session.kind === "invalid" || session.kind === "worker_failed",
+            collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds));
         } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {
           await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
         }
         return failReview(fail.code, fail.message, fail.exitCode, fail.details);
       }
 
+      if (!store.isCaseUnchanged(caseBaseRecord)) {
+        if (!session.recoveredFrom) await stopOwnReviewer(session, true);
+        return superseded(session.roundRecord);
+      }
       const recoveryNote = session.recoveredFrom ? `Recovered from ${session.recoveredFrom} after revalidation.\n` : "";
       const activeTerminal = session.terminalHandle, sameReviewedSha = effectiveLastReviewedSha === headSha;
       const filtered = filterAlreadyOverruledFindings(session.conclusion, caseOverruledIds, priorOpenBlockers, { sameReviewedSha, overruledById: caseOverruledById });
@@ -792,8 +809,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
             return errorOutput("review", "PLAN_EVIDENCE_CHANGED", "Plan evidence changed during review. Recheck the plan before retrying.", 2, "owlgate review", { caseId });
           }
         }
-        store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
-        caseSettled = true;
+        if (!settleCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso })) return superseded();
         progress("Publishing review result");
         const forgeStatus = await publish("success", formatReviewStatusDescription(withRiskStatusPrefix(conclusion.summary), caseId, decision.pick.crossFamily));
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
@@ -806,8 +822,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `${recoveryNote}owlgate review: PASS (${caseId}, round ${round}, ${headSha.slice(0, 7)}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${riskWarningTextBlock}${extra}${nonBlockerHint}${publishNote(forgeStatus)}\n` };
       }
       if (verdictStep.action.kind === "escalate_human") {
-        store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
-        caseSettled = true;
+        if (!settleCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso })) return superseded();
         progress("Publishing review result");
         const forgeStatus = await publish("failure", formatReviewStatusDescription(withRiskStatusPrefix(conclusion.summary), caseId));
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
@@ -817,8 +832,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, ...riskWarningJsonFields, forgeStatus }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);
       }
 
-      store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
-      caseSettled = true;
+      if (!settleCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso })) return superseded();
       if (verdictStep.action.kind === "trigger_arbitration") {
         progress("Requesting Oracle arbitration");
         if (verdictStep.action.closeTerminal) await closeSettled();
@@ -858,7 +872,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       };
     } finally {
       if (!caseSettled) {
-        try { releaseAcquiredSlot(new Date().toISOString(), "error"); } catch {}
+        try { forgeFinalized = !releaseAcquiredSlot(new Date().toISOString(), "error") || forgeFinalized; } catch {}
       }
       if (!badgeSettled) {
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
