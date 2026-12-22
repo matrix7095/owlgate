@@ -63,7 +63,6 @@ describe("force-push red line across checkouts", () => {
   });
   afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-  // Each call takes the next event shape. Four calls per command would exceed the time limit on Windows, where git starts slowly.
   let calls = 0;
   const expectDenied = (dir: string, command: string, denied: boolean) => {
     const res = [
@@ -122,7 +121,7 @@ describe("force-push red line across checkouts", () => {
 
   it("covers master and works without a workspace", () => {
     git(primary, "branch", "-m", "main", "master");
-    try { expectDenied(feature, "git -C ../primary push --force", true); }
+    try { for (let entryPoint = 0; entryPoint < 2; entryPoint++) expectDenied(feature, "git -C ../primary push --force", true); }
     finally { git(primary, "branch", "-m", "master", "main"); }
     const run = (command: string) => {
       const denies = [{ tool: "Bash", command }, { tool: "Bash", input: { command } }].flatMap((event) => [evaluateToolBeforeHook(event)?.deny, handler(event)?.deny]);

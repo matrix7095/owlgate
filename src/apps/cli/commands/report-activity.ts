@@ -1,12 +1,10 @@
 import { phaseSummary } from "./review-timing.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome, isInterrupted, isSameFamily, nonEmptyString, type RoundOutcome } from "../../../kernel/round-outcome.js";
 import type { CaseKind, CaseRecord, FindingRecord, RoundRecord } from "../../../ports/store.js";
 import { canonicalProjectPathKey } from "../../shared/project-report.js";
 import type { ReportOracleSummaryItem, ReportPlanCoverageItem, ReportSkipDetail } from "./status-report-format.js";
-
-export const isSameFamily = (reason: string | null | undefined) => Boolean(reason && /same[- ]family/i.test(reason));
 
 type Activity = ReturnType<SqliteV1Store["reportActivity"]>;
 type Session = { model: string; mixed: boolean; rows: Activity[number][] };
@@ -74,11 +72,10 @@ function performanceGroups(rows: Activity) {
     samples: number[]; rounds: number; interrupted: number; recovered: number; blocks: number;
     upheld: number; overruled: number; repeatedSnapshot: number }>();
   for (const { round, kind } of rows) {
-    const result = parseRoundResultJson(round.result);
-    if (!round.agent || result?.["skipped"] || result?.["carried_forward_from"]) continue;
+    const outcome = decodeRoundOutcome(round.result);
+    if (!round.agent || outcome?.skipped || outcome?.carriedForwardFrom) continue;
     const model = round.agent + "/" + (round.model ?? "unknown"), version = round.cliVersion ?? "unknown";
-    const scope = result?.["review_scope"];
-    const count = scope && typeof scope === "object" && "fileCount" in scope ? scope.fileCount : null;
+    const scope = outcome?.reviewScope, count = scope?.["fileCount"];
     const files = typeof count !== "number" ? "unknown" : count <= 5 ? "0-5" : count <= 20 ? "6-20" : "21+";
     const key = JSON.stringify([model, kind, version, files]);
     let item = groups.get(key);
@@ -87,17 +84,16 @@ function performanceGroups(rows: Activity) {
         blocks: 0, upheld: 0, overruled: 0, repeatedSnapshot: 0 };
       groups.set(key, item);
     }
-    if (result?.["recovered_from"]) { item.recovered++; continue; }
+    if (outcome?.recoveredFrom) { item.recovered++; continue; }
     item.rounds++;
-    if (round.reason.endsWith("[coordinator interrupted]")) item.interrupted++;
-    if (result?.["verdict"] === "BLOCK") item.blocks++;
-    if (scope && typeof scope === "object" && "earlierCaseId" in scope && scope.earlierCaseId) item.repeatedSnapshot++;
-    const rulings = result?.["rulings"];
-    if (kind === "arbitrate" && Array.isArray(rulings)) for (const ruling of rulings) {
-      if (ruling?.ruling === "upheld") item.upheld++;
-      if (ruling?.ruling === "overruled") item.overruled++;
+    if (isInterrupted(round)) item.interrupted++;
+    if (outcome?.verdict === "BLOCK") item.blocks++;
+    if (scope?.["earlierCaseId"]) item.repeatedSnapshot++;
+    if (kind === "arbitrate") for (const { ruling } of outcome?.rulings ?? []) {
+      if (ruling === "upheld") item.upheld++;
+      if (ruling === "overruled") item.overruled++;
     }
-    if (!round.endedAt || (kind === "review" ? !["PASS", "BLOCK"].includes(String(result?.["verdict"])) : !result?.["result"])) continue;
+    if (!round.endedAt || !(kind === "review" ? outcome?.verdict : outcome?.result)) continue;
     const elapsed = Date.parse(round.endedAt) - Date.parse(round.startedAt);
     if (elapsed > 0) item.samples.push(elapsed);
   }
@@ -117,31 +113,30 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
   let recoveredReviews = 0, retries = 0;
   let dispatchedReviewerRounds = 0, reusedSessions = 0, carriedForward = 0, policySkips = 0, manualSkips = 0, unidentifiedRounds = 0;
   for (const row of rows) {
-    const { round: r, role, status, prevSession, prevTerminal } = row;
+    const { round: r, role, status, prevSession, prevTerminal } = row, outcome = decodeRoundOutcome(r.result);
     if (role === "reviewer") {
-      const result = parseRoundResultJson(r.result);
-      if (result?.["skipped"] === true) {
-        if (result["policySkip"] === true) policySkips++;
+      if (outcome?.skipped) {
+        if (outcome.policySkip) policySkips++;
         else manualSkips++;
         continue;
       }
-      if (result?.["carried_forward_from"]) { carriedForward++; continue; }
-      if (result?.["verdict"] === "BLOCK") {
+      if (outcome?.carriedForwardFrom) { carriedForward++; continue; }
+      if (outcome?.verdict === "BLOCK") {
         const item = blocks.get(r.caseId) ?? { caseId: r.caseId, status, blocks: 0 };
         item.blocks++;
         blocks.set(r.caseId, item);
       }
-      timings.add(result?.["timing_ms"]);
-      if (result?.["recovered_from"]) { recoveredReviews++; continue; }
+      timings.add(outcome?.timingMs);
+      if (outcome?.recoveredFrom) { recoveredReviews++; continue; }
       if (r.agent) {
-        const attempts = result?.["attempts"];
-        if (typeof attempts === "number" && Number.isSafeInteger(attempts) && attempts > 1) retries += attempts - 1;
+        const attempts = outcome?.attempts ?? 0;
+        if (attempts > 1) retries += attempts - 1;
         dispatchedReviewerRounds++;
         const reused = r.sessionId && prevSession ? r.sessionId === prevSession : r.terminalHandle && r.terminalHandle === prevTerminal;
         if (reused) reusedSessions++;
       }
     }
-    if (!r.agent || parseRoundResultJson(r.result)?.["recovered_from"]) continue;
+    if (!r.agent || outcome?.recoveredFrom) continue;
     const model = r.model ? `${r.agent}/${r.model}` : "unknown";
     const item = models.get(model) ?? { model, rounds: 0, timedRounds: 0, durationMs: null };
     item.rounds++;
@@ -191,12 +186,8 @@ const maxFiniteMs = (...values: readonly number[]): number => {
   return Number.isFinite(best) ? best : Number.NaN;
 };
 
-const isWeakSuccessResult = (parsed: Record<string, unknown>): boolean =>
-  parsed["skipped"] === true
-  || parsed["policySkip"] === true
-  || Boolean(nonEmptyString(parsed["carried_forward_from"]))
-  || Boolean(nonEmptyString(parsed["carry_reason"]))
-  || parsed["soft_landed"] === true;
+const isWeakSuccess = (o: RoundOutcome): boolean =>
+  o.skipped || o.policySkip || o.carriedForwardFrom !== null || o.carryReason !== null || o.softLanded;
 
 interface RecoveryRound {
   readonly caseId: string;
@@ -237,21 +228,20 @@ function collectStrictRecoveryRounds(
       const endedMs = parseIsoMs(endedAt);
       if (!headSha || !endedAt || !Number.isFinite(startedMs) || !Number.isFinite(endedMs)) continue;
 
-      const parsed = parseRoundResultJson(r.result);
-      if (!parsed || isWeakSuccessResult(parsed)) continue;
+      const outcome = decodeRoundOutcome(r.result);
+      if (!outcome || isWeakSuccess(outcome)) continue;
 
       let key: string | null = null;
       if (isReviewPass) {
-        if (parsed["verdict"] !== "PASS") continue;
-        const provenBaseSha = nonEmptyString(parsed["base_sha"])
+        if (outcome.verdict !== "PASS") continue;
+        const provenBaseSha = outcome.baseSha
           ?? (r.round === c.round ? nonEmptyString(c.baseSha) : null);
         if (!provenBaseSha) continue;
         key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "review", provenBaseSha, headSha]);
       } else {
-        if (parsed["result"] !== "APPROVE") continue;
-        if ((nonEmptyString(parsed["effective_result"]) ?? "APPROVE") !== "APPROVE") continue;
+        if (outcome.result !== "APPROVE" || outcome.effectiveResult !== "APPROVE") continue;
         const planPathKey = canonicalPath(c.planPath);
-        const planHash = nonEmptyString(parsed["plan_hash"]);
+        const planHash = outcome.planHash;
         if (!planPathKey || !planHash) continue;
         key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "plan", planPathKey, planHash, headSha]);
       }
@@ -297,7 +287,7 @@ function findStrictRecoveryForError(
     const planPathKey = canonicalPath(c.planPath);
     const planHash = nonEmptyString(c.planHash);
     if (!planPathKey || !planHash) return null;
-    if (c.round !== 1 && nonEmptyString(parseRoundResultJson(errRound.result)?.["plan_hash"]) !== planHash) return null;
+    if (c.round !== 1 && decodeRoundOutcome(errRound.result)?.planHash !== planHash) return null;
     key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "plan", planPathKey, planHash, headSha]);
   }
 
@@ -387,8 +377,8 @@ export function computeReportPlanCoverage(input: {
   for (const c of approvedPlanCases) {
     const last = rounds.get(c.caseId);
     if (!c.planHash || !c.planPath || !last?.endedAt) continue;
-    const result = parseRoundResultJson(last.result);
-    if ((result?.["effective_result"] ?? result?.["result"]) !== "APPROVE" || result?.["plan_hash"] !== c.planHash) continue;
+    const outcome = decodeRoundOutcome(last.result);
+    if (outcome?.effectiveResult !== "APPROVE" || outcome.planHash !== c.planHash) continue;
     const key = planKey(c), list = plans.get(key) ?? [];
     list.push({ plan: c, approvedAt: Date.parse(last.endedAt) });
     plans.set(key, list);
@@ -398,13 +388,13 @@ export function computeReportPlanCoverage(input: {
   const sameFamilyCases: string[] = [], skipDetails: ReportSkipDetail[] = [];
   const reviewPlanCoverage = reviews.map((c) => {
     const last = rounds.get(c.caseId) ?? null;
-    if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
+    if (isSameFamily(last)) sameFamilyCases.push(c.caseId);
     if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
-    const result = parseRoundResultJson(last?.result);
-    const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
-      (c.status === "human" && (last.result === null || result?.["result"] === "ESCALATE_HUMAN") && !last.agent));
+    const outcome = decodeRoundOutcome(last?.result);
+    const retained = last?.endedAt && ((c.status === "skipped" && outcome?.skipped) ||
+      (c.status === "human" && (last.result === null || outcome?.result === "ESCALATE_HUMAN") && !last.agent));
     const evidence = retained ? priorVerdicts.get(c.caseId) :
-      last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
+      last?.endedAt && outcome?.verdict ? last : null;
     const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;
     const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
     const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
@@ -424,9 +414,8 @@ export function buildReportOracleSummary(
   watchpoints: ReadonlyMap<string, readonly FindingRecord[]>,
 ): ReportOracleSummaryItem[] {
   return oracles.map((c) => {
-    const last = rounds.get(c.caseId) ?? null, parsed = parseRoundResultJson(last?.result);
-    const softLanded = parsed?.["soft_landed"] === true, rawMax = parsed?.["plan_max_rounds"];
-    const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;
+    const last = rounds.get(c.caseId) ?? null, outcome = decodeRoundOutcome(last?.result);
+    const softLanded = outcome?.softLanded === true, planMaxRounds = outcome?.planMaxRounds ?? null;
     const wp = c.kind === "plan" && softLanded
       ? (watchpoints.get(c.caseId) ?? []).map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
     return {

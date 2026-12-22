@@ -480,6 +480,7 @@ describe("buildWorktreePipelines", () => {
       },
     ])[0]!;
     expect(retryPipe.state).toBe("pass");
+    expect(retryPipe.steps.filter((s) => s.caseId === "rev-pass-new").map((s) => [s.verdict, s.conclusion])).toEqual([["pass", "PASS"], ["error", "ERROR"]]);
 
     const combinedCurrent = buildWorktreePipelines([
       {

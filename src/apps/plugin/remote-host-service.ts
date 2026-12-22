@@ -1,4 +1,4 @@
-import { extractRoundRiskDetails } from "../../kernel/case-summary.js";
+import { extractRoundRiskDetails } from "../../kernel/round-outcome.js";
 import { parseCodexTrustReceipt, type AgentSkillState, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { isValidDelegationRouteState, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";

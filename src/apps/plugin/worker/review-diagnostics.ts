@@ -1,17 +1,15 @@
 import { existsSync } from "node:fs";
 import { computeRoundsDurationMs } from "../../../adapters/fs/session-tokens.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome } from "../../../kernel/round-outcome.js";
 import type { RoundRecord } from "../../../ports/store.js";
 import { startOfPeriod, type DiagnosticRound, type TraceRequest, type TraceResult } from "../review-diagnostics.js";
 import { readReviewTrace } from "./review-trace.js";
 import type { WorkerContext } from "./types.js";
 
 function eligible(r: RoundRecord): Pick<DiagnosticRound, "agent" | "outcome"> | null {
-  const result = parseRoundResultJson(r.result);
-  if (!r.agent || result?.["skipped"] === true || result?.["carried_forward_from"]) return null;
-  const verdict = result?.["verdict"];
-  return { agent: r.agent, outcome: verdict === "PASS" || verdict === "BLOCK" ? verdict : null };
+  const outcome = decodeRoundOutcome(r.result);
+  return !r.agent || outcome?.skipped || outcome?.carriedForwardFrom ? null : { agent: r.agent, outcome: outcome?.verdict ?? null };
 }
 
 function readLedger<T>(file: string, fn: (store: SqliteV1Store) => T): T | null {

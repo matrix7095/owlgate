@@ -1,16 +1,15 @@
 import { sanitizeTerminalLine } from "../text-format.js";
 import { basename } from "node:path";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import {
-  extractOracleSummary, extractReviewerSummary, extractRoundRiskDetails, parseRoundResultJson, type StoredRiskDetails,
-} from "../../../kernel/case-summary.js";
+import { extractOracleSummary, extractReviewerSummary } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome, isSameFamily, type StoredRiskDetails } from "../../../kernel/round-outcome.js";
 import { formatRiskMatchesInline } from "../../../kernel/risk.js";
 import type { CaseKind, CaseRecord, CaseRole, CaseStatus, FindingRecord, RoundRecord, RubricStatsRecord } from "../../../ports/store.js";
 import type { DelegationStatusView } from "../../shared/delegation-state.js";
 import type { PipelineCaseInput, WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import type { ProjectQualityReportView, ReviewerQualitySummary } from "../../shared/project-report.js";
 import {
-  isSameFamily, type ReportActionItem, type ReportActivitySummary, type ReportErrorSummary,
+  type ReportActionItem, type ReportActivitySummary, type ReportErrorSummary,
   type ReportSupersededErrorItem, type ReportUsageSummary,
 } from "./report-activity.js";
 
@@ -76,12 +75,8 @@ export interface ReportSummaryData {
 }
 
 function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
-  const p = parseRoundResultJson(last?.result);
-  const eff = typeof p?.["effective_result"] === "string" && p["effective_result"]
-    ? p["effective_result"]
-    : (typeof p?.["result"] === "string" && p["result"] ? p["result"] : null);
-  if (eff === "DECIDE" && typeof p?.["option_id"] === "string" && p["option_id"]) return `DECIDE ${p["option_id"]}`;
-  return eff ?? c.status.toUpperCase();
+  const outcome = decodeRoundOutcome(last?.result), result = outcome?.effectiveResult;
+  return result === "DECIDE" && outcome?.optionId ? `DECIDE ${outcome.optionId}` : result ?? c.status.toUpperCase();
 }
 
 export function buildStatusRows(
@@ -111,10 +106,10 @@ export function buildStatusRows(
       ...(c.unconfirmedSince ? { unconfirmedSince: c.unconfirmedSince } : {}),
       caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
       agent: last?.agent ?? null, model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-      sameFamily: isSameFamily(last?.reason), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
+      sameFamily: isSameFamily(last), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
       startedAt: last?.startedAt ?? c.createdAt, endedAt: last?.endedAt ?? null, durationMs, totalTokens: tok.caseTokens, updatedAt: c.updatedAt,
     };
-    const lastRisk = extractRoundRiskDetails(parseRoundResultJson(last?.result));
+    const lastRisk = decodeRoundOutcome(last?.result)?.risk;
     if (c.role === "reviewer") {
       reviewers.push({
         ...common, round: c.round, arbitrated: arbReviewIds.has(c.caseId), lastReviewedSha: c.lastReviewedSha,
