@@ -19,8 +19,10 @@ export function resolveReviewBaseDetails(repoRoot: string, headSha: string, expl
   const tryBase = (ref: string): string | null => { try { return getMergeBase(repoRoot, ref, headSha); } catch { return null; } };
   if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: false };
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
-  const { defaultBranch, targetRef } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
-  if (targetRef !== currentBranch) { const mb = tryBase(targetRef); if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false }; }
+  const { defaultBranch, targetRef, fallback } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
+  // On the default branch, every commit the remote does not have yet belongs to the review.
+  const compareRef = targetRef !== currentBranch ? targetRef : currentBranch === defaultBranch && !fallback ? `refs/remotes/origin/${defaultBranch}` : null;
+  if (compareRef) { const mb = tryBase(compareRef); if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false }; }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try { return { baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]), usedRollingParentFallback: true }; }
     catch { return { baseSha: null, usedRollingParentFallback: false }; }
