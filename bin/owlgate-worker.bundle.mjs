@@ -6967,7 +6967,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/utils.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/, isPlainObject = (v) => !!v && typeof v == "object" && !Array.isArray(v), normalizeRepoPath = (p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, ""), splitUnifiedDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [], GIT_QUOTE_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 }, UTF8_DECODER = new TextDecoder(), UTF8_ENCODER = new TextEncoder();
+var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/, isPlainObject = (v) => !!v && typeof v == "object" && !Array.isArray(v), normalizeRepoPath = (p) => p.trim().replace(/\\/g, "/").replace(/^(?:\.?\/)+/, ""), splitUnifiedDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [], GIT_QUOTE_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 }, UTF8_DECODER = new TextDecoder(), UTF8_ENCODER = new TextEncoder();
 function unquoteGitPath(quoted) {
   let bytes = [], i = 0;
   for (; i < quoted.length; ) {
@@ -10129,7 +10129,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.13.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.13.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10747,6 +10747,7 @@ import { join as join9 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile2, spawn, spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync7 } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
@@ -10893,7 +10894,7 @@ var OrcaCliPort = class {
   }
   async run(args, opts = {}) {
     try {
-      let cwd = opts.cwd ?? this.defaultCwd, { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: !0, cwd: cwd && existsSync7(cwd) ? cwd : void 0, timeout: opts.timeoutMs ?? 15e3 });
+      let cwd = opts.cwd ?? this.defaultCwd, { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: this.maxBufferBytes, windowsHide: !0, cwd: cwd && existsSync7(cwd) ? cwd : void 0, timeout: opts.timeoutMs ?? 15e3 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: !1 };
     } catch (err) {
       let e = err;
@@ -10902,7 +10903,7 @@ var OrcaCliPort = class {
   }
   runWithStdin(args, stdinBody, timeoutMs = this.stdinTimeoutMs) {
     return new Promise((resolve12) => {
-      let child = spawn(this.cliBin, [...args], { shell: !1, windowsHide: !0, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] }), cap = this.maxBufferBytes, stdout = "", stderr = "", stdoutBytes = 0, stderrBytes = 0, timedOut = !1, overflowed = !1, settled = !1, killTimer, terminate = () => {
+      let child = spawn(this.cliBin, [...args], { shell: !1, windowsHide: !0, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] }), cap = this.maxBufferBytes, outText = new StringDecoder("utf8"), errText2 = new StringDecoder("utf8"), stdout = "", stderr = "", stdoutBytes = 0, stderrBytes = 0, timedOut = !1, overflowed = !1, settled = !1, killTimer, terminate = () => {
         try {
           child.kill("SIGTERM");
         } catch {
@@ -10924,11 +10925,11 @@ var OrcaCliPort = class {
         if (overflowed) return;
         let used = isOut ? stdoutBytes : stderrBytes;
         if (used + buf.length > cap) {
-          let slice = buf.subarray(0, Math.max(0, cap - used)).toString("utf8");
-          isOut ? (stdout += slice, stdoutBytes = cap) : (stderr += slice, stderrBytes = cap), overflowed = !0, terminate();
+          let head = buf.subarray(0, Math.max(0, cap - used));
+          isOut ? (stdout += outText.write(head), stdoutBytes = cap) : (stderr += errText2.write(head), stderrBytes = cap), overflowed = !0, terminate();
           return;
         }
-        isOut ? (stdoutBytes += buf.length, stdout += buf.toString("utf8")) : (stderrBytes += buf.length, stderr += buf.toString("utf8"));
+        isOut ? (stdoutBytes += buf.length, stdout += outText.write(buf)) : (stderrBytes += buf.length, stderr += errText2.write(buf));
       };
       child.stdout.on("data", onChunk(!0)), child.stderr.on("data", onChunk(!1)), child.on("close", (code, signal) => finish({
         stdout: overflowed ? "" : stdout,
@@ -11188,7 +11189,7 @@ function defaultOrcaExec(args) {
 }
 function parseInstalledAgents(jsonRaw) {
   let parsed = JSON.parse(jsonRaw);
-  return !parsed.ok || !Array.isArray(parsed.result?.agents) ? [] : parsed.result.agents.filter((a) => typeof a.id == "string" && typeof a.name == "string");
+  return !parsed.ok || !Array.isArray(parsed.result?.agents) ? [] : parsed.result.agents.filter((a) => isPlainObject(a) && typeof a.id == "string" && typeof a.name == "string");
 }
 var SUPPORTED_EFFORT_VALUES = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
 function parseAgentModelsOutcome(agentId, jsonRaw, fallbackError) {
@@ -11204,8 +11205,9 @@ function parseAgentModelsOutcome(agentId, jsonRaw, fallbackError) {
   }
   let entries = [];
   for (let m2 of parsed.result.models) {
+    if (!isPlainObject(m2)) continue;
     let id = m2.id ?? m2.resolvedModel;
-    if (!id || id === "default" || id.split("/").includes("group")) continue;
+    if (typeof id != "string" || !id || id === "default" || id.split("/").includes("group")) continue;
     let efforts = Array.isArray(m2.efforts) ? Array.from(new Set(m2.efforts.map((e) => e && typeof e == "object" ? e.value : void 0).filter((v) => typeof v == "string" && SUPPORTED_EFFORT_VALUES.has(v)))) : void 0;
     entries.push({ agent: agentId, model: id, family: inferModelFamily(id), ...efforts !== void 0 ? { efforts } : {} });
   }
@@ -19846,7 +19848,7 @@ function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
     let sep2 = rec.indexOf("\0");
     if (sep2 <= 0) continue;
     let sha = rec.slice(0, sep2).trim(), values = rec.slice(sep2 + 1).split("").map((v) => v.trim().toLowerCase()).filter(Boolean);
-    /^[0-9a-f]{7,40}$/i.test(sha) && values.includes(want) && verifiedShas.push(sha);
+    /^[0-9a-f]{7,64}$/i.test(sha) && values.includes(want) && verifiedShas.push(sha);
   }
   return { totalCommits: records.length, verifiedShas };
 }
@@ -19941,7 +19943,7 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
 `
       };
     }, trustedBaseSha = caseRec.baseSha?.trim() || null, compBaseSha = comp.base_sha?.trim() || null, effectiveBaseSha = trustedBaseSha ?? compBaseSha;
-    if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
+    if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,64}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha))
         return manualFallback(
           `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,
@@ -21261,10 +21263,9 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/oracle-roles.ts
 var normalizePlanSectionHeading = (raw) => raw.trim().replace(/^#{1,6}\s+/, "").replace(/\s+#+$/, "").replace(/\s+/g, " ").toLowerCase();
-function isClosingMarkdownFence(trimmedLine, ch, minLen) {
-  let run = 0;
-  for (; run < trimmedLine.length && trimmedLine[run] === ch; ) run += 1;
-  return run >= minLen && trimmedLine.slice(run).trim().length === 0;
+function stepMarkdownFence(open2, line) {
+  let m2 = /^\s*(`{3,}|~{3,})([^]*)$/.exec(line), run = m2?.[1] ?? "", rest = m2?.[2] ?? "";
+  return open2 ? run[0] === open2[0] && run.length >= open2.length && !rest.trim() ? null : open2 : run && !(run[0] === "`" && rest.includes("`")) ? run : null;
 }
 function parsePlanMarkdownSections(markdown, maxLevel = 6) {
   let sections = [], stack = [], counts = /* @__PURE__ */ new Map(), fence = null, cur = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] }, flush = () => {
@@ -21274,18 +21275,12 @@ function parsePlanMarkdownSections(markdown, maxLevel = 6) {
   for (let line of markdown.replace(/\r\n/g, `
 `).split(`
 `)) {
-    let trimmed = line.trimStart();
-    if (fence) {
-      isClosingMarkdownFence(trimmed, fence.char, fence.len) && (fence = null), cur.lines.push(line);
+    let inFence = fence !== null;
+    if (fence = stepMarkdownFence(fence, line), inFence || fence) {
+      cur.lines.push(line);
       continue;
-    } else {
-      let open2 = /^(`{3,}|~{3,})/.exec(trimmed);
-      if (open2) {
-        fence = { char: open2[1].startsWith("~") ? "~" : "`", len: open2[1].length }, cur.lines.push(line);
-        continue;
-      }
     }
-    let hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    let hm = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (hm && hm[1].length <= maxLevel) {
       flush();
       let level = hm[1].length, heading = hm[2].trim(), norm = normalizePlanSectionHeading(heading);
@@ -21708,7 +21703,7 @@ function hasPlanReceipt(input, db, gate, review) {
 }
 
 // src/apps/shared/review-gate.ts
-var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] }, denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`, isGitTimeoutError = (err) => typeof err == "object" && err !== null && (err.code === "ETIMEDOUT" || err.killed === !0 && err.signal === "SIGTERM"), hasDeniedRetiredPolicyKeyIssue = (issues) => issues.some((i) => i.keyword === "additionalProperties" && (i.path === "/" && i.message.includes('"enforce"') || i.path === "/review" && i.message.includes('"reviewer_family"')));
+var EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321", EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] }, denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`, isGitTimeoutError = (err) => typeof err == "object" && err !== null && (err.code === "ETIMEDOUT" || err.killed === !0 && err.signal === "SIGTERM"), hasDeniedRetiredPolicyKeyIssue = (issues) => issues.some((i) => i.keyword === "additionalProperties" && (i.path === "/" && i.message.includes('"enforce"') || i.path === "/review" && i.message.includes('"reviewer_family"')));
 function buildGlobalNotice(p) {
   let titles = [], bodies = [], items = [], push = (t, b, item) => {
     titles.push(t), bodies.push(b), items.push(item);
@@ -21902,7 +21897,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
             } catch {
             }
       }
-      diffBaseTree = baseSha ?? EMPTY_TREE_SHA;
+      diffBaseTree = baseSha ?? (headSha.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1);
     } else
       branchBaseDetails = resolveReviewBaseDetails(repoRoot, headSha, void 0, branch), baseSha = diffBaseTree = branchBaseDetails.baseSha;
     let gateRelaxed = forcedDelegationConflictRelaxed, policyDiffChecked = !1, lazyGlob = null, ensurePolicyDiff = () => {
@@ -21921,7 +21916,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
       }
       let glob2 = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       relaxed && (gateRelaxed = !0);
-      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob2), trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null, basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null, trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
+      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob2), basePolicyLoaded = baseSha ? loadPolicyForRef(repoRoot, baseSha, policyOpts) : null, trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       if (decide(effectivePolicy, {
         event: input.event,
         changedFiles,
