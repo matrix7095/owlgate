@@ -7,8 +7,8 @@
 // Options: --install (fetch the toolchain once), --site-baseline <url> (default: the live Pages site), --no-site.
 // The toolchain (@resvg/resvg-js, gifenc, playwright-core and its Chromium) is not a project dependency. --install puts
 // it in node_modules/.cache/owlgate-media. Fonts come from the system: Inter for the scenes, JetBrains Mono for code
-// (DejaVu Sans Mono is the fallback) and a CJK font with a bold face for Chinese (PingFang SC, Microsoft YaHei or
-// Noto Sans CJK SC are found automatically). Add font folders with OWLGATE_FONT_DIRS (path-delimiter list).
+// (DejaVu Sans Mono is the fallback) and a CJK font with a bold face for Chinese (the first one installed from the
+// list in owl.mjs). Add font folders with OWLGATE_FONT_DIRS (path-delimiter list).
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +20,9 @@ import { coverSvg } from "./cover.mjs";
 import { delegationDemo, reviewDemo } from "./demos.mjs";
 import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
+import { CJK, CJK_FAMILIES } from "./owl.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
+import { reviewScopeSvg } from "./review-scope.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CACHE = join(ROOT, "node_modules", ".cache", "owlgate-media");
@@ -41,11 +43,12 @@ export const SOURCES = [
   ...bilingual("review.gif", (lang) => ({ frames: () => reviewDemo(lang) })),
   ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
   ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
+  ...bilingual("review-scope.png", (lang) => ({ svg: () => reviewScopeSvg(lang) })),
   ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
 ];
 
-const SITE_PAGES = ["index", "plan", "models", "index-zh", "plan-zh", "models-zh"];
+const SITE_PAGES = ["index", "plan", "review", "models", "index-zh", "plan-zh", "review-zh", "models-zh"];
 
 function loadTool(name) {
   for (const base of [ROOT, CACHE]) {
@@ -63,10 +66,22 @@ function install() {
   execFileSync(process.execPath, [join(CACHE, "node_modules", "playwright-core", "cli.js"), "install", "chromium"], { stdio: "inherit" });
 }
 
+// resvg uses only the first name of a font list and draws an unknown family with any font that has the character, at one
+// weight. So a family is installed with a bold face exactly when its regular and bold text differ.
+function findCjkFamily(resvg, font) {
+  const draw = (family, weight) => new resvg.Resvg(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><text x="4" y="38" font-family="'${family}'" font-size="38" font-weight="${weight}">审</text></svg>`, { font }).render().pixels;
+  const found = CJK_FAMILIES.find((family) => !Buffer.from(draw(family, 400)).equals(Buffer.from(draw(family, 700))));
+  if (!found) throw new Error(`No Chinese font with a bold face found. Install one of: ${CJK_FAMILIES.join(", ")}, or add its folder with OWLGATE_FONT_DIRS.`);
+  console.log(`Chinese text uses ${found}.`);
+  return found;
+}
+
 function renderAll(resvg, gifenc, targetDir) {
   const fontDirs = (process.env.OWLGATE_FONT_DIRS ?? "").split(delimiter).filter(Boolean);
-  const render = (svg, scale) => new resvg.Resvg(svg, {
-    font: { loadSystemFonts: true, fontDirs, defaultFontFamily: "Inter" },
+  const font = { loadSystemFonts: true, fontDirs, defaultFontFamily: "Inter" };
+  const cjk = findCjkFamily(resvg, font);
+  const render = (svg, scale) => new resvg.Resvg(svg.replaceAll(CJK, `'${cjk}'`), {
+    font,
     fitTo: scale === 1 ? { mode: "original" } : { mode: "zoom", value: scale },
   }).render();
   const rendered = [];

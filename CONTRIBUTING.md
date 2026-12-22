@@ -37,7 +37,7 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 
 ## Check images and the docs site
 
-The README images (the two GIF walkthroughs, `plan-results` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image. The panel images come from [panel shots](#panel-shots).
+The README images (the two GIF walkthroughs, `plan-results`, `review-scope` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image. The panel images come from [panel shots](#panel-shots).
 
 ```sh
 pnpm run media:check --install   # once per machine: fetches @resvg/resvg-js, gifenc, playwright-core and Chromium into node_modules/.cache
@@ -45,7 +45,7 @@ pnpm run media                   # re-render the images in place (README images 
 pnpm run media:check             # render into .media-check/, compare with the committed images and screenshot the docs site
 ```
 
-Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`.
+Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. The script uses the first one it finds of Noto Sans SC, PingFang SC, Microsoft YaHei, Noto Sans CJK SC and Source Han Sans SC, and stops when there is none. Add font folders with `OWLGATE_FONT_DIRS`.
 
 ## Panel shots
 
