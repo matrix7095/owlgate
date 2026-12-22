@@ -45,7 +45,7 @@ pnpm run media                   # re-render the images in place (README images 
 pnpm run media:check             # render into .media-check/, compare with the committed images and screenshot the docs site
 ```
 
-Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. PingFang SC, Microsoft YaHei and Noto Sans CJK SC are found automatically; add others with `OWLGATE_FONT_DIRS`.
+Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. The script uses the first one it finds of Noto Sans SC, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, Source Han Sans SC and WenQuanYi Zen Hei, and stops when there is none. Add font folders with `OWLGATE_FONT_DIRS`.
 
 ## Panel shots
 
