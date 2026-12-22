@@ -10137,7 +10137,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.1.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.1.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13674,6 +13674,21 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
       r.createdAt,
       r.updatedAt
     );
+  }
+  /** True while the stored case is still the one the caller last read or wrote. */
+  isCaseUnchanged(expected) {
+    let current = this.getCase(expected.caseId);
+    return !!(current && current.round === expected.round && current.status === expected.status && current.updatedAt === expected.updatedAt);
+  }
+  /** Compare-and-set: writes `next` only if no other process has moved the case on since `expected`. */
+  replaceCase(expected, next) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let unchanged = this.isCaseUnchanged(expected);
+      return unchanged && this.upsertCase(next), this.db.exec("COMMIT"), unchanged;
+    } catch (error) {
+      throw this.db.exec("ROLLBACK"), error;
+    }
   }
   getCase(caseId) {
     let row = this.getRow("SELECT * FROM cases WHERE case_id = ?", caseId);
