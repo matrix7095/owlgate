@@ -83,7 +83,9 @@ Conversation transcripts and token counts are **not** stored in SQLite; the plug
 ## Review timing and recovery
 
 A competing review returns exit 2 with `REVIEW_IN_PROGRESS` or `REVIEW_CHANGED`
-and the case to inspect. After a successful recovery, `review` identifies the
+and the case to inspect. `REVIEW_CHANGED` also ends a review whose case was
+skipped or replaced while its reviewer was running. Its result is neither
+recorded nor published. After a successful recovery, `review` identifies the
 source case in `data.recoveredFrom` for ordinary PASS and BLOCK responses.
 See [interrupted rounds](adr/0013-orca-completion-and-interruption.md).
 
