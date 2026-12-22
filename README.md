@@ -53,4 +53,4 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.1.3.ta
 
 [Usage guide](./docs/guide/usage.md) · [Docs site](https://matrix7095.github.io/owlgate/) · [CLI reference](./docs/guide/usage.md#cli-reference) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Agent skill](./skills/owlgate/SKILL.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
-<!-- owlgate:showcase-synced 4.12.3 -->
+<!-- owlgate:showcase-synced 5.1.3 -->

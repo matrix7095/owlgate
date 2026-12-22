@@ -37,7 +37,7 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 
 ## Check images and the docs site
 
-The README images (the two GIF walkthroughs, `plan-results`, `review-scope` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image. The panel images come from [panel shots](#panel-shots).
+The README images (the two GIF walkthroughs, `plan-results`, `review-scope`, `push-check` and `model-routing`) and the catalog cover are drawn in code under `tools/media/`. Edit the copy or layout there, never the image. The panel images come from [panel shots](#panel-shots).
 
 ```sh
 pnpm run media:check --install   # once per machine: fetches @resvg/resvg-js, gifenc, playwright-core and Chromium into node_modules/.cache

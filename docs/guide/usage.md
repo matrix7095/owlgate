@@ -71,7 +71,7 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it.
 
 - **Set the direction.** Ask your agent to onboard the project. It runs `owlgate init`, drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. `owlgate init` and the session-start reminder report a missing scope.
-- **Lock the direction.** Once the scope is on the default branch, a change to it (the section or its linked file) cannot be pushed until the owner agrees in the conversation. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
+- **Lock the direction.** Once the scope is on the default branch, `owlgate review` stops on a change to it (the section or its linked file) until the owner agrees in the conversation, and the push check reminds about it. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
 - **Count the upkeep.** The built-in `owlgate/responsibility-ledger` rubric asks plan, decision and code review which long-term responsibilities a change adds or removes, and whether an existing tool already carries them.
 - **Ask the owner.** When a plan changes the scope, adds a responsibility, shifts cost to users, lacks confidence or crosses a red line, `owlgate oracle plan` returns `ASK_OWNER` (exit `3`) with numbered options, trade-offs and a recommendation. The agent asks you in the same session. It never auto-approves.
 
@@ -96,6 +96,10 @@ A later review reads less. The last result on the branch decides the range, and 
 ![Four runs on one branch. The first review reads every change and returns BLOCK. After the fix it checks the old blocker and the new commits. New work after PASS is read on its own. The same commit starts no new review.](../media/review-scope.png)
 
 To have the full diff reviewed again after a `PASS`, add `--force`.
+
+When you push, the push check only reminds. An unreviewed commit still goes out, with one reminder for each branch. The one thing it stops is an agent force-pushing `main` or `master`:
+
+![Three pushes. A reviewed commit pushes quietly. An unreviewed commit pushes with a reminder. An agent's force push to main is denied. To make reviews mandatory, require owlgate/review on your Git host.](../media/push-check.png)
 
 [See the verified fix](../media/fix.png) · [Set up required checks](./forges.md)
 
