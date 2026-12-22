@@ -632,10 +632,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     });
     if (!(startRes.status === "ready" || startRes.recoverableStartUnknown) || !startRes.dispatchId || !startRes.terminal) {
       if (ownedDispatchIds.length > 0) await drain();
-      const prior = input.store.getRound(input.caseId, input.round);
-      if (prior && prior.startedAt === input.startedAt && !prior.endedAt) {
-        input.store.upsertRound({ ...prior, endedAt: new Date().toISOString(), reason: prior.reason + " [retry dispatch failed]" });
-      }
+      input.store.closeRound(input, " [retry dispatch failed]");
       return { ok: false, kind: "dispatch_failed", errorMessage: startRes.errorMessage, notes: startRes.notes };
     }
 

@@ -60,22 +60,23 @@ function sameFamilySuffix(oracleMode: string, pick: { readonly family: string; r
 
 const toPriorPlan = (f: FindingRecord): PriorPlanFindingContext => ({ id: f.findingId, severity: f.severity, section: f.file, claim: f.claim, acceptanceCriteria: f.acceptanceCriteria ?? null });
 
-function persistPlanFindings(store: SqliteV1Store, caseId: string, round: number, c: OracleConclusion, cleanApprove: boolean): void {
-  const byId = new Map(store.listFindings(caseId).map((f) => [f.findingId, f]));
+function mergePlanFindings(stored: readonly FindingRecord[], caseId: string, round: number, c: OracleConclusion, cleanApprove: boolean): readonly FindingRecord[] {
+  const byId = new Map(stored.map((f) => [f.findingId, f])), changed = new Map<string, FindingRecord>();
+  const put = (f: FindingRecord) => { byId.set(f.findingId, f); changed.set(f.findingId, f); };
   for (const id of c.resolved_prior_ids ?? []) {
     const prev = byId.get(id);
-    if (prev) { const rec = { ...prev, lastRound: round, status: "resolved" as const }; store.upsertFinding(rec); byId.set(id, rec); }
+    if (prev) put({ ...prev, lastRound: round, status: "resolved" });
   }
   for (const f of c.findings ?? []) {
     const prev = byId.get(f.id);
-    const rec: FindingRecord = {
+    put({
       caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round, severity: f.severity, file: f.section, line: null,
       claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null, rubricId: f.rubric_id ?? prev?.rubricId ?? null,
       status: "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
-    };
-    store.upsertFinding(rec); byId.set(f.id, rec);
+    });
   }
-  if (cleanApprove) for (const prev of byId.values()) if (prev.status === "open" && prev.severity === "blocker") store.upsertFinding({ ...prev, lastRound: round, status: "resolved" });
+  if (cleanApprove) for (const prev of [...byId.values()]) if (prev.status === "open" && prev.severity === "blocker") put({ ...prev, lastRound: round, status: "resolved" });
+  return [...changed.values()];
 }
 
 function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): ReadonlySet<string> {
@@ -87,8 +88,10 @@ function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): Re
   return hashes;
 }
 
+const CASE_CHANGED = "This case was replaced while Oracle was running. Its result was not recorded.";
+
 type OracleDispatchResult =
-  | { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null; readonly roundRecord: RoundRecord }
+  | { readonly ok: true; readonly recoveredFrom?: string; readonly running: CaseRecord; readonly conclusion: OracleConclusion; readonly terminalHandle: string; readonly sessionId: string | null; readonly roundRecord: RoundRecord }
   | { readonly ok: false; readonly exitCode: number; readonly code: string; readonly message: string; readonly busyCase?: string };
 
 async function dispatchOracleSession(input: {
@@ -104,15 +107,16 @@ async function dispatchOracleSession(input: {
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
 }): Promise<OracleDispatchResult> {
   const round = input.round ?? input.caseRecord.round ?? 1, startedAt = new Date().toISOString();
-  const persistFail = (fallback: CaseRecord["status"], endIso: string) => input.store.upsertCase({
-    ...input.caseRecord, status: input.restoreOnFailure ? input.restoreOnFailure.status : fallback,
-    round: input.restoreOnFailure ? input.restoreOnFailure.round : round, updatedAt: endIso,
+  const running: CaseRecord = { ...input.caseRecord, status: "running", round, updatedAt: startedAt };
+  const persistFail = (fallback: CaseRecord["status"], endIso: string, record?: RoundRecord) => input.store.commitCase({
+    expected: running, ...(record ? { round: record } : {}),
+    next: { ...input.caseRecord, status: input.restoreOnFailure?.status ?? fallback, round: input.restoreOnFailure?.round ?? round, updatedAt: endIso },
   });
   const stage = input.caseRecord.kind === "arbitrate" ? "arbitrate" : input.caseRecord.kind === "decide" ? "decide" : "plan";
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.progress?.(trackingLine(input.caseRecord.caseId));
-  const busyCase = input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
+  const busyCase = input.store.beginRunningCase(running, { agent: input.pick.agent });
   if (busyCase) return { ok: false, busyCase, exitCode: 2, code: "PLAN_IN_PROGRESS",
     message: `This plan is already running. Inspect owlgate why ${busyCase} before retrying.` };
   await acquireWorktreeBadge(input.store, input.orca, {
@@ -164,9 +168,9 @@ async function dispatchOracleSession(input: {
         question: { status: "human" as const, exitCode: 3, code: "ORACLE_QUESTION", message: `Oracle asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}` },
         invalid: { status: "human" as const, exitCode: 3, code: "INVALID_ORACLE_CONCLUSION", message: `Oracle conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}` },
       }[session.kind];
-      persistFail(fail.status, endIso);
-      input.store.upsertRound({ ...session.roundRecord, endedAt: endIso,
+      const owned = persistFail(fail.status, endIso, { ...session.roundRecord, endedAt: endIso,
         ...(session.kind === "worker_failed" ? { reason: `${session.roundRecord.reason} [${fail.message}]` } : {}) });
+      if (!owned) input.store.closeRound(session.roundRecord, " [superseded]");
       await settleWorktreeBadge(input.store, input.orca, {
         repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
         outcome: fail.status === "human" ? "human" : "clear", round,
@@ -184,10 +188,14 @@ async function dispatchOracleSession(input: {
     }
 
     const completedRound: RoundRecord = { ...session.roundRecord, result: encodeRoundResult(session.conclusion), endedAt: endIso };
-    input.store.upsertRound(completedRound);
+    const owned = input.store.commitCase({ expected: running, next: running, round: completedRound });
     if (!session.recoveredFrom) await teardownWorker(input.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
+    if (!owned) {
+      input.store.closeRound(completedRound, " [superseded]");
+      return { ok: false, exitCode: 2, code: "CASE_CHANGED", message: CASE_CHANGED };
+    }
     badgeHandled = true;
-    return { ok: true, ...(session.recoveredFrom ? { recoveredFrom: session.recoveredFrom } : {}), conclusion: session.conclusion, terminalHandle: session.terminalHandle, sessionId: session.sessionId, roundRecord: completedRound };
+    return { ok: true, running, ...(session.recoveredFrom ? { recoveredFrom: session.recoveredFrom } : {}), conclusion: session.conclusion, terminalHandle: session.terminalHandle, sessionId: session.sessionId, roundRecord: completedRound };
   } finally {
     if (!badgeHandled) {
       await settleWorktreeBadge(input.store, input.orca, {
@@ -238,9 +246,9 @@ export async function runOracleArbitration(input: {
   const openFindings = input.store.listFindings(reviewCase.caseId).filter((f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker");
   // Arbitration can run for many minutes. A newer round, pass or skip owns the case from then on.
   let expected = reviewCase;
-  const settleReviewCase = (status: CaseRecord["status"], updatedAt: string) => {
+  const settleReviewCase = (status: CaseRecord["status"], updatedAt: string, findings: readonly FindingRecord[] = []) => {
     const next = { ...reviewCase, status, updatedAt };
-    if (!input.store.replaceCase(expected, next)) return false;
+    if (!input.store.commitCase({ expected, next, findings })) return false;
     expected = next;
     return true;
   };
@@ -328,21 +336,22 @@ export async function runOracleArbitration(input: {
   }
 
   const stale = checkPlan();
+  const settleOracleCase = (status: CaseRecord["status"], updatedAt: string) =>
+    input.store.commitCase({ expected: dispatched.running, next: { ...oracleCase, status, updatedAt } });
   if (stale) {
-    input.store.upsertCase({ ...oracleCase, status: "error", updatedAt: new Date().toISOString() });
+    settleOracleCase("error", new Date().toISOString());
     await setStatus("error", "Plan evidence changed during arbitration");
     return stale;
   }
   const abandon = async () => {
-    input.store.upsertCase({ ...oracleCase, status: "error", updatedAt: new Date().toISOString() });
+    settleOracleCase("error", new Date().toISOString());
     await settleWorktreeBadge(input.store, input.orca, {
       repoRoot: input.repoRoot, worktreePath: oracleCase.worktreePath, caseId: oracleCaseId, outcome: "clear", round: 1,
     }).catch(() => {});
     return changed(oracleCaseId);
   };
-  if (!input.store.isCaseUnchanged(expected)) return abandon();
   const rulings = dispatched.conclusion.rulings ?? [];
-  for (const r of rulings) { const prev = input.store.getFinding(reviewCase.caseId, r.finding_id); if (prev) input.store.upsertFinding({ ...prev, status: r.ruling, rulingReason: r.reason }); }
+  const ruled = rulings.flatMap((r) => { const prev = input.store.getFinding(reviewCase.caseId, r.finding_id); return prev ? [{ ...prev, status: r.ruling, rulingReason: r.reason }] : []; });
   const step = stepReviewLoop({
     caseId: reviewCase.caseId, repo: reviewCase.repo, branch: reviewCase.branch ?? "",
     worktreePath: normalizeWorktreePath(reviewCase.worktreePath), round: reviewCase.round,
@@ -359,8 +368,8 @@ export async function runOracleArbitration(input: {
       ? { status: "human" as const, close: true, forge: "failure" as const, desc: "Findings still upheld after second arbitration; escalating to human", exitCode: 3, outcome: "escalate_human" as const, message: `${step.action.reason}${sameFam}` }
       : { status: "block" as const, close: true, forge: "failure" as const, desc: "Oracle arbitration upheld findings", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
 
-  if (!settleReviewCase(spec.status, endIso)) return abandon();
-  input.store.upsertCase({ ...oracleCase, status: "decided", round: 1, updatedAt: endIso });
+  if (!settleReviewCase(spec.status, endIso, ruled)) return abandon();
+  settleOracleCase("decided", endIso);
   await settleWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: oracleCase.worktreePath,
     caseId: spec.status === "human" ? reviewCase.caseId : oracleCaseId,
@@ -578,12 +587,12 @@ export async function handleOracle(
         mkdirSync(roundDir, { recursive: true });
         writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
         const { softLanded, summary, findings } = latestOutcome, pendingRound = roStore.getRound(caseId, from)!;
-        store.upsertRound({
+        const confirmed = store.commitCase({ expected: latestPlan, next: { ...latestPlan, planHash, status: "approve", round, lastReviewedSha: headSha, updatedAt: now }, round: {
           ...pendingRound, round, headSha, startedAt: now, endedAt: now, reason: `Owner confirmed ${caseId}/r${from}`,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
           result: encodeConfirmedPlan(pendingRound.result!, { planHash, bodyHash, from: `${caseId}/r${from}` }),
-        });
-        store.upsertCase({ ...latestPlan, planHash, status: "approve", round, lastReviewedSha: headSha, updatedAt: now });
+        } });
+        if (!confirmed) return failOracle("oracle plan", "CASE_CHANGED", CASE_CHANGED, 2, { caseId });
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
         const advisoryWatchpointIds = softLanded ? (findings ?? []).filter((f) => f["severity"] === "blocker").map((f) => String(f["id"])) : [];
         return {
@@ -681,9 +690,9 @@ export async function handleOracle(
         ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
         : [];
 
-      persistPlanFindings(store, caseId, round, conclusion, oracleApproved && !softLanded);
       const endIso = new Date().toISOString();
-      store.upsertRound({
+      const saved = store.commitCase({ expected: dispatched.running, findings: mergePlanFindings(store.listFindings(caseId), caseId, round, conclusion, oracleApproved && !softLanded),
+        next: { ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : "revise", round, updatedAt: endIso }, round: {
         ...dispatched.roundRecord, endedAt: endIso,
         result: encodeRoundResult({
           ...conclusion, plan_hash: planHash, plan_max_rounds: planMaxRounds,
@@ -694,8 +703,8 @@ export async function handleOracle(
           ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
           ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
         }),
-      });
-      store.upsertCase({ ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : "revise", round, updatedAt: endIso });
+      } });
+      if (!saved) return failOracle("oracle plan", "CASE_CHANGED", CASE_CHANGED, 2, { caseId });
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: askOwner ? "human" : "clear", round }).catch(() => {});
 
       const summary = nonEmptyString(conclusion.summary);
@@ -749,9 +758,8 @@ export async function handleOracle(
       if (!pep.allowed) {
         const caseId = `dec-${randomUUID().slice(0, 8)}`, nowIso = new Date(nowMs).toISOString();
         const blockedCase = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "human", round: 1, planPath: optAbs, createdAt: nowIso, updatedAt: nowIso });
-        store.upsertCase(blockedCase);
         const matchedFiles = collectUniqueMatchedPaths(pep.risk.matches);
-        store.upsertRound({
+        store.commitCase({ expected: null, next: blockedCase, round: {
           caseId, round: 1, headSha: null, trigger: "manual", ruleIndex: null, reason: pep.reason ?? "PEP blocked",
           agent: null, model: null, effort: null, family: null, cliVersion: ctx.cliVersion ?? null, promptHash: null,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
@@ -764,7 +772,7 @@ export async function handleOracle(
             } : {}),
           }),
           startedAt: nowIso, endedAt: nowIso,
-        });
+        } });
         return {
           exitCode: 3,
           output: okOutput("oracle decide", {
@@ -843,16 +851,16 @@ export async function handleOracle(
           staleAuthReason = settled.reason;
           syncPresenceMirror(store, endMs, repo);
         }
-      } else {
-        store.upsertCase({ ...caseRec, status: "human", updatedAt: endIso });
       }
       const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN", decideOwner = decided ? null : ownerQuestionView(c);
       const escReason = staleAuthReason
         ?? (forcedEscalate
           ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
           : undefined);
-      if (!decided && c.result === "DECIDE") {
-        store.upsertRound({
+      if (!decided) {
+        // A decision that lost its authority was already set to human in the same transaction as the lease check.
+        const human: CaseRecord = { ...caseRec, status: "human", updatedAt: endIso };
+        store.commitCase({ expected: wantDecided ? human : dispatched.running, next: human, ...(c.result === "DECIDE" ? { round: {
           ...dispatched.roundRecord,
           endedAt: endIso,
           result: encodeRoundResult({
@@ -860,7 +868,7 @@ export async function handleOracle(
             effective_result: "ESCALATE_HUMAN",
             ...(escReason ? { escalated_reason: escReason } : {}),
           }),
-        });
+        } } : {}) });
       }
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1 }).catch(() => {});
       return {
@@ -909,7 +917,7 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
     if (recovered.length > 0) await stopRecoveredInterruptedWorkers(orca, recovered);
     const reviewCase = store.getCase(caseId), finding = store.getFinding(caseId, findingId);
     if (!reviewCase || !finding) return failOracle("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
-    store.upsertFinding({ ...finding, dispute: reason });
+    store.recordDispute(caseId, findingId, reason);
     const lastRound = store.listRounds(caseId).at(-1) ?? null;
     const lastHandle = lastRound?.terminalHandle ?? null;
     let forwarded = false;

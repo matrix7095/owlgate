@@ -136,6 +136,14 @@ export interface RecoveredInterruptedRound {
   readonly terminalHandle: string | null;
 }
 
+export interface CaseChange {
+  /** The row the caller last read or wrote. Null means the case must not exist yet. */
+  readonly expected: CaseRecord | null;
+  readonly next: CaseRecord;
+  readonly round?: RoundRecord;
+  readonly findings?: readonly FindingRecord[];
+}
+
 export class SqliteV1Store implements StorePort {
   private static readonly MAX_STMT_CACHE = 64;
   readonly db: DatabaseSync;
@@ -376,15 +384,34 @@ export class SqliteV1Store implements StorePort {
     return Boolean(current && current.round === expected.round && current.status === expected.status && current.updatedAt === expected.updatedAt);
   }
 
-  /** Compare-and-set: writes `next` only if no other process has moved the case on since `expected`. */
-  replaceCase(expected: CaseRecord, next: CaseRecord): boolean {
+  /**
+   * The one way for a command to change a case (ADR-0022). The case, its round and its findings are written
+   * together, and only if no other process has moved the case on since `expected`. Returns false if it has.
+   * Any process may call it, and repeating a call that was already saved changes nothing and returns true.
+   */
+  commitCase({ expected, next, round, findings = [] }: CaseChange): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const unchanged = this.isCaseUnchanged(expected);
-      if (unchanged) this.upsertCase(next);
+      const unchanged = expected ? this.isCaseUnchanged(expected) : !this.getCase(next.caseId);
+      if (unchanged) {
+        this.upsertCase(next);
+        if (round) this.upsertRound(round);
+        for (const finding of findings) this.upsertFinding(finding);
+      }
+      const saved = unchanged || this.isCaseUnchanged(next);
       this.db.exec("COMMIT");
-      return unchanged;
+      return saved;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  /** Closes a round that will never get a result. Leaves a round that ended, or that another run started, alone. */
+  closeRound(round: Pick<RoundRecord, "caseId" | "round" | "startedAt">, note: string): void {
+    this.runCached("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND started_at=? AND ended_at IS NULL",
+      new Date().toISOString(), note, round.caseId, round.round, round.startedAt);
+  }
+
+  recordDispute(caseId: string, findingId: string, reason: string): void {
+    this.runCached("UPDATE findings SET dispute=? WHERE case_id=? AND finding_id=?", reason, caseId, findingId);
   }
 
   getCase(caseId: string): CaseRecord | null { const row = this.getRow("SELECT * FROM cases WHERE case_id = ?", caseId); return row ? mapCaseRow(row) : null; }

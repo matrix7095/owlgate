@@ -24,7 +24,7 @@ Each layer can import from its own row and the rows below it. The kernel cannot 
 
 ## State and execution boundaries
 
-`src/adapters/sqlite/store.ts` owns the SQLite database and its schema. By default it opens `~/.local/state/owlgate/owlgate.v1.sqlite`. The `OWLGATE_V1_DB_PATH` override takes precedence over `OWLGATE_STATE_DIR`. Cases hold current state. Rounds store per-attempt results. Findings, settings, delegation leases and decisions have separate tables. For a test, use an isolated home, state directory and database.
+`src/adapters/sqlite/store.ts` owns the SQLite database and its schema. By default it opens `~/.local/state/owlgate/owlgate.v1.sqlite`. The `OWLGATE_V1_DB_PATH` override takes precedence over `OWLGATE_STATE_DIR`. Cases hold current state. Commands change a case only through `commitCase` ([ADR-0022](docs/adr/0022-one-entry-for-case-changes.md)). Rounds store per-attempt results. Findings, settings, delegation leases and decisions have separate tables. For a test, use an isolated home, state directory and database.
 
 The CLI starts at `bin/owlgate.mjs`. It prefers the local build when present and falls back to `bin/owlgate.bundle.mjs`. Run `pnpm run build` after changing bundled code. The panel in `src/apps/plugin/panel.tsx` requests snapshots from the worker. The local snapshot service reads SQLite and collects Git changes asynchronously in `src/apps/plugin/v1-panel-service.ts`.
 
