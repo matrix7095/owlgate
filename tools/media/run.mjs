@@ -22,6 +22,7 @@ import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
 import { CJK, CJK_FAMILIES } from "./owl.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
+import { pushCheckSvg } from "./push-check.mjs";
 import { reviewScopeSvg } from "./review-scope.mjs";
 import { screenshotSvg } from "./screenshots.mjs";
 
@@ -45,6 +46,7 @@ export const SOURCES = [
   ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
   ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
   ...bilingual("review-scope.png", (lang) => ({ svg: () => reviewScopeSvg(lang) })),
+  ...bilingual("push-check.png", (lang) => ({ svg: () => pushCheckSvg(lang) })),
   ...bilingual("model-routing.png", (lang) => ({ svg: () => modelRoutingSvg(lang) })),
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
   ...["review", "attention", "delegation"].map((name) => ({ out: `assets/screenshots/${name}.png`, svg: () => screenshotSvg(name), scale: 1 })),
