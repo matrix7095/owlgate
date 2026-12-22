@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.1.1
+
+### Patch Changes
+
+- acd95ad: A review or arbitration that finishes late no longer overwrites a newer result. If you run `owlgate review --skip`, or a newer round passes, while an older run is still working, the newer result stays and the older run reports that it was replaced.
+- 4738035: The `owlgate/review` commit status keeps the case ID and the `[same-family]` marker when the summary is long. Both used to be cut off with the end of the text.
+
 ## 5.1.0
 
 ### Minor Changes
