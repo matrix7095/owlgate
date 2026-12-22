@@ -17,7 +17,8 @@ import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { detectRedundantRepoKeys, discoverAvailableModelsFromCtx, tryResolveRepoRoot } from "./review-helpers.js";
 import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
-const ZERO_SHA = "0000000000000000000000000000000000000000";
+// Git writes a missing ref as all zeros: 40 in SHA-1 repositories, 64 in SHA-256 ones.
+const isZeroSha = (sha: string): boolean => /^0+$/.test(sha);
 export interface PushRefUpdate { readonly localRef: string; readonly localSha: string; readonly remoteRef: string; readonly remoteSha: string; }
 
 // init and doctor re-probe the forge and refresh the cached detection for later commands.
@@ -33,7 +34,7 @@ export function handleCheckPush(
   const { repoRoot } = rootRes;
   const updates: PushRefUpdate[] = !ctx.stdinText ? [] : ctx.stdinText.split(/\r?\n/).map((l) => l.trim().split(/\s+/))
     .filter((p) => p.length >= 4).map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
-  const nonDel = updates.filter((u) => u.localSha !== ZERO_SHA);
+  const nonDel = updates.filter((u) => !isZeroSha(u.localSha));
   if (updates.length > 0 && nonDel.length === 0) return okOutput("check-push", { allowed: true, reason: "branch_deletion_only" });
 
   const commits = new Map<string, string>();
@@ -53,7 +54,7 @@ export function handleCheckPush(
       const peeledHead = peel(u.localSha);
       if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
       const targetBranch = u.localRef.startsWith("refs/heads/") ? u.localRef.slice("refs/heads/".length) : undefined;
-      const isNewRemoteRef = u.remoteSha === ZERO_SHA;
+      const isNewRemoteRef = isZeroSha(u.remoteSha);
       const targetBaseSha = u.remoteSha && !isNewRemoteRef ? (peel(u.remoteSha) ?? u.remoteSha) : undefined;
       targets.push({
         targetHeadSha: peeledHead ?? u.localSha, ...(targetBaseSha ? { targetBaseSha } : {}),

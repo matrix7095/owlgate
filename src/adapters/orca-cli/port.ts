@@ -1,5 +1,6 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaModelListOutcome, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModelsOutcome, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
@@ -59,7 +60,7 @@ export class OrcaCliPort implements OrcaPort {
   private async run(args: readonly string[], opts: { readonly cwd?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<ExecOutcome> {
     try {
       const cwd = opts.cwd ?? this.defaultCwd;
-      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: cwd && existsSync(cwd) ? cwd : undefined, timeout: opts.timeoutMs ?? 15_000 });
+      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: this.maxBufferBytes, windowsHide: true, cwd: cwd && existsSync(cwd) ? cwd : undefined, timeout: opts.timeoutMs ?? 15_000 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: false };
     } catch (err) {
       const e = err as { stdout?: unknown; stderr?: unknown; code?: unknown; signal?: NodeJS.Signals | null; killed?: boolean };
@@ -71,6 +72,7 @@ export class OrcaCliPort implements OrcaPort {
     return new Promise((resolve) => {
       const child = spawn(this.cliBin, [...args], { shell: false, windowsHide: true, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] });
       const cap = this.maxBufferBytes;
+      const outText = new StringDecoder("utf8"), errText = new StringDecoder("utf8");
       let stdout = "", stderr = "", stdoutBytes = 0, stderrBytes = 0, timedOut = false, overflowed = false, settled = false;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const terminate = () => {
@@ -88,12 +90,12 @@ export class OrcaCliPort implements OrcaPort {
         if (overflowed) return;
         const used = isOut ? stdoutBytes : stderrBytes;
         if (used + buf.length > cap) {
-          const slice = buf.subarray(0, Math.max(0, cap - used)).toString("utf8");
-          if (isOut) { stdout += slice; stdoutBytes = cap; } else { stderr += slice; stderrBytes = cap; }
+          const head = buf.subarray(0, Math.max(0, cap - used));
+          if (isOut) { stdout += outText.write(head); stdoutBytes = cap; } else { stderr += errText.write(head); stderrBytes = cap; }
           overflowed = true; terminate(); return;
         }
-        if (isOut) { stdoutBytes += buf.length; stdout += buf.toString("utf8"); }
-        else { stderrBytes += buf.length; stderr += buf.toString("utf8"); }
+        if (isOut) { stdoutBytes += buf.length; stdout += outText.write(buf); }
+        else { stderrBytes += buf.length; stderr += errText.write(buf); }
       };
       child.stdout.on("data", onChunk(true)); child.stderr.on("data", onChunk(false));
       child.on("close", (code, signal) => finish({

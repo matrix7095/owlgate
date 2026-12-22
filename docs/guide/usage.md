@@ -91,6 +91,12 @@ Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REV
 
 With the fix committed and the worktree clean, run `owlgate review --json`. Reviewer examines the diff. The author fixes blockers and submits the next commit for review. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
 
+A later review reads less. The last result on the branch decides the range, and the JSON result names it in `data.scope.kind`:
+
+![Four runs on one branch. The first review reads every change and returns BLOCK. After the fix it checks the old blocker and the new commits. New work after PASS is read on its own. The same commit starts no new review.](../media/review-scope.png)
+
+To have the full diff reviewed again after a `PASS`, add `--force`.
+
 [See the verified fix](../media/fix.png) · [Set up required checks](./forges.md)
 
 ## Overnight delegation

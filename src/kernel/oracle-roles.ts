@@ -152,8 +152,8 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
         if (c.compensation && c.compensation.kind === "command" && (!c.compensation.command || !c.compensation.command.trim())) {
           errors.push('compensation with kind "command" requires non-empty "command"');
         }
-        if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,40}$/i.test(c.compensation.base_sha.trim())) {
-          errors.push('compensation "base_sha" must be a valid git commit SHA (7-40 hex chars)');
+        if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,64}$/i.test(c.compensation.base_sha.trim())) {
+          errors.push('compensation "base_sha" must be a valid git commit SHA (7-64 hex chars)');
         }
       }
       if (c.result === "ESCALATE_HUMAN") validateOwnerQuestion(errors, c, context.validOptionIds, false);
