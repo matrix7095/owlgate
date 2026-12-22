@@ -23,7 +23,7 @@ import type { CliRuntimeContext } from "./context.js";
 export const CLI_VERSION = "4.13.1";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
-  init: { stability: "stable", summary: "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check" },
+  init: { stability: "stable", summary: "Generate .owlgate/policy.yaml and install the pre-push reminder" },
   doctor: { stability: "stable", summary: "Check Orca version, available models, candidate chains, forge permissions, and hooks" },
   review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
   oracle: { stability: "stable", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)" },
@@ -36,7 +36,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   "decide-review": { stability: "stable", summary: "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)" },
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
   resume: { stability: "stable", summary: "Resume paused dispatches" },
-  "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
+  "check-push": { stability: "stable", summary: "pre-push reminder for unreviewed refs (reads pushed refs from stdin)" },
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   guidance: { stability: "stable", summary: "Set up the OwlGate skill and session reminders for agents (`install` | `uninstall` | `on` | `off` | `status`)" },
   badge: { stability: "stable", summary: "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)" },

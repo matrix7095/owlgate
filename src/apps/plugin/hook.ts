@@ -1,16 +1,27 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
-import { matchGatedShellCommand } from "../../kernel/hook-match.js";
+import { expandLeadingTilde } from "../../adapters/fs/path.js";
+import { resolveCurrentBranch } from "../../adapters/git/index.js";
+import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
 import { evaluateLocalReviewGate, type GateNoticeItem, type ReviewGateResult } from "../shared/review-gate.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 
-const BLOCKED_FALLBACK_PATTERNS: readonly { readonly re: RegExp; readonly reason: string }[] = [
-  {
-    re: /\bgit\s+push\b[^\n]*(--force|-f\b|--force-with-lease)[^\n]*\b(main|master)\b/i,
-    reason:
-      "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.",
-  },
-];
+const FORCE_PUSH_DENY =
+  "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
+
+/** Red line, separate from review reminders: an agent never force-pushes main/master. */
+function forcePushesDefaultBranch(command: string, cwd: string | null): boolean {
+  return findForcePushTargets(command).some(({ dirs, branch }) => {
+    if (branch === "default") return true;
+    const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
+    const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
+    const checkout = target && existsSync(target) ? target : cwd;
+    if (!checkout) return false;
+    try { return /^(?:main|master)$/.test(resolveCurrentBranch(checkout)); } catch { return false; }
+  });
+}
 
 export interface ToolBeforeHookOptions {
   readonly repoRoot?: string;
@@ -133,6 +144,16 @@ export function formatGateNotification(
   return null;
 }
 
+function formatReviewReminder(gate: ReviewGateResult, locale: SupportedLocale): string {
+  const sha7 = gate.headSha?.slice(0, 7) ?? "HEAD";
+  switch (gate.reason) {
+    case "plan_owner": return m.gate_notify_reminder_owner({ sha7 }, { locale });
+    case "plan_required": return m.gate_notify_reminder_plan({ sha7 }, { locale });
+    case "policy_config_error": return formatPolicyLoadError(gate.denyMessage ?? "", locale);
+    default: return m.gate_notify_reminder_unreviewed({ sha7 }, { locale });
+  }
+}
+
 function extractRepoPathFromEvent(event: OrcaToolBeforeEvent, options?: ToolBeforeHookOptions): string | null {
   if (options?.repoRoot) return options.repoRoot;
   const cwd = event.input?.["cwd"];
@@ -160,20 +181,23 @@ export function evaluateToolBeforeHook(
           : "";
     if (!cmdText) return undefined;
     const repoRoot = extractRepoPathFromEvent(event, options);
-    if (repoRoot) {
-      const matched = matchGatedShellCommand(cmdText);
-      if (!matched) return undefined;
+    const matched = matchGatedShellCommand(cmdText);
+    if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
+    if (repoRoot && matched) {
       const gate = evaluateLocalReviewGate({
         repoRoot,
         event: matched.event,
         ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}),
       });
-      const localized = formatGateNotification(gate, options?.locale ?? DEFAULT_LOCALE);
-      if (localized) options?.onNotify?.(localized.title, localized.body);
-      return gate.decision === "deny" && gate.denyMessage ? { deny: gate.denyMessage } : undefined;
+      const locale = options?.locale ?? DEFAULT_LOCALE;
+      const localized = formatGateNotification(gate, locale);
+      if (gate.decision === "deny") {
+        const body = formatReviewReminder(gate, locale);
+        options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }),
+          localized && gate.reason !== "policy_config_error" ? `${body}\n${localized.body}` : body);
+      } else if (localized) options?.onNotify?.(localized.title, localized.body);
     }
-    const hit = BLOCKED_FALLBACK_PATTERNS.find((r) => r.re.test(cmdText));
-    return hit ? { deny: hit.reason } : undefined;
+    return undefined;
   } catch {
     return undefined;
   }

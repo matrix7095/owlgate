@@ -163,7 +163,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           reason: "policy_config_error",
           headSha,
           denyMessage: failedPolicy.errorDetail,
-          notifyTitle: "owlgate: Invalid policy config (blocked)",
+          notifyTitle: "owlgate: Invalid policy config",
           notifyBody: failedPolicy.notifyBody,
           elapsedMs: elapsed(),
         };
@@ -172,6 +172,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         return {
           decision: "allow",
           reason: "policy_config_error",
+          headSha,
           notifyTitle: failedPolicy.notifyTitle,
           notifyBody: failedPolicy.notifyBody,
           notifyItems: [{
@@ -189,7 +190,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           reason: "unreviewed_head",
           headSha,
           denyMessage: denyMsg(headSha),
-          notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)",
+          notifyTitle: "owlgate: Repo delegation override conflicts with global policy (review still expected)",
           notifyBody: failedPolicy.notifyBody,
           notifyItems: [{ kind: "delegation_conflict", blocking: true, error: failedPolicy.errorDetail }],
           elapsedMs: elapsed(),
@@ -224,8 +225,8 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         decision: "deny",
         reason: "unreviewed_head",
         headSha,
-        denyMessage: `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}; push/PR denied until reviewed. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`,
-        notifyTitle: "owlgate: Git diff inspection timed out (blocked)",
+        denyMessage: `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}; its review status is unknown. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`,
+        notifyTitle: "owlgate: Git diff inspection timed out",
         notifyBody: globalNotice ? `${timeoutBody}\n${globalNotice.notifyBody}` : timeoutBody,
         elapsedMs: elapsed(),
       };

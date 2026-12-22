@@ -27,14 +27,13 @@ const MAX_SAME_ORIGIN_REDIRECTS = 5;
  * Answers the last response, or null when the redirect leaves the origin or there are too many.
  */
 export async function fetchSameOrigin(fetchFn: FetchLike, url: string, init: FetchInitLike): Promise<HttpResponseLike | null> {
-  const method = (init.method ?? "GET").toUpperCase();
   let current = url;
   for (let hop = 0; ; hop++) {
     const res = await fetchFn(current, { ...init, redirect: "manual" });
     if (!REDIRECT_STATUSES.has(res.status)) return res;
     await cancelUnreadBody(res);
     const location = res.headers?.get("location");
-    if (!location || hop >= MAX_SAME_ORIGIN_REDIRECTS || (method !== "GET" && res.status !== 307 && res.status !== 308)) return null;
+    if (!location || hop >= MAX_SAME_ORIGIN_REDIRECTS) return null;
     let next: URL;
     try { next = new URL(location, current); } catch { return null; }
     if (next.origin !== new URL(current).origin) return null;

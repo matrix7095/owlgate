@@ -446,7 +446,6 @@ describe("CLI unknown commands, status/report/config", () => {
         forge: {
           kind: "github",
           setCommitStatus: async () => ({ ok: true }),
-          requireStatus: async () => ({ configured: true, manualSteps: [] }),
           getPullRequest: async () => null,
         },
       });

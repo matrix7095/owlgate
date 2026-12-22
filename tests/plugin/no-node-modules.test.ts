@@ -101,12 +101,13 @@ describe("Orca plugin zero-node_modules install guard", () => {
         if (typeof mod.createPluginWorker !== "function") {
           throw new Error("Worker bundle missing createPluginWorker export");
         }
-        const handlers = new Map();
+        const handlers = new Map(), notices = [];
         const hooks = new Map();
         const fakeOrca = {
           log: () => {},
           host: {
-            call: async (method) => {
+            call: async (method, params) => {
+              if (method === "notifications.show") notices.push(params.body);
               if (method === "workspace.list") return { workspaces: [{ id: "ws::repo", path: ${JSON.stringify(sampleRepoDir)} }] };
               if (method === "workspace.readContext") return { workspaceId: "ws::repo" };
               if (method === "agent.listSessions") return { sessions: [] };
@@ -141,7 +142,7 @@ describe("Orca plugin zero-node_modules install guard", () => {
 
         console.log(JSON.stringify({
           hasDefault: typeof mod.default === "function",
-          hookDenied: typeof hookRes?.deny === "string" && hookRes.deny.includes("owlgate review"),
+          hookReminded: hookRes === undefined && notices.some((body) => body.includes("owlgate review")),
           policySource: snap?.policy?.source,
           policyPath: snap?.policy?.path,
           policyRulesCount: snap?.policy?.rules?.length ?? 0,
@@ -156,14 +157,14 @@ describe("Orca plugin zero-node_modules install guard", () => {
 
       const parsed = JSON.parse(out) as {
         hasDefault: boolean;
-        hookDenied: boolean;
+        hookReminded: boolean;
         policySource: string;
         policyPath: string;
         policyRulesCount: number;
       };
 
       expect(parsed.hasDefault).toBe(true);
-      expect(parsed.hookDenied).toBe(true);
+      expect(parsed.hookReminded).toBe(true);
       expect(parsed.policySource).toBe("default");
       expect(parsed.policyPath.replace(/\\/g, "/")).toContain("/policy/default.yaml");
       expect(parsed.policyRulesCount).toBeGreaterThan(0);

@@ -34,7 +34,7 @@ function project(conclusions: () => object, policyExtra = "") {
   runGit(cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
   runGit(cwd, ["switch", "-qc", "feature"]);
   const specs: string[] = [];
-  const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null };
+  const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
   const orca: Partial<OrcaPort> = {
     listInstalledAgents: async () => [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
     listModels: async a => a === "claude" ? [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }] : [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],

@@ -42,9 +42,9 @@ describe.each([["sha1", 40], ["sha256", 64]] as const)("%s repository", (format,
     expect(push(`refs/heads/main ${docs} refs/heads/main ${zero}\n`).output.data).toMatchObject({ allowed: true, reason: "policy_skip" });
 
     const code = commit("src/app.ts", "export const a = 1;");
-    const denied = push(`refs/heads/main ${code} refs/heads/main ${zero}\n`);
-    expect(denied.exitCode).toBe(1);
-    expect(denied.output.error?.code).toBe("UNREVIEWED_HEAD");
+    const reminded = push(`refs/heads/main ${code} refs/heads/main ${zero}\n`);
+    expect(reminded.exitCode).toBe(0);
+    expect(reminded.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD", headSha: code }]);
   });
 
   it("accepts the full base commit in a delegated decision and rolls it back", () => {

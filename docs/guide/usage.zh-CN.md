@@ -37,7 +37,7 @@ skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手�
 
 然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会运行 `owlgate init`，并起草项目定位请你确认。
 
-**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
+**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前提醒。它不会修改分支规则。执行前请确认仓库负责人授权。
 
 ```bash
 # 每个仓库初始化一次
@@ -54,7 +54,7 @@ owlgate why HEAD
 
 遇到 `BLOCK`，修复问题、提交后再审。看到 `PASS`，核对代码平台上同一笔提交的检查状态。Orca 负责运行 Agent，[代码平台](./forges.md)负责执行必需检查和合并。
 
-在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。缺少必需检查或无法完整核实时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
+在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
 ## 给 Agent 一个起点
 
@@ -133,7 +133,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 | 命令 | 说明 |
 |---|---|
-| `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
+| `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push` 提醒 |
 | `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
@@ -149,7 +149,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id>` | 审阅托管决定。运行 `owlgate decide-review --help` 查看操作。 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
-| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
+| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口，只提醒未审查的提交，退出码为 0 |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
 | `owlgate guidance install\|uninstall\|on\|off\|status` | 为各 Agent 安装 OwlGate skill 和不拦截操作的会话提醒（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
@@ -179,7 +179,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
   ```bash
   owlgate review --skip --reason "<原因>"
   ```
-- `.owlgate/policy.yaml` 写错时（已移除的旧配置键除外），钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
+- `.owlgate/policy.yaml` 写错时，钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
 
 用 `owlgate why HEAD` 或提交号查询审查时，`status` 和 `action` 表示该轮结论。例如旧提交为 `block`，当前任务的 `caseStatus` 为 `pass`。缺少结论时显示 `unknown`。跳过审查时，`policySkip` 标明是否由策略跳过。用任务编号查询当前状态。查不到记录时，检查 `source` 是否为策略试跑。
 
@@ -373,7 +373,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 3. 在曾运行过 `owlgate init` 的仓库中，可按需删除 `.owlgate/policy.yaml` 并清理钩子与分支保护：
    - 若仓库使用 **Lefthook**（`lefthook.yml`），请仅移除 `pre-push:` 下的 `owlgate`（`run: owlgate check-push --stdin`）条目并保留其他钩子（按需重新执行 `lefthook install`）。
    - 否则，仅当 `.git/hooks/pre-push` 调用 `owlgate check-push` 时将其删除（若与其他钩子共用，仅删去 `owlgate` 对应行）。
-   - 若该仓库将彻底停用 OwlGate 且此前由 `owlgate init` 将 `owlgate/review` 设为默认分支的必需状态检查，请在代码平台（GitHub / GitLab / Gitea）的分支保护设置中移除 `owlgate/review`，避免后续 PR 因等待已停用的状态检查而无法合入。
+   - 若该仓库将彻底停用 OwlGate 且 `owlgate/review` 是默认分支的必需状态检查，请在代码平台（GitHub / GitLab / Gitea）的分支保护设置中移除 `owlgate/review`，避免后续 PR 因等待已停用的状态检查而无法合入。
 
 </details>
 

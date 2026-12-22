@@ -885,7 +885,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       hookCallbacks[0]!(hookEvent);
       await flush();
       expect(notifications.length).toBe(2);
-      expect(notifications[1]!.title).toContain("全局策略");
+      expect(notifications[1]!.title).toContain("仅提醒");
+      expect(notifications[1]!.body).toContain("还没有通过审查");
       expect(notifications[1]!.body).toContain(globalPolicyPath);
       expect(notifications[1]!.body).toContain("门禁放宽：新增或扩大了 skip 跳过规则");
       expect(notifications[1]!.body).not.toContain("gate-relaxation: skip rule added or broadened");
@@ -923,7 +924,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       hookCallbacks[0]!(hookEvent);
       await flush();
       expect(notifications.length).toBe(3);
-      expect(notifications[2]!.title).toContain("仓库托管覆盖与全局策略冲突");
+      expect(notifications[2]!.title).toContain("仅提醒");
       expect(notifications[2]!.body).toContain(repoPolicyPath);
       expect(notifications[2]!.body).toContain("不得放宽全局托管边界");
       expect(notifications[2]!.body).toContain("重新开启了 delegation.enabled");

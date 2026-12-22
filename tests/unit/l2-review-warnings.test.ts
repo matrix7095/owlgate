@@ -107,7 +107,6 @@ function makeFakeForge(): ForgePort & { readonly statuses: CommitStatusInput[] }
       statuses.push(input);
       return { ok: true };
     },
-    requireStatus: async () => ({ configured: true, manualSteps: [] }),
     getPullRequest: async () => null,
   };
 }

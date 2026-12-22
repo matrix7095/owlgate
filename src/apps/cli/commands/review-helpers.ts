@@ -127,7 +127,7 @@ export async function resolveForgeSafe(ctx: CliRuntimeContext, repoRoot: string)
   catch {
     return {
       kind: "generic-git", setCommitStatus: async () => ({ ok: false, message: "forge unavailable" }),
-      requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null,
+      getPullRequest: async () => null,
     };
   }
 }

@@ -26,6 +26,22 @@ const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
   ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true })
     : resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx), refreshCache: true });
 
+interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string; }
+
+function pushReminder(repoRoot: string, gate: ReturnType<typeof evaluateLocalReviewGate>): PushReminder {
+  const head = gate.headSha ? { headSha: gate.headSha } : {};
+  if (gate.reason === "plan_owner") return { code: "SCOPE_OWNER_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate why HEAD" };
+  if (gate.reason === "plan_required") return { code: "PLAN_REVIEW_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate review" };
+  if (gate.reason === "policy_config_error") return { code: "POLICY_CONFIG_ERROR", message: gate.denyMessage ?? gate.notifyBody ?? "Invalid review policy.", ...head, nextCommand: "owlgate policy test" };
+  let current: string | null = null;
+  try { current = resolveHeadSha(repoRoot); } catch {}
+  return current && current === gate.headSha
+    ? { code: "UNREVIEWED_HEAD", ...head, nextCommand: "owlgate review",
+      message: `owlgate: HEAD ${current.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.` }
+    : { code: "UNREVIEWED_HEAD", ...head, nextCommand: "git rev-parse HEAD",
+      message: `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${gate.headSha ?? "the pushed commit"} before running \`owlgate review\`.` };
+}
+
 export function handleCheckPush(
   args: ParsedArgs, ctx: CliRuntimeContext,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
@@ -48,7 +64,7 @@ export function handleCheckPush(
     } catch { return null; }
   };
   const targetRemote = args.positionals[1]?.trim() || undefined;
-  const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
+  const targets: Array<{ ref?: string; targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
   if (nonDel.length > 0) {
     for (const u of nonDel) {
       const peeledHead = peel(u.localSha);
@@ -57,6 +73,7 @@ export function handleCheckPush(
       const isNewRemoteRef = isZeroSha(u.remoteSha);
       const targetBaseSha = u.remoteSha && !isNewRemoteRef ? (peel(u.remoteSha) ?? u.remoteSha) : undefined;
       targets.push({
+        ref: u.remoteRef,
         targetHeadSha: peeledHead ?? u.localSha, ...(targetBaseSha ? { targetBaseSha } : {}),
         ...(targetBranch ? { targetBranch } : {}), ...(targetRemote ? { targetRemote } : {}), ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
       });
@@ -65,47 +82,27 @@ export function handleCheckPush(
   } else targets.push({});
 
   const warnings: string[] = [];
-  let lastGate: ReturnType<typeof evaluateLocalReviewGate> | null = null;
-  for (const t of targets) {
+  const reminders: PushReminder[] = [];
+  let shown: ReturnType<typeof evaluateLocalReviewGate> | null = null;
+  for (const { ref, ...t } of targets) {
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
-    if (gate.decision !== "allow") {
-      if (gate.reason === "plan_required" || gate.reason === "plan_owner") {
-        return errorOutput("check-push", gate.reason === "plan_owner" ? "SCOPE_OWNER_REQUIRED" : "PLAN_REVIEW_REQUIRED",
-          gate.denyMessage!, 1, gate.reason === "plan_owner" ? "owlgate why HEAD" : "owlgate review", { headSha: gate.headSha });
-      }
-      const isPolicyErr = gate.reason === "policy_config_error";
-      let current: string | null = null;
-      if (!isPolicyErr) {
-        try { current = resolveHeadSha(repoRoot); } catch { /* The checkout may not have a HEAD yet. */ }
-      }
-      const sameHead = current === gate.headSha ? current : null;
-      const next = isPolicyErr ? "owlgate policy test" : sameHead ? "owlgate review" : "git rev-parse HEAD";
-      const msg = isPolicyErr ? gate.denyMessage ?? "Invalid review policy." : sameHead
-        ? `owlgate: HEAD ${sameHead.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.`
-        : `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${gate.headSha ?? "the pushed commit"} before running \`owlgate review\`.`;
-      const lines = warnings.includes(msg) ? warnings : [...warnings, msg];
-      return {
-        ...errorOutput(
-          "check-push",
-          isPolicyErr ? "POLICY_CONFIG_ERROR" : "UNREVIEWED_HEAD",
-          msg,
-          1,
-          next,
-          { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
-        ),
-        plainText: `${lines.join("\n")}\n`,
-      };
-    }
-    lastGate = gate;
+    if (reminders.length === 0) shown = gate;
+    if (gate.decision === "allow" && gate.reason !== "policy_config_error") continue;
+    const reminder = pushReminder(repoRoot, gate);
+    reminders.push({ ...reminder, ...(ref ? { ref } : {}) });
+    const line = ref && reminder.code !== "POLICY_CONFIG_ERROR" ? `${reminder.message} (${ref})` : reminder.message;
+    if (!warnings.includes(line)) warnings.push(line);
   }
-  const gate = lastGate!;
+  const gate = shown!;
   const ok = okOutput("check-push", {
     allowed: true, reason: gate.reason, ...(gate.headSha ? { headSha: gate.headSha } : {}),
     ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
-    ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}), elapsedMs: gate.elapsedMs,
+    ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
+    ...(reminders.length ? { reminders } : {}), elapsedMs: gate.elapsedMs,
   }, warnings);
-  return { ...ok, ...(warnings.length ? { plainText: `${warnings.join("\n")}\n` } : {}) };
+  if (warnings.length === 0) return ok;
+  return { ...ok, plainText: `${[...warnings, ...(reminders.length ? ["owlgate: Reminder only. This check does not stop the push."] : [])].join("\n")}\n` };
 }
 
 export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
@@ -129,8 +126,6 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   }
 
   const hook = installPrePushHook(repoRoot), forgeRes = await resolveForge(repoRoot, ctx);
-  const reqStatus = await forgeRes.forge.requireStatus(defaultBranch, OWLGATE_REVIEW_CONTEXT);
-  if (!reqStatus.configured && reqStatus.manualSteps.length > 0) warnings.push(...reqStatus.manualSteps);
   const scope = readProjectScope(repoRoot);
   if (scope.status === "missing" || scope.status === "invalid") {
     warnings.push(`No valid Project Scope on the default branch (${scope.sha.slice(0, 7)}). Ask your agent to draft it with you (owlgate skill: Onboard a project) and commit it with an OwlGate-Scope-Approved trailer quoting you.`);
@@ -139,7 +134,6 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   }
   return okOutput("init", {
     repoRoot, defaultBranch, policyPath, policyCreated, prePushHook: hook, forgeKind: forgeRes.forge.kind,
-    requiredStatusContext: OWLGATE_REVIEW_CONTEXT, requiredStatusConfigured: reqStatus.configured, manualSteps: reqStatus.manualSteps,
     scope: scope.status === "present" ? { status: scope.status, path: scope.path, sha: scope.sha } : scope.status === "unavailable" ? { status: scope.status } : { status: scope.status, sha: scope.sha },
   }, warnings);
 }
@@ -203,7 +197,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
 
   const forgeRes = await resolveForge(repoRoot, ctx);
   checks["forge"] = { kind: forgeRes.forge.kind, hasToken: forgeRes.hasToken, softOnly: forgeRes.forge.kind === "generic-git" };
-  if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support required platform status checks; local pre-push soft gating only.");
+  if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support commit statuses; the local pre-push reminder still works.");
   else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
 
   const context = OWLGATE_REVIEW_CONTEXT;
@@ -211,8 +205,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   checks["reviewProtection"] = { context, ...(inspection ?? { branch: null, state: "unsupported", source: "unknown", appIds: [], complete: false }) };
   if (inspection) {
     const branch = inspection.branch ?? "the default branch";
-    if (inspection.state === "not_required") warnings.push(`GitHub does not require ${context} on ${branch}. Check release coverage before adding it to the branch rules.`);
-    else if (!inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
+    if (!inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
     if (inspection.source === "pinned") warnings.push(`Verify that the ${context} publisher matches the required GitHub App ID(s) on ${branch}: ${inspection.appIds.join(", ")}.`);
     else if (inspection.state === "required" && inspection.complete && inspection.source === "unknown") warnings.push(`Check the allowed publisher for ${context} on ${branch} in GitHub settings.`);
   }

@@ -20,13 +20,13 @@ Use the optional `## Project Scope` section in the root `AGENTS.md`. Keep a sing
 - **Update** only the agreed section or its canonical linked document. Show the change in responsibilities and ongoing cost. Preserve unrelated instructions and managed blocks. A temporary exception needs a bounded task, expiry and rollback. Never turn it into a permanent scope edit.
 - **Audit** a requested range against its starting scope. Cite the specific changes, users affected and smaller alternatives. Report uncertainty when evidence is missing. Do not remove existing behavior during an audit.
 
-Every repository with a trusted baseline locks its scope: `owlgate review` and the push gate stop with `SCOPE_OWNER_REQUIRED` on any change to the scope section or its linked file. Ask the owner in the conversation. Only after the owner agrees, add `OwlGate-Scope-Approved: <the owner's words>` as a trailer to the latest commit that sets the scope. Never add it while the owner is away (delegated or resting presence), from a gate worker, or on the owner's behalf. A later scope edit needs a new approval. When the owner says an idea should never be pursued, offer to add it to the scope's non-goals through the same approval.
+Every repository with a trusted baseline locks its scope: `owlgate review` stops with `SCOPE_OWNER_REQUIRED` on any change to the scope section or its linked file, and the push check reminds with the same code. Treat that reminder as a stop: do not push. Ask the owner in the conversation. Only after the owner agrees, add `OwlGate-Scope-Approved: <the owner's words>` as a trailer to the latest commit that sets the scope. Never add it while the owner is away (delegated or resting presence), from a gate worker, or on the owner's behalf. A later scope edit needs a new approval. When the owner says an idea should never be pursued, offer to add it to the scope's non-goals through the same approval.
 
 ## Onboard a project
 
 When the owner asks to set up OwlGate:
 
-1. Run `owlgate init --json` and report its warnings and `data.scope.status`. Installing hooks and the required check needs this request; never enable delegation or change model settings.
+1. Run `owlgate init --json` and report its warnings and `data.scope.status`. Installing hooks needs this request; never enable delegation or change model settings.
 2. `present`: show the scope and stop.
 3. `missing` or `invalid`: draft the shortest scope (who uses the project, what it does, what belongs elsewhere). For existing code read the README, architecture and representative callers; for an empty repository ask the owner those three questions. Label assumptions. After the owner agrees, write `## Project Scope` in the root `AGENTS.md` (create it if needed) and commit with the approval trailer above.
 4. `unavailable` (no fetched origin default branch): do not treat local text as the trusted scope. For a brand-new repository check the root `AGENTS.md`, draft with the owner as above and push the default branch. For an existing repository keep any local scope, fetch or push the default branch and run `owlgate init` again to verify it.

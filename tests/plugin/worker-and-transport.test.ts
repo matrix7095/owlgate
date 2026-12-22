@@ -189,13 +189,23 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       await Promise.resolve();
 
       const hookFn = fake.hooks.get("agent.tool.before")!;
-      const denied = hookFn({
-        tool: "Bash",
-        workspaceId: `ws::${dir}`,
-        input: { command: "git push origin feat/x" },
-      }) as { deny?: string } | undefined;
-      expect(denied?.deny).toContain("owlgate review");
-      expect(denied?.deny).toContain("--skip");
+      const run = (command: string) => hookFn({ tool: "Bash", workspaceId: `ws::${dir}`, input: { command } }) as { deny?: string } | undefined;
+      const notices = () => fake.hostCalls.filter((c) => c.method === "notifications.show").map((c) => String((c.params as { body?: string }).body));
+      expect(run("git push origin feat/x")).toBeUndefined();
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0]).toContain("owlgate review");
+
+      for (const command of [
+        "git push --force origin main", "git push -f origin master", "git push origin +main", "git push origin HEAD:main --force-with-lease",
+        `git -C ${dir} push --force origin main`, `git -c user.name=x -C "${dir}" push -f origin main`,
+        "git push --force", "git push -f origin", "git push origin HEAD --force",
+      ]) expect(run(command)?.deny, command).toContain("L2");
+      expect(notices()).toHaveLength(1);
+      runGit(dir, ["checkout", "-q", "-b", "feat/main-nav"]);
+      for (const command of ["git push --force", "git push --force origin feat/main-nav", "git push origin main", 'echo "git push --force origin main"']) {
+        expect(run(command), command).toBeUndefined();
+      }
+      runGit(dir, ["checkout", "-q", "main"]);
 
       const store = new SqliteV1Store(dbPath);
       try {

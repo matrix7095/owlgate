@@ -26,7 +26,6 @@ const glob = new PicomatchGlobMatcher();
 const noopForge: ForgePort = {
   kind: "generic-git",
   setCommitStatus: async () => ({ ok: true }),
-  requireStatus: async () => ({ configured: false, manualSteps: [] }),
   getPullRequest: async () => null,
 };
 

@@ -29,7 +29,7 @@ function project(soft = false) {
   const statuses: string[] = [], requests: string[] = [];
   const forge: ForgePort = {
     kind: "github", setCommitStatus: async s => { statuses.push(s.state); return { ok: true }; },
-    requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null,
+    getPullRequest: async () => null,
   };
   const orca: Partial<OrcaPort> = {
     listInstalledAgents: async () => [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
@@ -124,8 +124,11 @@ describe("plan evidence", () => {
     expect((await p.cli("review")).output.error?.code).toBe("PLAN_REQUIRED");
     const stdinText = [allowed, unlinked, latest].map((sha,i) => `refs/heads/test${i} ${sha} refs/heads/test${i} ${p.base}`).join("\n");
     const result = await runCli(["check-push", "--stdin", "--json"], { ...p, stdinText });
-    expect(result.exitCode).toBe(1);
-    expect(result.output.error?.details?.["headSha"]).toBe(unlinked);
+    expect(result.exitCode).toBe(0);
+    expect(result.output.data?.["reminders"]).toMatchObject([
+      { code: "PLAN_REVIEW_REQUIRED", headSha: unlinked },
+      { code: "PLAN_REVIEW_REQUIRED", headSha: latest },
+    ]);
   });
 
   it("guards the baseline when the branch deletes the rule or changes the project scope", async () => {

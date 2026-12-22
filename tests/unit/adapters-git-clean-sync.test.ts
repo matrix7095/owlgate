@@ -131,10 +131,10 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     expect(repeated.result.exitCode).toBe(0);
     expect(repeated.calls.filter(c => c.includes("rev-parse --verify") && c.includes("^{commit}"))).toHaveLength(2);
     const denied = push(unreviewed);
-    expect(denied.result.exitCode).toBe(1);
+    expect(denied.result.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD", headSha: base1 }]);
     const mixed = push([approved, unreviewed].join("\n"));
     expect(mixed.result.exitCode).toBe(denied.result.exitCode);
-    expect(mixed.result.output.error?.code).toBe(denied.result.output.error?.code);
+    expect(mixed.result.output.data?.["reminders"]).toEqual(denied.result.output.data?.["reminders"]);
     expect(mixed.calls.filter(c => c.includes(base0 + "^{commit}"))).toEqual(denied.calls.filter(c => c.includes(base0 + "^{commit}")));
 
     const mb = record(() => gitIndex.getMergeBase(cloneDir, "main", "HEAD"));

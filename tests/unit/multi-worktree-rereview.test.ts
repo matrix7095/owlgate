@@ -166,7 +166,6 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       const forge = {
         kind: "github" as const,
         setCommitStatus: async () => ({ ok: true }),
-        requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const ctx = { cwd: dir, v1DbPath: dbPath, orca: fakeOrca, forge, env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_1" }, pollIntervalMs: 5 };
@@ -357,7 +356,6 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       const forge = {
         kind: "github" as const,
         setCommitStatus: async () => ({ ok: true }),
-        requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const res = await runCli(["review"], {
@@ -571,7 +569,6 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       const forge = {
         kind: "github" as const,
         setCommitStatus: async () => ({ ok: true }),
-        requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const cutoff = () => new Date(Date.now() - 60_000).toISOString();

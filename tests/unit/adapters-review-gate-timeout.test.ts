@@ -36,8 +36,8 @@ function installSlowDiffGitWrapper(dir: string, matchBase: string): string {
   return binDir;
 }
 
-describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-94808a89 F1)", () => {
-  it("denies check-push (with/without stdin) and Orca hook (push/pr create/pr merge) on main diff ETIMEDOUT while keeping head_reviewed fast path", () => {
+describe("review-gate reports no pass on collectRangeChangedFiles ETIMEDOUT (rev-94808a89 F1)", () => {
+  it("reminds in check-push (with/without stdin) and Orca hook (push/pr create/pr merge) on main diff ETIMEDOUT while keeping head_reviewed fast path", () => {
     if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "owlgate-timeout-main-")); tempDirs.push(dir);
     git(dir, ["init", "-b", "main"]);
@@ -56,12 +56,14 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     process.env["PATH"] = `${binDir}:${origPath}`;
 
     const noStdin = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
-    expect(noStdin.exitCode).toBe(1);
+    expect(noStdin.exitCode).toBe(0);
+    expect(noStdin.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
     const withStdin = handleCheckPush(
       { positionals: [], flags: new Map([["stdin", true]]), json: false },
       { cwd: dir, v1DbPath: dbPath, env, stdinText: `refs/heads/feat/unreviewed ${headSha} refs/heads/feat/unreviewed ${baseSha}\n` },
     );
-    expect(withStdin.exitCode).toBe(1);
+    expect(withStdin.exitCode).toBe(0);
+    expect(withStdin.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
 
     for (const command of ["git push origin feat/unreviewed", "gh pr create --title test", "gh pr merge 1 --squash"]) {
       const notices: Array<{ title: string; body: string }> = [];
@@ -69,7 +71,7 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
         { command },
         { repoRoot: dir, v1DbPath: dbPath, onNotify: (title, body) => notices.push({ title, body }) },
       );
-      expect(hookRes?.deny).toContain("Timed out inspecting git diff");
+      expect(hookRes).toBeUndefined();
       expect(notices.some((n) => n.body.includes("Timed out inspecting git diff"))).toBe(true);
     }
 
@@ -131,7 +133,8 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
       { positionals: [], flags: new Map([["stdin", true]]), json: false },
       { cwd: dir, v1DbPath: dbPath, env, stdinText: `refs/heads/feat/carry ${featMerged} refs/heads/feat/carry ${featReviewed}\n` },
     );
-    expect(stdinRes.exitCode).toBe(1);
+    expect(stdinRes.exitCode).toBe(0);
+    expect(stdinRes.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
     const denyGate = evaluateLocalReviewGate({
       repoRoot: dir, event: "push", v1DbPath: dbPath, env,
       targetHeadSha: featMerged, targetBaseSha: featReviewed, targetBranch: "feat/carry",

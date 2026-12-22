@@ -548,7 +548,6 @@ describe("owlgate report superseded retry error partitioning", () => {
       const forge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true }),
-        requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const fakeOrca: Partial<OrcaPort> = {

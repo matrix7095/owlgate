@@ -14,10 +14,11 @@ Start with the [installation instructions](../../README.md#quick-start). To insp
 owlgate init
 ```
 
-`owlgate init` performs three actions:
+`owlgate init` performs two actions:
 1. Creates a minimal `.owlgate/policy.yaml` with `version: 1` when needed. It preserves existing settings and can inherit the primary worktree policy.
-2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`.
-3. Attempts to configure `owlgate/review` as a required status check on the default branch (printing manual steps if the current token lacks branch-protection permissions).
+2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`. It reminds about unreviewed commits and never stops a push.
+
+It does not change branch rules. To make reviews mandatory, [require `owlgate/review` on your Git host](./forges.md#reminders-and-optional-enforcement).
 
 It also reports whether the default branch has a `## Project Scope` (`data.scope.status`). The simplest path is to ask your agent to set up OwlGate: it runs `owlgate init`, drafts the scope with you and commits it only after you agree. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
 
@@ -31,7 +32,7 @@ Verifies:
 - Orca CLI version (`>= 1.4.290` for the CLI check, `>= 1.4.292` for the plugin) and `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`
 - Policy validity (`.owlgate/policy.yaml` or bundled default)
 - Installed agents & available models matching `roles.oracle` and `roles.reviewer`
-- Forge type, token availability, and soft-only notice for `generic-git`
+- Forge type, token availability, and no-commit-status notice for `generic-git`
 - Local `pre-push` hook status
 
 ## 3. Preview Policy Without Dispatching
@@ -51,7 +52,7 @@ Commit your changes so `git status --porcelain` is empty, then run:
 owlgate review
 ```
 
-- **PASS** (exit `0`) records the outcome and attempts to publish success. Check `forgeStatus` in the JSON output if the required status is missing on the platform.
+- **PASS** (exit `0`) records the outcome and attempts to publish success. Check `forgeStatus` in the JSON output if the status is missing on the platform.
 - **BLOCK** (exit `1`) lists findings. Fix the blockers, commit and run `owlgate review` again. The next round checks prior blockers and the incremental diff.
 - **Worktree change** (exit `5`) voids the round. Inspect `git status` and confirm the intended commit before restarting.
 - **Arbitration** can resolve disputes or repeated blocks. Oracle rules on each finding. If all blocking findings are overturned, OwlGate can publish success for the reviewed commit.

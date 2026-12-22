@@ -28,13 +28,13 @@ A missing or stale PASS, including a legacy round without a matching policy fing
 
 ### Doctor protection check
 
-`doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing or incomplete GitHub requirement or an unverified publisher restriction sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
+`doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing requirement is normal and produces no warning. Branch rules that cannot be fully read, or an unverified publisher restriction, sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
 
 ### Plan evidence
 
 An approved `oracle plan` includes `data.commitTrailer`. For paths selected by the repository-only `oracle.require_plan_for`, a review records `plan_evidence` in its round result. `review` and `why` expose `planEvidence` with `caseId`, `planHash`, `planHead`, `policySha`, `baseSha` and `headSha`. Policy previews show configured patterns and whether the preview paths match. The committed default branch determines enforcement.
 
-A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). Every repository with a trusted baseline locks its effective scope; a commit with `OwlGate-Scope-Approved: <owner's words>` that already had the scope now at head releases it. `owlgate init` reports `data.scope.status` (`present`, `missing`, `invalid`, `unavailable`). A rejected push exits 1. See [the implementation decision](adr/0017-plan-evidence.md).
+A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). Every repository with a trusted baseline locks its effective scope; a commit with `OwlGate-Scope-Approved: <owner's words>` that already had the scope now at head releases it. `owlgate init` reports `data.scope.status` (`present`, `missing`, `invalid`, `unavailable`). `check-push` never rejects a push for a review outcome: it exits 0 with `data.allowed: true` and lists each finding in `data.reminders` (`code`, `message`, `ref`, `headSha`, `nextCommand`; codes `UNREVIEWED_HEAD`, `PLAN_REVIEW_REQUIRED`, `SCOPE_OWNER_REQUIRED`, `POLICY_CONFIG_ERROR`). Automation that needs a verdict reads `data.reminders`. See [the implementation decision](adr/0017-plan-evidence.md).
 
 ### Owner questions
 

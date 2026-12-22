@@ -104,7 +104,7 @@ describe("finding paths", () => {
         }
       } finally { store.close(); }
       const specs: string[] = [];
-      const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null };
+      const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
       const orca: Partial<OrcaPort> = {
         listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
         listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
