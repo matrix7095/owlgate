@@ -66,6 +66,8 @@ export function applySnapshot(
   if (effectiveNext.hostDiscoveryIssue) hostCache.del(nextHost);
   else if (!isOverlaySnap) {
     if (!opts.fromCache && snapIsValid && !isPruned) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
+    // The host answered with data this plugin cannot use, so its older rows are obsolete. A failed connection is `isStale` and keeps them.
+    else if (!opts.fromCache && !isStale && !effectiveNext.cliMissing && effectiveNext.hostError) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: null });
     else if (!prevCache || prevCache.liveAtMs === null) {
       const nextLiveAt = prevCache?.liveAtMs ?? (opts.fromCache && snapIsValid && !isPruned && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null);
       if (!prevCache || !isPruned || prevCache.snapshot.persistPruned) {

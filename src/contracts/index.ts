@@ -8,15 +8,17 @@ import {
   validateOwlGatePolicyOverlay as raw_validateOwlGatePolicyOverlay,
   validateOwlGatePolicy as raw_validateOwlGatePolicy,
   validateReviewerConclusion as raw_validateReviewerConclusion,
+  validateStatusSnapshot as raw_validateStatusSnapshot,
   type RawValidationError,
   type RawValidator,
 } from "./validators.generated.mjs";
-import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion } from "./types.generated.js";
+import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion, StatusSnapshot } from "./types.generated.js";
 
 export interface ContractValidationIssue {
   readonly path: string;
   readonly keyword: string;
   readonly message: string;
+  readonly missingProperty?: string;
 }
 
 export type ContractValidationResult<T> =
@@ -44,6 +46,7 @@ function runValidator<T>(
         path: err.instancePath || "/",
         keyword: err.keyword,
         message: `${err.message ?? "validation failed"}${extraProp}`,
+        ...(typeof err.params["missingProperty"] === "string" ? { missingProperty: err.params["missingProperty"] } : {}),
       };
     }),
   };
@@ -69,4 +72,8 @@ export function validateReviewerConclusion(input: unknown): ContractValidationRe
   return runValidator(raw_validateReviewerConclusion, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "621a29a263ad19d07c5a4407f17ea338c57779d01b0f5f8ee0f94b988466704c";
+export function validateStatusSnapshot(input: unknown): ContractValidationResult<StatusSnapshot> {
+  return runValidator(raw_validateStatusSnapshot, input);
+}
+
+export const CONTRACTS_SCHEMA_DIGEST = "3123a508f52ff7d226e86e43bc724a2e5af58e3b45b16fcc7e09d423b2d865a5";

@@ -1,7 +1,7 @@
 // AUTO-GENERATED FROM contracts/schemas/*.schema.json
 // DO NOT EDIT BY HAND. Run `pnpm run contracts:generate` instead.
 
-import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion } from "./types.generated.js";
+import type { CliOutput, OracleConclusion, OwlGatePolicyOverlay, OwlGatePolicy, ReviewerConclusion, StatusSnapshot } from "./types.generated.js";
 
 export interface RawValidationError {
   instancePath: string;
@@ -21,3 +21,4 @@ export declare const validateOracleConclusion: RawValidator<OracleConclusion>;
 export declare const validateOwlGatePolicyOverlay: RawValidator<OwlGatePolicyOverlay>;
 export declare const validateOwlGatePolicy: RawValidator<OwlGatePolicy>;
 export declare const validateReviewerConclusion: RawValidator<ReviewerConclusion>;
+export declare const validateStatusSnapshot: RawValidator<StatusSnapshot>;

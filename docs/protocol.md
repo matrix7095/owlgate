@@ -7,6 +7,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | Schema | Purpose |
 |---|---|
 | `cli-output.schema.json` | Envelope for all `--json` CLI responses (`schema_version`, `ok`, `command`, `protocol_version`, `data`, `error`, `warnings`) |
+| `status-snapshot.schema.json` | Shared part of `status --json` data, marked `snapshotVersion: 1`. Readers accept unknown keys. A new enumerated value or a changed meaning raises the version ([ADR-0021](adr/0021-versioned-status-format.md)) |
 | `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
 | `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
