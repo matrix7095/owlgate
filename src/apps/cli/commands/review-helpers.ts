@@ -551,7 +551,7 @@ export async function watchCompletion(
 }
 
 export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
-type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined };
+export type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined };
 export type WorkerSessionResult<TConclusion> =
   | (SessionBase & { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: TConclusion; readonly sessionId: string | null })
   | { readonly ok: false; readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }

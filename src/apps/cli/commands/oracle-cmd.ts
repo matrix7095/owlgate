@@ -236,15 +236,24 @@ export async function runOracleArbitration(input: {
   const error = checkPlan();
   if (error) return error;
   const openFindings = input.store.listFindings(reviewCase.caseId).filter((f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker");
+  // Arbitration can run for many minutes. A newer round, pass or skip owns the case from then on.
+  let expected = reviewCase;
+  const settleReviewCase = (status: CaseRecord["status"], updatedAt: string) => {
+    const next = { ...reviewCase, status, updatedAt };
+    if (!input.store.replaceCase(expected, next)) return false;
+    expected = next;
+    return true;
+  };
+  const changed = (oracleCaseId = "") => arbErr(2, `Review case "${reviewCase.caseId}" changed during arbitration. The ruling was not applied.`, reviewCase.caseId, oracleCaseId);
   const setStatus = async (state: CommitStatusState, text: string) => {
-    if (reviewCase.lastReviewedSha) {
+    if (reviewCase.lastReviewedSha && input.store.isCaseUnchanged(expected)) {
       await input.forge.setCommitStatus({ sha: reviewCase.lastReviewedSha, context: OWLGATE_REVIEW_CONTEXT, state, description: formatReviewStatusDescription(text, reviewCase.caseId) }).catch(() => {});
     }
   };
 
   if (openFindings.length === 0) {
     if (reviewCase.status === "block") {
-      input.store.upsertCase({ ...reviewCase, status: "pass", updatedAt: new Date().toISOString() });
+      if (!settleReviewCase("pass", new Date().toISOString())) return changed();
       await closeCaseTerminals(input.store, input.orca, reviewCase.caseId);
       await setStatus("success", "No open blockers remaining; review passed");
     }
@@ -324,6 +333,14 @@ export async function runOracleArbitration(input: {
     await setStatus("error", "Plan evidence changed during arbitration");
     return stale;
   }
+  const abandon = async () => {
+    input.store.upsertCase({ ...oracleCase, status: "error", updatedAt: new Date().toISOString() });
+    await settleWorktreeBadge(input.store, input.orca, {
+      repoRoot: input.repoRoot, worktreePath: oracleCase.worktreePath, caseId: oracleCaseId, outcome: "clear", round: 1,
+    }).catch(() => {});
+    return changed(oracleCaseId);
+  };
+  if (!input.store.isCaseUnchanged(expected)) return abandon();
   const rulings = dispatched.conclusion.rulings ?? [];
   for (const r of rulings) { const prev = input.store.getFinding(reviewCase.caseId, r.finding_id); if (prev) input.store.upsertFinding({ ...prev, status: r.ruling, rulingReason: r.reason }); }
   const step = stepReviewLoop({
@@ -336,15 +353,14 @@ export async function runOracleArbitration(input: {
     arbitrateAfter: reviewCfg.arbitrate_after, maxRounds: reviewCfg.max_rounds, rotateAfterRounds: reviewCfg.rotate_after_rounds, rotateAfterTokens: reviewCfg.rotate_after_tokens,
   });
   const endIso = new Date().toISOString();
-  input.store.upsertCase({ ...oracleCase, status: "decided", round: 1, updatedAt: endIso });
-
   const spec = step.action.kind === "pass_by_arbitration"
     ? { status: "pass" as const, close: true, forge: "success" as const, desc: "Passed via Oracle arbitration", exitCode: 0, outcome: "pass_by_arbitration" as const, message: `Passed via Oracle arbitration (${oracleCaseId})${sameFam}` }
     : step.action.kind === "escalate_human"
       ? { status: "human" as const, close: true, forge: "failure" as const, desc: "Findings still upheld after second arbitration; escalating to human", exitCode: 3, outcome: "escalate_human" as const, message: `${step.action.reason}${sameFam}` }
       : { status: "block" as const, close: true, forge: "failure" as const, desc: "Oracle arbitration upheld findings", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
 
-  input.store.upsertCase({ ...reviewCase, status: spec.status, updatedAt: endIso });
+  if (!settleReviewCase(spec.status, endIso)) return abandon();
+  input.store.upsertCase({ ...oracleCase, status: "decided", round: 1, updatedAt: endIso });
   await settleWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: oracleCase.worktreePath,
     caseId: spec.status === "human" ? reviewCase.caseId : oracleCaseId,
