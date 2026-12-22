@@ -2,7 +2,7 @@
 
 This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, the usage guides (`docs/guide/usage.md`, `usage.zh-CN.md`), `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
 
-Follow the [identity guide](../design/identity.md). Name plan review, pre-push code review and overnight delegation in the first screen. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
+Follow the [identity guide](../design/identity.md). Lead the first screen with one benefit (another agent checks your commits before you push) and the plugin install command, then name code review, plan review and overnight delegation. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
 
 ## Cadence & Precheck
 
@@ -15,7 +15,7 @@ An Orca scheduled automation runs daily at `04:30` (`Asia/Shanghai`) with a zero
 
 The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.md` records the version last synced. `pnpm run docs:check` checks that this watermark exists and is valid SemVer, and never requires it to equal `package.json` `version` so rolling `Version Packages` PRs stay green.
 
-Keep `npm install -g owlgate` as the first installation option. The release script updates exactly one pinned GitHub tarball fallback per README from `package.json`. Keep each command on its own line. The showcase watermark records the last content review independently. Verify the GitHub tag and npm version separately in temporary prefixes. Allow time for npm indexing before testing the public install.
+Keep `orca plugin install matrix7095/owlgate` as the first installation option and `npm install -g owlgate` as the CLI-only option. The release script updates exactly one pinned GitHub tarball fallback per README from `package.json`. Keep each command on its own line. The showcase watermark records the last content review independently. Verify the GitHub tag and npm version separately in temporary prefixes. Allow time for npm indexing before testing the public install.
 
 ## Agent Sync Procedure
 
@@ -46,6 +46,7 @@ Run `pnpm run docs:build` to check both [site languages](../site/README.md). The
      - **Desktop Orca available**: capture a sanitized real panel shot (`orca plugin shot` with scenario fixtures), composite the `1600x1000` PNG, and visually inspect it before replacing `assets/cover.png`.
      - **Headless / cloud host**: synthesize the `1600x1000` conceptual cover anchored to `assets/icon.png` (evolving the existing cover style), visually inspect for accurate English typography and clean framing, then write it directly to `assets/cover.png`.
    - Update `orca-plugin.json` `cover.alt` to match the refreshed cover and add a `patch` changeset in `.changeset/`.
+   - `pnpm run media` also redraws the plugin page screenshots in `assets/screenshots/` from the panel images. Run it after `pnpm run panel:update` changes `fix.png`, `attention.png` or `lease.png`, and keep the `screenshots` alt text in `orca-plugin.json` true to the picture.
 
 4. **Verify, review, open PR, and merge**:
    - Run `pnpm run verify` (includes `pnpm run docs:check`) and `orca plugin validate .` if `orca` is available.

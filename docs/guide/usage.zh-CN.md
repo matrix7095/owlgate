@@ -18,7 +18,7 @@
 
 **已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
 
-**首次安装。** 从 [npm 安装 OwlGate CLI](https://www.npmjs.com/package/owlgate)，再核对安装版本。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
+**首次安装。** 想同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)，按 [README](../../README.zh-CN.md#快速开始) 安装插件。只要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再核对版本。
 
 ```sh
 npm install -g owlgate
