@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, type MountedPanel } from "./helpers/panel-harness.js";
 import { serializePanelStructure } from "./helpers/orca-layout-validator.js";
 import { roundPreview, summarizeRounds } from "../../src/apps/plugin/review-diagnostics.js";
 
+// Fixture times sit up to 25 minutes before "now", and "today" starts at local midnight, so run at a fixed noon.
+const CLOCK_MS = new Date(2026, 11, 11, 12, 0, 0).getTime();
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: CLOCK_MS }); });
+
 const sample = { path: "/repo/ratfish", caseId: "private-case", agent: "codex", round: 2,
-  durationMs: 5000, startedAt: new Date(Date.now() - 60_000).toISOString(), outcome: "BLOCK" as const };
+  durationMs: 5000, startedAt: new Date(CLOCK_MS - 60_000).toISOString(), outcome: "BLOCK" as const };
 function mount(requests = {}) {
   const scenario = loadPanelCheckScenarios().timeline_worktree_en!;
   return mountPanel({

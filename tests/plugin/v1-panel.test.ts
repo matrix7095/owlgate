@@ -8471,6 +8471,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("produces worktree pipelines in buildV1PanelSnapshot, handleV1Status, and buildPairedEnvSnapshot (including legacy CLI downgrade and Timeline expand/tone UI)", async () => {
+    // The project reports cover the last 30 days, so the seeded rounds must stay recent.
+    const seedStartMs = Date.now() - 3_600_000;
+    const at = (min: number, sec = 0) => new Date(seedStartMs + (min * 60 + sec) * 1000).toISOString();
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-pipelines-e2e-"));
     try {
       const dbPath = join(tmpDir, "v1.sqlite");
@@ -8489,8 +8492,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         lastReviewedSha: null,
         planPath: "/tmp/plan.md",
         planHash: null,
-        createdAt: "2026-12-08T08:00:00Z",
-        updatedAt: "2026-12-08T08:01:30Z",
+        createdAt: at(0),
+        updatedAt: at(1, 30),
       });
       store.upsertRound({
         caseId: "plan-pipe-1",
@@ -8508,8 +8511,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         orcaDispatchId: null,
         sessionId: "sess-plan",
         terminalHandle: "term-plan",
-        startedAt: "2026-12-08T08:00:00Z",
-        endedAt: "2026-12-08T08:01:30Z",
+        startedAt: at(0),
+        endedAt: at(1, 30),
         result: JSON.stringify({ verdict: "APPROVE", summary: "设计方案通过" }),
       });
 
@@ -8526,8 +8529,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         lastReviewedSha: "2222222bbbb",
         planPath: null,
         planHash: null,
-        createdAt: "2026-12-08T08:02:00Z",
-        updatedAt: "2026-12-08T08:04:45Z",
+        createdAt: at(2),
+        updatedAt: at(4, 45),
       });
       store.upsertRound({
         caseId: "rev-pipe-1",
@@ -8545,8 +8548,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         orcaDispatchId: null,
         sessionId: "sess-rev",
         terminalHandle: "term-rev",
-        startedAt: "2026-12-08T08:02:00Z",
-        endedAt: "2026-12-08T08:03:00Z",
+        startedAt: at(2),
+        endedAt: at(3),
         result: JSON.stringify({
           verdict: "BLOCK",
           summary: "发现 1 项严重问题",
@@ -8583,8 +8586,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         orcaDispatchId: null,
         sessionId: "sess-rev",
         terminalHandle: "term-rev",
-        startedAt: "2026-12-08T08:04:00Z",
-        endedAt: "2026-12-08T08:04:45Z",
+        startedAt: at(4),
+        endedAt: at(4, 45),
         result: JSON.stringify({ verdict: "PASS", summary: "问题全部修复" }),
       });
 
