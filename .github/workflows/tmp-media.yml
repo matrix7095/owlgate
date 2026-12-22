@@ -19,10 +19,21 @@ jobs:
           cache: pnpm
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk fonts-inter fonts-dejavu-core imagemagick
       - run: pnpm install --frozen-lockfile
-      - run: node tools/media/run.mjs --write --install && node tools/media/run.mjs
       - run: |
-          cd .media-check/site/after && for f in review-light review-zh-dark; do convert "$f.png" -resize 1000x -quality 80 "/tmp/$f.jpg"; done
-          cd "$GITHUB_WORKSPACE"
-          for f in docs/media/review-scope.png docs/media/review-scope-zh.png /tmp/review-light.jpg /tmp/review-zh-dark.jpg; do
+          node tools/media/run.mjs --install --no-site || true
+          fc-list | grep -i cjk | sort
+          cat > "$RUNNER_TEMP/probe.cjs" <<'JS'
+          const { createRequire } = require("node:module");
+          const { writeFileSync } = require("node:fs");
+          const { Resvg } = createRequire(process.cwd() + "/node_modules/.cache/owlgate-media/package.json")("@resvg/resvg-js");
+          const fams = ["Noto Sans CJK SC", "Noto Sans CJK JP", "NotoSansCJKsc-Regular", "'Noto Sans SC', 'Noto Sans CJK SC'", "Inter"];
+          const rows = fams.map((f, i) => `<text x="10" y="${40 + i * 80}" font-family="${f}" font-size="28" fill="#000">审查 骨直 ${i}</text><text x="260" y="${40 + i * 80}" font-family="${f}" font-weight="700" font-size="28" fill="#000">审查 骨直 ${i}</text>`).join("");
+          writeFileSync("/tmp/probe.png", new Resvg(`<svg xmlns="http://www.w3.org/2000/svg" width="520" height="400"><rect width="520" height="400" fill="#fff"/>${rows}</svg>`, { font: { loadSystemFonts: true, defaultFontFamily: "Inter" }, logLevel: "debug" }).render().asPng());
+          JS
+          node "$RUNNER_TEMP/probe.cjs" 2>&1 | head -60; cp /tmp/probe.png /tmp/probe-with-serif.png
+          sudo rm -f /usr/share/fonts/opentype/noto/NotoSerifCJK*; sudo fc-cache -f
+          node "$RUNNER_TEMP/probe.cjs" 2>&1 | head -60
+          node tools/media/run.mjs --write
+          for f in /tmp/probe-with-serif.png /tmp/probe.png docs/media/review-scope.png docs/media/review-scope-zh.png; do
             echo "BEGIN_FILE $(basename "$f")"; base64 -w 3000 "$f"; echo "END_FILE"
           done
