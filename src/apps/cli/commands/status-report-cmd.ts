@@ -1,7 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
-import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { getSharedTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
@@ -11,9 +10,10 @@ import type { CaseRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import { COMPACT_MAX_PIPELINES, normalizeWorktreePathKey, selectCompactPipelines } from "../../shared/pipeline-compact.js";
 import {
-  buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
+  canonicalProjectPathKey, computeReviewerQualitySummary,
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
+import { buildStatusSnapshot } from "../../shared/status-snapshot.js";
 import { handleBriefStatus } from "./status-brief.js";
 import { buildReportOracleSummary, computeReportPlanCoverage, partitionReportAttention, summarizeActivity } from "./report-activity.js";
 import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
@@ -24,7 +24,6 @@ import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.j
 import type { CliRuntimeContext } from "../context.js";
 import type { CliExecutionResult } from "../dispatch.js";
 import { isPlainRecord } from "../text-format.js";
-import { loadWorktreeBadgeConfig } from "../worktree-badge-service.js";
 import { countFileLines, parseNumstatZ } from "./review-helpers.js";
 
 const tryRunGitRaw = (cwd: string, args: readonly string[]): string | null => { try { return runGitRaw(cwd, args); } catch { return null; } };
@@ -136,68 +135,31 @@ export function handleV1Status(
         repo: resolvedRepoSlug,
         ...(ctx.env ? { env: ctx.env } : {}),
       });
-    const presence = delegation.presence, paused = store.getSetting("paused") === "1";
-    const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
-    let rubricsCatalogPayload: readonly Record<string, unknown>[] | undefined;
-    let rubricsWarningsPayload: readonly string[] | undefined;
     if (includePolicy) {
       policyPayload = loadedForDelegation.ok
         ? { ok: true, source: loadedForDelegation.source, path: loadedForDelegation.path, layers: loadedForDelegation.layers, fieldSources: loadedForDelegation.fieldSources, hashes: loadedForDelegation.hashes, ...(loadedForDelegation.warnings.length ? { warnings: loadedForDelegation.warnings } : {}), policy: loadedForDelegation.policy }
         : { ok: false, source: loadedForDelegation.source, path: loadedForDelegation.path, error: loadedForDelegation.error };
       const gp = resolveGlobalPolicyPath(ctx.env);
       if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRootForPolicy);
-      const cat = loadRubricCatalog({ repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) });
-      rubricsCatalogPayload = formatRubricCatalogViews(cat.docs);
-      if (cat.warnings.length > 0) rubricsWarningsPayload = cat.warnings;
     }
 
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
     if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
-    const rawPipelines = textOnly ? [] : buildWorktreePipelines(pipelineInputs);
-    let pipelines: ReturnType<typeof buildWorktreePipelines>;
+    let shownInputs = textOnly ? [] : pipelineInputs;
     if (preselect) {
-      const skeleton = selectCompactPipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot });
+      const skeleton = selectCompactPipelines(buildWorktreePipelines(pipelineInputs), { activeRepoRoot: resolvedRepoRoot });
       const keptWtKeys = new Set(skeleton.map((p) => normalizeWorktreePathKey(p.worktreePath)));
       const keptHistory = history.filter(({ c }) => keptWtKeys.has(normalizeWorktreePathKey(c.worktreePath)));
-      const { pipelineInputs: hydratedInputs } = buildStatusRows(keptHistory, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary);
-      pipelines = compactWorktreePipelines(buildWorktreePipelines(hydratedInputs), { activeRepoRoot: resolvedRepoRoot });
-    } else {
-      pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
+      shownInputs = buildStatusRows(keptHistory, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary).pipelineInputs;
     }
     const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
-    const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
-    const livePrimarySet = new Set<string>();
-    if (resolvedRepoRoot) {
-      const p = cachedEffectivePrimary(resolvedRepoRoot);
-      if (p) livePrimarySet.add(p);
-    }
-    for (const { c } of entries30d) {
-      const p = cachedEffectivePrimary(c.worktreePath);
-      if (p) livePrimarySet.add(p);
-    }
-    const registeredLinkedCache = new Map<string, readonly string[]>();
-    const cachedRegisteredLinked = (prim: string): readonly string[] => {
-      const k = canonicalProjectPathKey(prim) || prim;
-      const hit = registeredLinkedCache.get(k);
-      if (hit) return hit;
-      const paths = readRegisteredLinkedWorktreePaths(prim);
-      registeredLinkedCache.set(k, paths);
-      return paths;
-    };
-    const registeredPrimaryByWorktreeKey = new Map<string, string>();
-    for (const prim of livePrimarySet) {
-      for (const linked of cachedRegisteredLinked(prim)) {
-        const lk = canonicalProjectPathKey(linked);
-        if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
-      }
-    }
-    const allProjectReports = buildProjectQualityReportViews(entries30d, {
-      windowDays: 30,
-      resolveEffectivePrimary: cachedEffectivePrimary,
-      registeredPrimaryByWorktreeKey,
+    const snapshot = buildStatusSnapshot(store, {
+      pipelineInputs: shownInputs, delegation, liveCheckouts: resolvedRepoRoot ? [resolvedRepoRoot] : [], resolveEffectivePrimary: cachedEffectivePrimary,
+      ...(includePolicy ? { rubrics: { repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) } } : {}),
     });
+    const { presence, paused, worktreeBadge, rubricsCatalog, rubricsWarnings } = snapshot;
+    const pipelines = compact ? compactWorktreePipelines(snapshot.pipelines, { activeRepoRoot: resolvedRepoRoot }) : snapshot.pipelines;
     const statusPrimaryRoot = resolvedRepoRoot ? (cachedEffectivePrimary(resolvedRepoRoot) ?? resolvedRepoRoot) : null;
     const statusScope: ReportProjectScope | null = !includeAll && repoFilter && resolvedRepoRoot && statusPrimaryRoot
       ? {
@@ -205,12 +167,12 @@ export function handleV1Status(
           verifiedOrigin: Boolean(verifiedOriginRepo),
           repoRoot: canonicalProjectPathKey(resolvedRepoRoot),
           primaryRoot: canonicalProjectPathKey(statusPrimaryRoot),
-          registeredWorktreeKeys: new Set(cachedRegisteredLinked(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
+          registeredWorktreeKeys: new Set(readRegisteredLinkedWorktreePaths(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
         }
       : null;
     const projectReports = statusScope
-      ? allProjectReports.filter((r) => matchesReportProjectScope({ repo: r.repo, worktreePath: r.worktreePath }, statusScope, { resolveEffectivePrimary: cachedEffectivePrimary, pathExists: existsSync }))
-      : allProjectReports;
+      ? snapshot.projectReports.filter((r) => matchesReportProjectScope({ repo: r.repo, worktreePath: r.worktreePath }, statusScope, { resolveEffectivePrimary: cachedEffectivePrimary, pathExists: existsSync }))
+      : snapshot.projectReports;
     return {
       ...okOutput("status", {
         ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
@@ -219,8 +181,8 @@ export function handleV1Status(
         ...(projectReports.length > 0 ? { projectReports } : {}),
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
-        ...(rubricsCatalogPayload ? { rubricsCatalog: rubricsCatalogPayload } : {}),
-        ...(rubricsWarningsPayload ? { rubricsWarnings: rubricsWarningsPayload } : {}),
+        ...(rubricsCatalog ? { rubricsCatalog } : {}),
+        ...(rubricsWarnings ? { rubricsWarnings } : {}),
       }, warnings),
       plainText: formatStatusPlainText({ repoFilter, presence, delegation, paused, reviewers, oracles, worktreeDiff, projectReports, warnings }),
     };

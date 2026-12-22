@@ -7,7 +7,6 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
-import { formatRubricCatalogViews, loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import {
   detectDefaultBranch, parseNumstatZ, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths,
@@ -27,7 +26,6 @@ import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca
 import type { DelegationDecisionRecord } from "../../ports/store.js";
 import { resolvePolicyDiffForRange } from "../shared/git-policy-ref.js";
 import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
-import { loadWorktreeBadgeConfig } from "../shared/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import type { HostDiscoveryIssue } from "./orca-env/types.js";
@@ -36,7 +34,8 @@ import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { loadCachedGlobalScopedPolicy } from "./policy-scope-store.js";
 import { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict, type FindingView, type PipelineAttentionKind, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRiskMatchView, type PipelineStepRiskView, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
-import { buildProjectQualityReportViews, canonicalProjectPathKey, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
+import { buildStatusSnapshot } from "../shared/status-snapshot.js";
+import type { HotspotFileStat, ProjectQualityReportView, ProjectRubricBriefStat } from "../shared/project-report.js";
 
 export { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict };
 export type {
@@ -450,8 +449,6 @@ export async function buildV1PanelSnapshot(
       if (!primaryRoots.has(key)) primaryRoots.set(key, resolvePrimaryRepoRoot(path));
       return primaryRoots.get(key) ?? null;
     };
-    const paused: boolean = store.getSetting("paused") === "1";
-    const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = history.map((entry) => ({ ...entry, lastRound: entry.rounds.at(-1) ?? null }));
     const { envKey: transcriptEnvKey, resolver: tokenResolver } = getSharedTranscriptResolver(Date.now(), options.homeDir);
     const needsWs = options.repos === undefined || casesWithLast.some(({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId));
@@ -544,43 +541,15 @@ export async function buildV1PanelSnapshot(
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
       ...(options.bypassScriptCache ? { bypassScriptCache: true } : {}),
     });
-    const presence = delegation.presence;
     const diffTarget = activeWorkspace ?? repoRoot;
     const worktreeDiff = !diffTarget
       ? null
       : earlyDiffTarget && normRepoPathKey(diffTarget) === normRepoPathKey(earlyDiffTarget)
         ? earlyDiff
         : await collectWorktreeDiffSummaryAsync(diffTarget);
-    const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
-    const rubricsCatalog: RubricCatalogItemView[] = formatRubricCatalogViews(rubricCat.docs);
-    const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 86_400_000).toISOString();
-    const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
-    const effPrimaryRoots = new Map<string, string | null>();
-    const cachedEffectivePrimary = (wt: string): string | null => {
-      const k = canonicalProjectPathKey(wt);
-      if (!effPrimaryRoots.has(k)) effPrimaryRoots.set(k, resolveEffectivePrimaryRoot(wt));
-      return effPrimaryRoots.get(k) ?? null;
-    };
-    const livePrimarySet = new Set<string>();
-    for (const r of repos) {
-      const p = cachedEffectivePrimary(r.path);
-      if (p) livePrimarySet.add(p);
-    }
-    for (const { c } of entries30d) {
-      const p = cachedEffectivePrimary(c.worktreePath);
-      if (p) livePrimarySet.add(p);
-    }
-    const registeredPrimaryByWorktreeKey = new Map<string, string>();
-    for (const prim of livePrimarySet) {
-      for (const linked of readRegisteredLinkedWorktreePaths(prim)) {
-        const lk = canonicalProjectPathKey(linked);
-        if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
-      }
-    }
-    const projectReports = buildProjectQualityReportViews(entries30d, {
-      windowDays: 30,
-      resolveEffectivePrimary: cachedEffectivePrimary,
-      registeredPrimaryByWorktreeKey,
+    const { presence, paused, worktreeBadge, pipelines, projectReports, rubricsCatalog, rubricsWarnings } = buildStatusSnapshot(store, {
+      pipelineInputs, delegation, liveCheckouts: repos.map((r) => r.path), resolveEffectivePrimary: resolveEffectivePrimaryRoot,
+      rubrics: { repoRoot, repoMode: repoRoot ? "worktree" : "none" }, nowMs: options.nowMs,
     });
     const policy = buildPolicySummary(loadedPolicyForDelegation, locale);
     const globalPolicy = !repoRoot || (loadedPolicyForDelegation.ok && loadedPolicyForDelegation.source !== "repo" && !loadedPolicyForDelegation.layers.repo)
@@ -590,9 +559,9 @@ export async function buildV1PanelSnapshot(
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(projectReports.length > 0 ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}),
+      pipelines, ...(projectReports.length > 0 ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}),
       policy, globalPolicy,
-      rubricsCatalog, ...(rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {}),
+      ...(rubricsCatalog ? { rubricsCatalog } : {}), ...(rubricsWarnings ? { rubricsWarnings } : {}),
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };
   } finally { store.close(); }
