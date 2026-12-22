@@ -1,4 +1,4 @@
-import { parsePlanMarkdownSections } from "./oracle-roles.js";
+import { parsePlanMarkdownSections, stepMarkdownFence } from "./oracle-roles.js";
 import type { OwnerQuestionView } from "./owner-question.js";
 
 const DECISION = "owner decision";
@@ -15,10 +15,9 @@ export function planBody(plan: string): string {
 const withoutFences = (body: string): string[] => {
   let fence: string | null = null;
   return body.split("\n").filter((line) => {
-    const open = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (fence) { if (open && open[0] === fence[0] && open.length >= fence.length) fence = null; return false; }
-    if (open) { fence = open; return false; }
-    return true;
+    const inFence = fence !== null;
+    fence = stepMarkdownFence(fence, line);
+    return !inFence && fence === null;
   });
 };
 
