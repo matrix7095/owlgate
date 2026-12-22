@@ -21,7 +21,7 @@ orca plugin install matrix7095/owlgate
 | | What it does | Start with |
 | --- | --- | --- |
 | **Code review** | Another agent checks your commits before you push | `owlgate review` |
-| **Plan review** | Finds gaps before any code is written | `owlgate oracle plan plan.md` |
+| **Plan review** | [Checks scope and value](./docs/guide/agent-workflow.md#one-improvement-cycle) before coding | `owlgate oracle plan plan.md` |
 | **Overnight delegation** | Routine choices proceed within limits you set | `owlgate presence status` |
 
 Delegation covers only the repository and the hours you grant, then stops; high-risk decisions still wait for you:

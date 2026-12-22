@@ -1,3 +1,4 @@
+import { planResultAfterFindings, validatePlanResult } from "./plan-result.js";
 import { hasOwnerQuestionFields, ownerQuestionExample, validateOwnerQuestion } from "./owner-question.js";
 import { validateOracleConclusion, type OracleConclusion, type OraclePlanFinding } from "../contracts/index.js";
 import type { FindingSeverity } from "../ports/store.js";
@@ -133,12 +134,12 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
   if (!checked.ok) return { ok: false, errors: checked.issues.map((i) => `${i.path}: ${i.message}`) };
   const c = checked.value, errors: string[] = [];
   if (c.kind !== context.kind) errors.push(`kind mismatch: expected "${context.kind}", got "${c.kind}"`);
+  if (c.revisit_when != null && c.result !== "NO_CHANGE") errors.push("revisit_when requires NO_CHANGE");
   switch (context.kind) {
     case "plan":
-      if (c.result === "ASK_OWNER") { validateOwnerQuestion(errors, c, null, true); validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings ?? [], { checkDuplicateIds: true }); }
-      else if (c.result !== "APPROVE" && c.result !== "REVISE") errors.push(`plan oracle must return "APPROVE", "REVISE" or "ASK_OWNER", got "${c.result}"`);
-      else if (c.findings !== undefined) validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings, { checkDuplicateIds: true });
-      else if (c.result === "REVISE") errors.push('plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"');
+      validatePlanResult(errors, c);
+      if (c.result === "REVISE" && !c.findings) errors.push('plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"');
+      else validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings ?? [], { checkDuplicateIds: true });
       break;
     case "decide":
       if (c.result !== "DECIDE" && c.result !== "ESCALATE_HUMAN") errors.push(`decide oracle must return "DECIDE" or "ESCALATE_HUMAN", got "${c.result}"`);
@@ -289,7 +290,7 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
     (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim} [outstanding prior blocker not listed in resolved_prior_ids]`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
   );
-  const result = conclusion.result === "ASK_OWNER" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";
+  const result = planResultAfterFindings(conclusion.result, effectiveFindings);
   return { conclusion: { ...conclusion, result, findings: effectiveFindings }, downgraded, rekeyedIds };
 }
 
@@ -301,13 +302,13 @@ export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {
   ]);
   if (round >= 2) {
     lines.push("", `## Re-Review Mode (Round ${round} of ${maxRounds} — Strict Checklist)`,
-      "- Verify ONLY the listed prior open blockers against their `acceptance_criteria`, the plan diff below, and any author note.",
+      "- Recheck owner boundaries against current Project Scope. For technical findings verify ONLY the listed prior open blockers against their `acceptance_criteria`, the plan diff below, and any author note.",
       "- List every resolved prior blocker ID in `resolved_prior_ids`.",
       "- Do NOT re-scan untouched sections of the plan to invent new blockers.",
       "- Do NOT promote prior `major`/`minor` items to `blocker` unless the plan diff materially worsened them.",
       "- For any new regression introduced by the plan revision, set `section` to the exact modified Markdown heading text (copied verbatim from the plan) or `null` if plan-wide.",
       "- Out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers are deterministically downgraded to `major` by OwlGate.",
-      round >= maxRounds ? `- Note: Round ${round} is the final advisory round (\`plan_max_rounds=${maxRounds}\`); any remaining blockers will be recorded as non-blocking advisory watchpoints forwarded to \`owlgate review\`. An open owner-level question still returns \`ASK_OWNER\`; it never soft-lands.` : "");
+      round >= maxRounds ? `- Note: Round ${round} is the final advisory round (\`plan_max_rounds=${maxRounds}\`); any remaining blockers will be recorded as non-blocking advisory watchpoints forwarded to \`owlgate review\`. ASK_OWNER and NO_CHANGE never soft-land.` : "");
     if (input.reservedFindingIds?.length) lines.push("", "## Reserved Finding IDs (Do Not Reuse for New Findings)", `These IDs already exist on this plan case: ${input.reservedFindingIds.map((id) => `\`${id}\``).join(", ")}. Pick a fresh ID (e.g., \`P10\`, \`P11\`) for any brand-new finding.`);
     if (input.priorFindings?.length) {
       lines.push("", "## Prior Round Open Blockers (Verify Each Item)");
@@ -325,12 +326,13 @@ export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {
   if (input.rubricsSection?.trim()) lines.push("", input.rubricsSection.trim());
   appendRetryErrorsSection(lines, input.retryErrors);
   appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, {
-    kind: "plan", result: "APPROVE | REVISE | ASK_OWNER",
+    kind: "plan", result: "APPROVE | REVISE | ASK_OWNER | NO_CHANGE",
+    revisit_when: null,
     summary: "Concise one-sentence summary of the plan assessment",
     findings: [{ id: "P1", severity: "blocker | major | minor", section: "Exact Markdown heading text (or null if plan-wide)", claim: "Concise architectural issue or advisory note", acceptance_criteria: "Exact verifiable revision condition and all affected components (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null, rubric_id: null }],
     resolved_prior_ids: [],
     ...ownerQuestionExample("ASK_OWNER", [{ id: "adopt" }, { id: "reject" }]), ledger: "Responsibilities added or removed, plain text (optional)",
-  }, 'Rules, in order: (1) If an owner-level question (scope change, new responsibility outside the Project Scope, cost shifted to users, low confidence, red line) is open and not settled by a `## Owner decision` section quoting the owner, `result` MUST be `"ASK_OWNER"` regardless of other findings, with `ask_owner_reason`, at least 2 `owner_options`, a `recommendation` among their ids and `if_no_decision`. (2) Otherwise `result` MUST be `"REVISE"` iff at least one finding has `severity: "blocker"`; if only `major`/`minor` or `findings` is empty, `result` MUST be `"APPROVE"`, and `owner_options` is omitted. Provide a concise one-sentence `summary` of the plan assessment (especially on clean `APPROVE` with no findings). Every `blocker` MUST provide non-empty `acceptance_criteria`. Copy the exact Markdown heading text into `section` (or `null` if plan-wide). Set `rubric_id` ONLY when a finding comes specifically from an active rubric (leave `null` for core defects).');
+  }, 'Rules, in order: (1) If an owner-level question (scope change, new responsibility outside the Project Scope, cost shifted to users, low confidence, red line) is open and not settled by a `## Owner decision` section quoting the owner, `result` MUST be `"ASK_OWNER"` regardless of other findings, with `ask_owner_reason`, at least 2 `owner_options`, a `recommendation` among their ids and `if_no_decision`. (2) Otherwise, if this change is not worth pursuing, return `"NO_CHANGE"` with a reason in `summary`, concrete new evidence needed in `revisit_when` and no owner fields. (3) For worthwhile work return `"REVISE"` iff there is a blocker, else `"APPROVE"`. Omit `revisit_when` except for NO_CHANGE. Provide a concise one-sentence `summary` of the plan assessment (especially on clean `APPROVE` with no findings). Every `blocker` MUST provide non-empty `acceptance_criteria`. Copy the exact Markdown heading text into `section` (or `null` if plan-wide). Set `rubric_id` ONLY when a finding comes specifically from an active rubric (leave `null` for core defects).');
   return `${lines.filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n")}\n`;
 }
 

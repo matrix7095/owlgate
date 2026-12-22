@@ -26,7 +26,7 @@ function summarize(p: WorktreePipelineView, current: string) {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),
     ...(step?.unconfirmedSince ? { unconfirmedSince: step.unconfirmedSince } : {}),
-    state: state === "pass" && step ? step.verdict : state,
+    state: step?.conclusion === "NO_CHANGE" ? "no_change" : state === "pass" && step ? step.verdict : state,
     caseId: step?.caseId ?? null, kind: step?.kind ?? null, round: step?.round ?? null,
     headSha: step?.trigger.headSha ?? null, needsAttention: needsAttention(p),
     ...(step?.risk ? { risk: step.risk } : {}),

@@ -420,6 +420,8 @@ export function buildReportOracleSummary(
       ? (watchpoints.get(c.caseId) ?? []).map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
     return {
       caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds, softLanded,
+      ...(c.kind === "plan" && outcome?.effectiveResult === "NO_CHANGE"
+        ? { result: outcome.effectiveResult, summary: outcome.summary, revisitWhen: outcome.revisitWhen } : {}),
       advisoryWatchpointIds: wp.map((w) => w.id), advisoryWatchpoints: wp, target: c.planPath ?? c.branch ?? c.caseId,
       model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null, updatedAt: c.updatedAt,
     };

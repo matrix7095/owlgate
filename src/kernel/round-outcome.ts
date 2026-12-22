@@ -60,6 +60,7 @@ export interface RoundOutcome {
   readonly effectiveResult: string | null;
   readonly optionId: string | null;
   readonly summary: string | null;
+  readonly revisitWhen: string | null;
   readonly rationale: string | null;
   readonly escalatedReason: string | null;
   readonly skipped: boolean;
@@ -113,6 +114,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     effectiveResult: nonEmptyString(p["effective_result"]) ?? result,
     optionId: nonEmptyString(p["option_id"]),
     summary: nonEmptyString(p["summary"]),
+    revisitWhen: nonEmptyString(p["revisit_when"]),
     rationale: nonEmptyString(p["rationale"]),
     escalatedReason: nonEmptyString(p["escalated_reason"]),
     skipped: p["skipped"] === true,

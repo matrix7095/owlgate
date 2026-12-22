@@ -1,4 +1,5 @@
 import type { OracleConclusion, OraclePlanFinding, OwlGatePolicy, ReviewerConclusion, ReviewerFinding } from "../contracts/index.js";
+import { planResultAfterFindings } from "./plan-result.js";
 import { assertNever } from "./assert-never.js";
 import type { GlobMatcher } from "./risk.js";
 import { parseRubricPrecheck } from "./rubric-precheck.js";
@@ -369,7 +370,6 @@ export function enforcePlanRubricSeverityCap(
     ...f, severity: "major" as const, claim: `${f.claim} [downgraded from blocker: advisory rubric ${rid}]`,
   }));
   if (downgraded.length === 0) return { conclusion, downgraded };
-  const hasBlocker = findings.some((f) => f.severity === "blocker");
-  const result = conclusion.result === "ASK_OWNER" ? conclusion.result : hasBlocker ? "REVISE" : "APPROVE";
+  const result = planResultAfterFindings(conclusion.result, findings);
   return { conclusion: { ...conclusion, result, findings }, downgraded };
 }

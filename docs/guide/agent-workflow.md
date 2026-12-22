@@ -42,6 +42,33 @@ A missing baseline, absent or duplicate section, unreadable file, file larger th
 
 When the default branch has a valid baseline, `owlgate review` stops on a change to the effective scope (the section plus its linked file) until the owner agrees, and the push check reminds about it. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` after a blank line in the commit that sets the new scope. The approval binds to that content: a later edit needs a new approval. A review worker never adds this trailer, and an agent never adds it while the owner is away. Git errors fail closed. A branch with no shared history with the default branch is not checked. See [ADR-0017](../adr/0017-plan-evidence.md).
 
+## One improvement cycle
+
+Give an external agent the following brief on a scheduled run, an upstream release, a reported problem or a direct request. Use the same gates for every source. The trigger supplies a budget and existing permissions. It grants no new authority.
+
+> Fetch the default branch. Read its Project Scope and the latest owner instructions. Check for interrupted work, prior outcomes and missed benefits. Test one promising opportunity against doing nothing. Complete it through the normal plan, verification, review and delivery steps within authorization. Stop if the benefit does not cover upkeep. Leave the next observable check with the result.
+
+~~~sh
+git fetch origin
+owlgate status --attention --json
+owlgate report --project --json
+git log --first-parent -12 --oneline
+~~~
+
+1. Resume before starting. Check the original task, open PRs, `owlgate why <case_id>`, current commit and CI. Never infer delivery from PASS. For a new project, run `owlgate init --json` with permission. If `data.scope.status` is not `present`, verify origin and agree on purpose, duties and exclusions with the owner before claiming autonomous scope coverage. Ordinary work remains available.
+2. Compare `data.history.topics` with the starting scope and actual callers. Inspect the range from `firstSha` through `latestSha` including the first change. Check repeated additions for a new duty, misses for the root cause and prior `verify` results for obsolescence. Follow hotspots in `data.quality`. Even with no defect, examine one relevant upstream release, API, source change or maintainer decision. Revisit older topics with `git log --first-parent --grep='^OwlGate-Outcome:'`. Rotate the area in the external task record.
+3. Use the original request or observation, baseline SHA, sources and prior outcome in the plan. Test the smallest viable change on the same inputs as keeping, reusing or deleting the current code. Record benefit, failures, caller coverage, time, cost, rollback and how to disprove success. Use `data.oracleItems` and the prior task to check what would reopen a rejection. Skip unchanged ideas. If research repeatedly costs more than it saves, reduce its frequency or stop it within the scheduler's permissions. Keep all quality checks.
+4. Run the plan and review steps below. Only `APPROVE` permits implementation under existing authority. On `NO_CHANGE` (exit 1), stop this version. Record the case, reason and `data.revisitWhen` in the existing task. A smaller plan, changed evidence or the owner's explicit choice about that cost goes through plan review again. Do not retry until approved by chance.
+5. Verify the delivered SHA. For a durable outcome, keep one optional Git trailer per topic in the **final** commit paragraph, adjacent to co-author trailers. Use a stable topic, one of `add`, `remove`, `miss`, `verify`, and a checkable observation. The first two describe a duty gained or retired. The last two record a missed or met expectation. Preserve it in the squash message and check the actual default branch after merge.
+
+~~~text
+OwlGate-Outcome: plan-value verify alias replay stopped without a trailer. Repeat after Oracle contract changes.
+~~~
+
+Use the existing task or PR for later measurements and decisions without a commit. No empty commit is needed. On the next run, repeat the check and compare against the original expectation. Keep, replace, revert or retire the change through the same gates. Review costs include false stops, owner interruptions, elapsed time and tokens, including research outside OwlGate.
+
+An owner correction supersedes the plan. Stop affected work, pause the external trigger and recheck authority before further writes. `owlgate pause` prevents new dispatches on that installation. It cannot cancel running authors. After changing machines, fetch Git and recover task evidence. Local approvals and pending confirmations do not transfer. Missing evidence is unknown. See [limits](../adr/0023-plan-value-and-outcomes.md).
+
 ## Required plan evidence
 
 This optional repository rule applies after the policy reaches the default branch and the author fetches it. Enable only after all clients support [ADR-0017](../adr/0017-plan-evidence.md). Example repository overlay:

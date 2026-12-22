@@ -21,7 +21,7 @@ orca plugin install matrix7095/owlgate
 | | 做什么 | 从这里开始 |
 | --- | --- | --- |
 | **代码审查** | 推送前由另一个 Agent 检查提交 | `owlgate review` |
-| **方案审核** | 写代码前找出遗漏 | `owlgate oracle plan plan.md` |
+| **方案审核** | 写代码前[判断范围和收益](./docs/guide/agent-workflow.zh-CN.md#一轮改进) | `owlgate oracle plan plan.md` |
 | **智能托管** | 在你设定的范围内，小决定不再卡住 | `owlgate presence status` |
 
 托管只覆盖你授权的仓库和时长，到期自动停止；高风险决定仍然等你确认：

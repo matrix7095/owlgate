@@ -11,7 +11,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
 | `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
-| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | ASK_OWNER`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
+| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | ASK_OWNER | NO_CHANGE`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
 ### Publishing a missing status
 
@@ -37,6 +37,14 @@ An approved `oracle plan` includes `data.commitTrailer`. For paths selected by t
 
 A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). Every repository with a trusted baseline locks its effective scope; a commit with `OwlGate-Scope-Approved: <owner's words>` that already had the scope now at head releases it. `owlgate init` reports `data.scope.status` (`present`, `missing`, `invalid`, `unavailable`). `check-push` never rejects a push for a review outcome: it exits 0 with `data.allowed: true` and lists each finding in `data.reminders` (`code`, `message`, `ref`, `headSha`, `nextCommand`; codes `UNREVIEWED_HEAD`, `PLAN_REVIEW_REQUIRED`, `SCOPE_OWNER_REQUIRED`, `POLICY_CONFIG_ERROR`). Automation that needs a verdict reads `data.reminders`. See [the implementation decision](adr/0017-plan-evidence.md).
 
+### Stopping a plan and revisiting the evidence
+
+`oracle plan` may return `NO_CHANGE` (exit 1). Read `data.summary` and `data.revisitWhen`. Stop this plan. There is no commit trailer, confirmation or automatic approval at the round cap. A worker supplies nonblank `summary` and `revisit_when` for this result. An open owner question still requires `ASK_OWNER`. An explicit current choice under `## Owner decision` can settle a trade-off for this task alone. Run the revised plan through Oracle again.
+
+An unchanged resubmission can return `reused: true` for the same plan path, full hash, HEAD and default-branch SHA. Change the evidence in the plan, or use `--force` for a fresh assessment when outside evidence changes. Changing the effective project scope invalidates cached approvals and pending confirmations for new plan requests. An existing implementation keeps its original case ID. A stop has case status `decided`, conclusion `NO_CHANGE`, and `why` and brief status show `no_change`. Report entries under `data.oracleItems` include the result, reason (`summary`) and reopening condition.
+
+`report --project --json` adds `data.history`, independent of the local case time window. It covers up to 64 first-parent commits at `baseline` with six recent subjects. Null `commits` means unavailable. For each `OwlGate-Outcome: <topic> <add|remove|miss|verify> <evidence>` in the final Git trailer block, `topics` exposes the earliest and latest SHAs, counts of additions, removals and misses, latest event and up to 200 characters of evidence. Topics are case sensitive, 1–48 letters, digits or `._/-`. Only the first eight outcome lines per commit are read. Invalid and repeated topics increment `malformed`. A full plan review receives up to five topics, prioritizing unresolved misses and multiple net additions, and up to three recent local stops in the same checkout family. These are leads for verification. See [ADR-0023](adr/0023-plan-value-and-outcomes.md).
+
 ### Owner questions
 
 `oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`.
@@ -48,7 +56,7 @@ When `oracle.confirm_plans` is on and Oracle approves (or soft-lands at the roun
 | Exit Code | Meaning |
 |---|---|
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
-| `1` | `BLOCK` or `REVISE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
+| `1` | `BLOCK`, `REVISE`, `NO_CHANGE` or unknown top-level command (`UNKNOWN_COMMAND`) |
 | `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, `INVALID_TIMEOUT`, `NOT_A_GIT_REPO`, `NO_ORCA_TERMINAL`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
 | `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `CONFIRM` / `SCOPE_OWNER_REQUIRED`) |
 | `4` | No available model matched candidate chain |

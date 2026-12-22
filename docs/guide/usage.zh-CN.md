@@ -83,7 +83,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 动手前，把目标、限制和验证方法交给 Oracle。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
 
-在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
+在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `NO_CHANGE` 就停止，等有证据满足 `data.revisitWhen` 再评审。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
 
 ![方案审核的四种答复。APPROVE 可以开始实现，REVISE 退回阻塞项，ASK_OWNER 请负责人选择，CONFIRM 等负责人确认。](../media/plan-results-zh.png)
 
@@ -138,7 +138,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 仅经用户明确授权时跳过当前提交的审查（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
-| `owlgate oracle plan <file> [--note <rationale>] [--force]` | 编码前方案评审（`APPROVE` / `REVISE` / `ASK_OWNER` / `CONFIRM`），记录方案哈希并在审查时附给 Reviewer |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | 编码前方案评审（`APPROVE` / `REVISE` / `NO_CHANGE` / `ASK_OWNER` / `CONFIRM`），记录方案哈希并在审查时附给 Reviewer |
 | `owlgate oracle decide <file>` | 托管期间比较可逆选项，给出 `DECIDE` 或转交人工。 |
 | `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值或指定 `--arbitrate` 时进入 Oracle 仲裁 |
@@ -160,7 +160,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 ### 统一退出码
 
-`0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
+`0` 成功 · `1` BLOCK、REVISE 或 NO_CHANGE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
 
 `owlgate status --repo-root <path>` 在仓库无效时返回错误。指定 `--all` 时仍返回主机汇总并提示路径无效。Git 无法确定比较基点时，命令行省略改动统计并说明原因。
 

@@ -49,7 +49,7 @@ If the CLI is missing, check for Node.js 24 or later. With the owner's approval,
 
 | Situation | Command | What to do with the result |
 | --- | --- | --- |
-| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. On `ASK_OWNER` or `CONFIRM` (exit 3) see [Ask the owner](#ask-the-owner). Plan approval applies only to the plan. |
+| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. On `NO_CHANGE`, stop and retain `data.revisitWhen` in the original task. On `ASK_OWNER` or `CONFIRM` (exit 3) see [Ask the owner](#ask-the-owner). Plan approval applies only to the plan. |
 | Ready to push | `owlgate review --json` | Check `data.verdict`, `data.headSha` and, when present, `data.forgeStatus.written`. Verify the platform check on the pushed commit. Report `data.status: skipped` separately. |
 | A small choice while the owner is away | `owlgate presence status`, then `owlgate oracle decide <file> --json` only within authorized delegation | Act on `data.option_id` only for `DECIDE`. Preserve `data.caseId` in the implementing commits as described below. |
 | Returning to a task | `owlgate status --attention --json` and `owlgate why <case_id> --json` | Report the current blocker, evidence and next action. Use `owlgate report` for the wider handover. |
@@ -76,7 +76,8 @@ For a GitHub setup check, inspect `owlgate doctor --json` and report the local h
    ```bash
    owlgate oracle plan <plan-file.md> [--note "<trade-off rationale>"]
    ```
-   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` (`1`), `ASK_OWNER` (`3`, an owner-level question that never soft-lands) or `CONFIRM` (`3`, Oracle passed and `oracle.confirm_plans` waits for the owner).
+   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` or `NO_CHANGE` (`1`), `ASK_OWNER` (`3`, an owner-level question that never soft-lands) or `CONFIRM` (`3`, Oracle passed and `oracle.confirm_plans` waits for the owner).
+   - On `NO_CHANGE` (exit 1), keep the current behavior. Reopen only for changed evidence, a smaller plan or a specific owner decision about that cost. Record the owner's words under `## Owner decision` and rerun the plan. Keep scope and safety checks. See [one improvement cycle](../../docs/guide/agent-workflow.md#one-improvement-cycle) for using project reports and preserving outcomes across machines.
    - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run — OwlGate reuses the active plan case, computes a section diff, and runs Round 2+ in strict checklist mode with deterministic convergence freeze. Pass `--note` if explaining an accepted trade-off.
    - At `plan_max_rounds`, any remaining blockers automatically soft-land as `APPROVE` (`0`, no human wait) and are attached as non-binding advisory watchpoints to subsequent `owlgate review` specs.
    - Note: setting `oracle.plan_max_rounds` in a shared `.owlgate/policy.yaml` requires teammates/CI to run a CLI version that supports the optional `oracle` policy key (or keep it in your global `~/.config/owlgate/policy.yaml`).
@@ -145,7 +146,7 @@ For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the mat
 ## Exit Codes
 
 - `0`: PASS / APPROVE / DECIDE / SKIPPED
-- `1`: BLOCK / REVISE
+- `1`: BLOCK / REVISE / NO_CHANGE
 - `2`: Precondition failed (dirty worktree, missing `--reason`, invalid policy, paused, `OWLGATE_ACTIVE=1`)
 - `3`: Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `CONFIRM` / `SCOPE_OWNER_REQUIRED`)
 - `4`: No available model matched candidate chain (`require_cross` or empty catalog)

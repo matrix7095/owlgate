@@ -4,7 +4,7 @@ import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffec
 import { getSharedTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
-  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
+  resolveEffectivePrimaryRoot, resolveOriginDefaultSha, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
 } from "../../../adapters/git/index.js";
 import type { CaseRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
@@ -14,6 +14,7 @@ import {
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
 import { buildStatusSnapshot } from "../../shared/status-snapshot.js";
+import { projectHistory } from "./project-history.js";
 import { handleBriefStatus } from "./status-brief.js";
 import { buildReportOracleSummary, computeReportPlanCoverage, partitionReportAttention, summarizeActivity } from "./report-activity.js";
 import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
@@ -355,6 +356,7 @@ export function handleV1Report(
       humanNeeded: humanNeeded.map((c) => ({ caseId: c.caseId, role: c.role, kind: c.kind, branch: c.branch, updatedAt: c.updatedAt })),
       skips: skipDetails, oracleItems: oracleSummary,
     };
-    return { ...okOutput("report", { ...summary }, warnings), plainText: formatReportPlainText(summary, warnings) };
+    const history = projectScope ? projectHistory(projectScope.repoRoot, resolveOriginDefaultSha(projectScope.repoRoot)) : null;
+    return { ...okOutput("report", { ...summary, ...(history ? { history } : {}) }, warnings), plainText: formatReportPlainText(summary, warnings) };
   });
 }

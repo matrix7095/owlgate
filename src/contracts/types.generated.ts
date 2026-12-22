@@ -24,7 +24,8 @@ export interface CliOutput {
 // Source: contracts/schemas/oracle-conclusion.schema.json
 export interface OracleConclusion {
   kind: "plan" | "decide" | "arbitrate";
-  result: "APPROVE" | "REVISE" | "ASK_OWNER" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  result: "APPROVE" | "REVISE" | "NO_CHANGE" | "ASK_OWNER" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  revisit_when?: string | null;
   summary?: string | null;
   option_id?: string | null;
   rollback_plan?: string | null;

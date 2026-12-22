@@ -13,10 +13,21 @@ import { syncVersionFiles } from "../../tools/sync-version.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
+  it("rejects a plan that approves or drops an unresolved owner decision", () => {
+    for (const result of ["APPROVE", "REVISE", "NO_CHANGE"]) {
+      const checked = validateOracleConclusionSemantics({
+        kind: "plan", result, ask_owner_reason: "new_responsibility", summary: "Adds a scheduler.",
+        ...(result === "NO_CHANGE" ? { revisit_when: "The owner decides who runs it." } : {}),
+      }, { kind: "plan" });
+      expect(checked).toMatchObject({ ok: false, errors: expect.arrayContaining(["An owner question requires ASK_OWNER"]) });
+    }
+  });
+
   it("rejects missing, malformed or duplicate README install commands during release sync", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-bad-readme-"));
     try {

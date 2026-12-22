@@ -12,7 +12,10 @@
     },
     "result": {
       "type": "string",
-      "enum": ["APPROVE", "REVISE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"]
+      "enum": ["APPROVE", "REVISE", "NO_CHANGE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"]
+    },
+    "revisit_when": {
+      "type": ["string", "null"]
     },
     "summary": {
       "type": ["string", "null"]

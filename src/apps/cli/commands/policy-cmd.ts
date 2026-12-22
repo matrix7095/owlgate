@@ -341,6 +341,8 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
             ...(typeof rawScope["earlierCaseId"] === "string" && /^rev-[a-f0-9]+$/.test(rawScope["earlierCaseId"]) ? { earlierCaseId: rawScope["earlierCaseId"] } : {}) }
         : null;
       const pendingConfirmation = c.kind === "plan" && c.status === "human" && outcome?.confirmPending === true;
+      const stopped = c.kind === "plan" && planResult === "NO_CHANGE" && (!byId || c.status === "decided");
+      if (stopped) status = "no_change";
       if (pendingConfirmation) status = "confirm";
       const headSha = r?.headSha ?? c.lastReviewedSha;
       const riskDetails = outcome?.risk;
@@ -352,6 +354,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(reviewScope ? { reviewScope } : {}),
         ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}),
         ...(skipped ? { policySkip: outcome.policySkip } : {}),
+        ...(stopped ? { oracleResult: planResult, reason: outcome?.summary, revisitWhen: outcome?.revisitWhen } : {}),
         ...(pendingConfirmation ? { oracleResult: outcome.result, softLanded: outcome.softLanded } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(riskDetails ? {
@@ -387,6 +390,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(byId && !r ? ["No round details recorded."] : []),
         ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
         ...(byId && status === "tampered" ? ["Next: Run `git status` and verify HEAD before retrying."] : []),
+        ...(stopped ? [`NO_CHANGE: ${outcome?.summary}`, `Revisit when: ${outcome?.revisitWhen}`] : []),
         ...(pendingConfirmation && r && c.planPath ? confirmNextHint(c.caseId, r.round, c.planPath).split("\n") : []),
         ...("blockers" in found && found.blockers.length ? [
           `Open blockers (${found.blockers.length})`,

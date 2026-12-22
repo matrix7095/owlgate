@@ -9,8 +9,7 @@ export type ProjectScope =
   | { readonly status: "missing" | "invalid"; readonly sha: string }
   | { readonly status: "unavailable" };
 
-export function readProjectScope(repoRoot: string): ProjectScope {
-  const sha = resolveOriginDefaultSha(repoRoot);
+export function readProjectScope(repoRoot: string, sha = resolveOriginDefaultSha(repoRoot)): ProjectScope {
   if (!sha) return { status: "unavailable" };
   let path = "AGENTS.md";
   const agents = readGitBlobTextAtRef(repoRoot, sha, path, MAX_FILE_BYTES);
@@ -29,8 +28,7 @@ export function readProjectScope(repoRoot: string): ProjectScope {
   return { status: "present", path, sha, body };
 }
 
-export function withProjectScope(repoRoot: string, template: string): string {
-  const scope = readProjectScope(repoRoot);
+export function withProjectScope(repoRoot: string, template: string, scope = readProjectScope(repoRoot)): string {
   if (scope.status !== "present") return template;
   const lines = [template.trimEnd()];
   appendUntrustedBlock(lines,

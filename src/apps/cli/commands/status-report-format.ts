@@ -40,6 +40,9 @@ export interface StatusTextInput {
 export interface ReportPlanCoverageItem { readonly caseId: string; readonly branch: string | null; readonly planCaseId: string | null; readonly unconfirmed: boolean; }
 export interface ReportSkipDetail { readonly caseId: string; readonly branch: string | null; readonly reason: string; }
 export interface ReportOracleSummaryItem {
+  readonly result?: string;
+  readonly summary?: string | null;
+  readonly revisitWhen?: string | null;
   readonly caseId: string; readonly kind: CaseKind; readonly status: CaseStatus; readonly round: number;
   readonly planMaxRounds: number | null; readonly softLanded: boolean; readonly advisoryWatchpointIds: readonly string[];
   readonly advisoryWatchpoints: readonly { readonly id: string; readonly section: string | null; readonly claim: string }[];
@@ -219,6 +222,7 @@ export function formatReportPlainText(summary: ReportSummaryData, warnings: read
     `- Plan coverage: planned ${reviews.withApprovedPlan} / unplanned ${reviews.withoutApprovedPlan} (including ${reviews.unconfirmed} unconfirmed)`,
     ...planCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : r.unconfirmed ? "unconfirmed" : "unplanned"}`),
     `- Oracle: ${oracles.total} total (plans ${oracles.plans} / decisions ${oracles.decisions} / arbitrations ${oracles.arbitrations})`,
+    ...oracleItems.filter(o => o.result === "NO_CHANGE").map(o => `  · NO_CHANGE ${o.caseId}: ${o.summary} Revisit when: ${o.revisitWhen}`),
     ...oracleItems.filter((o) => o.kind === "plan" && o.softLanded).flatMap((o) => [
       `  · Soft-landed plan ${o.caseId} (${o.target}, round ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`}, ${o.advisoryWatchpoints.length} open watchpoint(s))`,
       ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),

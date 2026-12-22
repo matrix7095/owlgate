@@ -6,7 +6,7 @@ import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { buildOracleDecideSpec, buildOraclePlanSpec, enforcePlanConvergenceFreeze, validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
+import { buildOracleDecideSpec, buildOraclePlanSpec, computePlanSectionDiff, enforcePlanConvergenceFreeze, validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
 import { enforcePlanRubricSeverityCap } from "../../src/kernel/rubrics.js";
 import type { OracleConclusion } from "../../src/contracts/index.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
@@ -151,5 +151,71 @@ describe("oracle decide escalation", () => {
     expect(res.exitCode).toBe(3);
     expect(res.output.data?.["result"]).toBe("ESCALATE_HUMAN");
     expect(res.output.data?.["askOwner"]).toEqual(expect.objectContaining({ recommendation: "trial", ifNoDecision: "Keep the current serializer." }));
+  });
+});
+
+const noChange = { kind: "plan", result: "NO_CHANGE", summary: "The alias duplicates planHash.", revisit_when: "A caller requires another key." } as const;
+
+describe("NO_CHANGE", () => {
+  it("requires an actionable reason, preserves owner questions and never promotes a stop", () => {
+    const plan = { kind: "plan" as const };
+    expect(validateOracleConclusionSemantics(noChange, plan).ok).toBe(true);
+    expect(validateOracleConclusionSemantics({ ...noChange, ledger: "avoid a new public field" }, plan).ok).toBe(true);
+    expect(validateOracleConclusionSemantics({ ...askOwner(), result: "APPROVE" }, plan).ok).toBe(false);
+    for (const bad of [{ ...noChange, summary: " " }, { ...noChange, revisit_when: null }, { ...askOwner(), ...noChange },
+      { ...noChange, result: "APPROVE" }, { ...noChange, findings: [{ ...blocker, acceptance_criteria: "" }] }]) {
+      expect(validateOracleConclusionSemantics(bad, plan).ok).toBe(false);
+    }
+    expect(validateOracleConclusionSemantics(noChange, { kind: "decide", validOptionIds: [] }).ok).toBe(false);
+    const frozen = enforcePlanConvergenceFreeze({ ...noChange, findings: [blocker] }, {
+      round: 2, planDiff: computePlanSectionDiff("same", "same"), priorOpenBlockers: [], priorNonBlockers: [], reservedFindingIds: new Set(),
+    });
+    expect(frozen.downgraded).toHaveLength(1);
+    expect(frozen.conclusion.result).toBe("NO_CHANGE");
+    const capped = enforcePlanRubricSeverityCap({ ...noChange, findings: [{ ...blocker, rubric_id: "test" }] },
+      [{ doc: { id: "test" }, enforcement: "advisory" }] as never);
+    expect(capped.downgraded).toHaveLength(1);
+    expect(capped.conclusion.result).toBe("NO_CHANGE");
+  });
+
+  it("settles without a trailer even at the cap, survives restart, respects pause and reopens on a new decision", async () => {
+    const p = project(() => p.specs.length === 1 ? noChange : askOwner(), "oracle:\n  plan_max_rounds: 1\n  confirm_plans: true\n");
+    const run = () => p.cli("oracle", "plan", p.plan);
+    const first = await run(), id = String(first.output.data?.["caseId"]);
+    expect(first.exitCode).toBe(1);
+    expect(first.output.data).toMatchObject({ result: "NO_CHANGE", softLanded: false, revisitWhen: noChange.revisit_when });
+    expect(first.output.data).not.toHaveProperty("commitTrailer");
+    expect((await p.cli("why", id)).output.data).toMatchObject({ status: "no_change", revisitWhen: noChange.revisit_when });
+    expect((await p.cli("why", "HEAD")).output.data).toMatchObject({ status: "no_change" });
+    expect((await p.cli("report", "--project")).output.data).toMatchObject({ oracleItems: [{ result: "NO_CHANGE", summary: noChange.summary }] });
+    expect((await p.cli("status", "--short")).output.data).toMatchObject({ worktrees: [{ state: "no_change", needsAttention: false }] });
+    await p.cli("pause");
+    expect((await run()).output.error?.code).toBe("PAUSED");
+    await p.cli("resume");
+    expect((await run()).output.data).toMatchObject({ result: "NO_CHANGE", reused: true, caseId: id });
+    expect(p.specs).toHaveLength(1);
+    writeFileSync(p.plan, "# Plan\nUse Orca events.\n\n## Owner decision\n> Accept the alias cost for this task only.\n");
+    expect((await run()).output.data).toMatchObject({ result: "ASK_OWNER" });
+    expect(p.specs[1]).toContain(noChange.revisit_when);
+  });
+
+  it("reassesses a stop after fetching upstream and invalidates approvals only on scope change", async () => {
+    const p = project(() => p.specs.length === 1 ? noChange : { kind: "plan", result: "APPROVE" });
+    const run = () => p.cli("oracle", "plan", p.plan);
+    const advance = (subject: string) => {
+      runGit(p.ctx.cwd, ["commit", "--allow-empty", "-qam", subject]);
+      runGit(p.ctx.cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    };
+    expect((await run()).output.data?.["result"]).toBe("NO_CHANGE");
+    advance("New SDK");
+    const yes = await run();
+    expect(yes.output.data?.["result"]).toBe("APPROVE");
+    advance("Release");
+    expect((await run()).output.data).toMatchObject({ alreadyApproved: true, caseId: yes.output.data?.["caseId"] });
+    writeFileSync(join(p.ctx.cwd, "AGENTS.md"), "## Project Scope\nOnly local reports.\n");
+    runGit(p.ctx.cwd, ["add", "AGENTS.md"]);
+    advance("New scope");
+    expect((await run()).output.data?.["caseId"]).not.toBe(yes.output.data?.["caseId"]);
+    expect(p.specs.at(-1)).toContain("Only local reports.");
   });
 });
