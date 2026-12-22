@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.1.2
+
+### Patch Changes
+
+- 259f71b: `owlgate review` on the default branch now covers every commit that is not on `origin` yet. It used to review only the last commit and then report the whole push as reviewed.
+- 1851fdb: The Orca plugin page now leads with one benefit, another agent checks your commits before you push, and shows three panel screenshots. The README starts with the plugin install command and a real bug that a review caught in this repository.
+
 ## 5.1.1
 
 ### Patch Changes

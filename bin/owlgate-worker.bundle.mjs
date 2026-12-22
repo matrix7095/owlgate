@@ -10137,7 +10137,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.1.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.1.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13269,8 +13269,7 @@ function queryRubricStatsForCases(runner, caseIds) {
   return [...byRubric.entries()].map(([rubricId, s]) => ({ rubricId, ...s, effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0 })).sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));
 }
 function queryReviewerCasesHistory(runner, filter) {
-  runner.exec("BEGIN");
-  try {
+  return runner.transaction(() => {
     let clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"], params = [filter.sinceIso];
     filter.repo && (clauses.push("repo = ?"), params.push(filter.repo)), filter.limit && params.push(Math.max(1, Math.floor(filter.limit)));
     let entries = runner.allCached(`SELECT * FROM cases WHERE ${clauses.join(" AND ")} ORDER BY julianday(updated_at) DESC, rowid DESC${filter.limit ? " LIMIT ?" : ""}`, ...params).map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] }));
@@ -13288,38 +13287,26 @@ function queryReviewerCasesHistory(runner, filter) {
         }
       }
     }
-    return runner.exec("COMMIT"), entries;
-  } catch (err) {
-    throw runner.exec("ROLLBACK"), err;
-  }
+    return entries;
+  }, "BEGIN");
 }
 function settleDelegatedDecisionTx(runner, ops, input) {
-  runner.exec("BEGIN IMMEDIATE");
-  try {
-    if (ops.getSetting("paused") === "1")
-      return ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }), runner.exec("COMMIT"), { settled: !1, reason: "owlgate dispatches were paused before decision settlement." };
-    let lease = null;
-    if (input.leaseId) {
-      let res = runner.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions", input.leaseId, input.nowIso);
-      if (Number(res.changes ?? 0) !== 1) {
-        let curRow = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId), cur = curRow ? mapLeaseRow(curRow) : null, reason = cur ? cur.revokedAt !== null ? `Delegation lease "${input.leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= input.nowIso ? `Delegation lease "${input.leaseId}" expired before Oracle returned.` : `Delegation lease "${input.leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.` : `Delegation lease "${input.leaseId}" no longer exists.`;
-        return ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }), runner.exec("COMMIT"), { settled: !1, reason };
-      }
-      let row = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
-      lease = row ? mapLeaseRow(row) : null;
-    } else {
-      let nowMs = Date.parse(input.nowIso), repoOverride = input.caseRecord.repo ? parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(input.caseRecord.repo))) : null, globalOverride = parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(null)));
-      if (isOnlineOverrideLive(repoOverride, nowMs) || isOnlineOverrideLive(globalOverride, nowMs))
-        return ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }), runner.exec("COMMIT"), { settled: !1, reason: "Online override became active before Oracle returned." };
-    }
-    return ops.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso }), ops.upsertDelegationDecision(input.decisionRecord), runner.exec("COMMIT"), { settled: !0, lease };
-  } catch (err) {
-    try {
-      runner.exec("ROLLBACK");
-    } catch {
-    }
-    throw err;
-  }
+  let { leaseId, nowIso, caseRecord } = input, nowMs = Date.parse(nowIso), readLease = () => {
+    let row = leaseId && runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId);
+    return row ? mapLeaseRow(row) : null;
+  }, refusal = () => {
+    if (ops.getSetting("paused") === "1") return "owlgate dispatches were paused before decision settlement.";
+    if (!leaseId)
+      return [...caseRecord.repo ? [caseRecord.repo] : [], null].some((repo) => isOnlineOverrideLive(parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(repo))), nowMs)) ? "Online override became active before Oracle returned." : null;
+    let res = runner.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions", leaseId, nowIso);
+    if (Number(res.changes ?? 0) === 1) return null;
+    let cur = readLease();
+    return cur ? cur.revokedAt !== null ? `Delegation lease "${leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= nowIso ? `Delegation lease "${leaseId}" expired before Oracle returned.` : `Delegation lease "${leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.` : `Delegation lease "${leaseId}" no longer exists.`;
+  };
+  return runner.transaction(() => {
+    let reason = refusal();
+    return ops.upsertCase({ ...caseRecord, status: reason ? "human" : "decided", updatedAt: nowIso }), reason ? { settled: !1, reason } : (ops.upsertDelegationDecision(input.decisionRecord), { settled: !0, lease: readLease() });
+  });
 }
 
 // src/adapters/sqlite/store.ts
@@ -13453,7 +13440,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
   reviewStatus: r.review_status,
   reviewedAt: optStr(r, "reviewed_at"),
   createdAt: String(r.created_at)
-}), SqliteV1Store = class _SqliteV1Store {
+}), sameVersion = (a, b) => a?.caseId === b?.caseId && a?.round === b?.round && a?.status === b?.status && a?.updatedAt === b?.updatedAt, SqliteV1Store = class _SqliteV1Store {
   static MAX_STMT_CACHE = 64;
   db;
   stmtCache = /* @__PURE__ */ new Map();
@@ -13475,12 +13462,25 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
       }
     }
     this.queryRunner = {
-      exec: (sql) => this.db.exec(sql),
+      transaction: (run, begin) => this.transaction(run, begin),
       getCached: (sql, ...p) => this.getRow(sql, ...p),
       allCached: (sql, ...p) => this.allRows(sql, ...p),
       runCached: (sql, ...p) => this.runCached(sql, ...p),
       allDirect: (sql, ...p) => this.db.prepare(sql).all(...p)
     };
+  }
+  transaction(run, begin = "BEGIN IMMEDIATE") {
+    this.db.exec(begin);
+    try {
+      let result = run();
+      return this.db.exec("COMMIT"), result;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+      }
+      throw error;
+    }
   }
   ensureColumn(table, column, definition) {
     if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => String(c.name) === column))
@@ -13527,9 +13527,9 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     this.ownedRounds.clear();
   };
   finishOwner(key, value) {
-    let { caseId, round, updatedAt, previous } = JSON.parse(value), endIso = (/* @__PURE__ */ new Date()).toISOString(), recovered = null;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    let { caseId, round, updatedAt, previous } = JSON.parse(value), endIso = (/* @__PURE__ */ new Date()).toISOString();
+    return this.transaction(() => {
+      let recovered = null;
       if (this.getSetting(key) === value) {
         if (this.db.prepare("UPDATE cases SET status='error', updated_at=? WHERE case_id=? AND round=? AND status='running' AND updated_at=?").run(endIso, caseId, round, updatedAt).changes) {
           previous?.caseId === caseId && previous.round === round - 1 && (previous.kind === "review" && previous.status === "block" || previous.kind === "plan" && previous.status === "revise") && this.upsertCase({ ...previous, updatedAt: endIso }), this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL").run(endIso, INTERRUPTED_SUFFIX, caseId, round);
@@ -13543,10 +13543,8 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
         }
         this.deleteSetting(key);
       }
-      return this.db.exec("COMMIT"), recovered;
-    } catch (error) {
-      throw this.db.exec("ROLLBACK"), error;
-    }
+      return recovered;
+    });
   }
   recordWorkerCheck(caseId, round, at) {
     let key = "round-owner:" + caseId, previous = this.ownedRounds.get(key);
@@ -13587,21 +13585,22 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     }
     return recovered;
   }
-  beginRunningCase(record, opts) {
-    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts?.agent?.trim().toLowerCase() || null, value;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (record.kind === "plan" && record.planPath) {
-        let path = normalizeWorktreePath(record.planPath), active = this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" }).find((c) => c.branch === record.branch && c.planPath && normalizeWorktreePath(c.planPath) === path);
-        if (active)
-          return this.db.exec("COMMIT"), active.caseId;
-      }
+  /** Opens a round: marks the case running and records this process as its owner, unless `refuse` finds a reason not to. */
+  claimCase(record, agent, refuse) {
+    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, value = "", refused = this.transaction(() => {
+      let reason = refuse();
+      if (reason) return reason;
       let previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...agentKey ? { agent: agentKey } : {}, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
-    } catch (error) {
-      throw this.db.exec("ROLLBACK"), error;
-    }
-    this.ownedRounds.size || process.once("exit", this.finishOwnedRounds), this.ownedRounds.set(key, value);
+      return value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...agent ? { agent } : {}, previous }), this.upsertCase(record), this.setSetting(key, value), null;
+    });
+    return refused || (this.ownedRounds.size || process.once("exit", this.finishOwnedRounds), this.ownedRounds.set(key, value), null);
+  }
+  beginRunningCase(record, opts) {
+    return this.claimCase(record, opts?.agent?.trim().toLowerCase() || null, () => {
+      if (record.kind !== "plan" || !record.planPath) return null;
+      let path = normalizeWorktreePath(record.planPath);
+      return this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" }).find((c) => c.branch === record.branch && c.planPath && normalizeWorktreePath(c.planPath) === path)?.caseId ?? null;
+    }) ?? void 0;
   }
   countActiveRunningAgents(freshCutoffIso, excludeCaseId) {
     let rows = this.allRows(
@@ -13626,35 +13625,17 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     return counts;
   }
   tryBeginRunningCaseWithSlot(record, opts) {
-    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts.agent.trim().toLowerCase(), limit2 = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), value;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      let activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
+    let agent = opts.agent.trim().toLowerCase(), limit2 = Math.max(1, Math.floor(opts.maxConcurrentPerAgent));
+    return this.claimCase(record, agent, () => {
+      let activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, record.caseId).get(agent) ?? 0, full = { acquired: !1, activeCount, limit: limit2 };
       if (record.kind === "review" && record.repo && record.branch && record.worktreePath) {
-        let busy = this.findLatestCase({
-          kind: "review",
-          repo: record.repo,
-          branch: record.branch,
-          worktreePath: record.worktreePath,
-          status: "running",
-          sinceIso: opts.freshCutoffIso
-        });
-        if (busy)
-          return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit: limit2, busyCaseId: busy.caseId };
-        if (opts.observed !== void 0) {
-          let latest = this.findLatestCase({ kind: "review", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath });
-          if (latest && (latest.caseId !== opts.observed?.caseId || latest.round !== opts.observed.round || latest.status !== opts.observed.status || latest.updatedAt !== opts.observed.updatedAt))
-            return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit: limit2, changedCaseId: latest.caseId };
-        }
+        let same = { kind: "review", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath }, busy = this.findLatestCase({ ...same, status: "running", sinceIso: opts.freshCutoffIso });
+        if (busy) return { ...full, busyCaseId: busy.caseId };
+        let latest = opts.observed === void 0 ? null : this.findLatestCase(same);
+        if (latest && !sameVersion(latest, opts.observed)) return { ...full, changedCaseId: latest.caseId };
       }
-      if (activeCount >= limit2)
-        return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit: limit2 };
-      let previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, agent: agentKey, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
-    } catch (error) {
-      throw this.db.exec("ROLLBACK"), error;
-    }
-    return this.ownedRounds.size || process.once("exit", this.finishOwnedRounds), this.ownedRounds.set(key, value), { acquired: !0 };
+      return activeCount >= limit2 ? full : null;
+    }) ?? { acquired: !0 };
   }
   upsertCase(r) {
     this.runCached(
@@ -13677,18 +13658,35 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
   }
   /** True while the stored case is still the one the caller last read or wrote. */
   isCaseUnchanged(expected) {
-    let current = this.getCase(expected.caseId);
-    return !!(current && current.round === expected.round && current.status === expected.status && current.updatedAt === expected.updatedAt);
+    return sameVersion(this.getCase(expected.caseId), expected);
   }
-  /** Compare-and-set: writes `next` only if no other process has moved the case on since `expected`. */
-  replaceCase(expected, next) {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      let unchanged = this.isCaseUnchanged(expected);
-      return unchanged && this.upsertCase(next), this.db.exec("COMMIT"), unchanged;
-    } catch (error) {
-      throw this.db.exec("ROLLBACK"), error;
-    }
+  /**
+   * The one way for a command to change a case (ADR-0022). The case, its round and its findings are written
+   * together, and only if no other process has moved the case on since `expected`. Returns false if it has.
+   * Any process may call it, and repeating a call that was already saved changes nothing and returns true.
+   */
+  commitCase({ expected, next, round, findings = [] }) {
+    return this.transaction(() => {
+      let current = this.getCase(next.caseId);
+      if (!sameVersion(current, expected)) return sameVersion(current, next);
+      this.upsertCase(next), round && this.upsertRound(round);
+      for (let finding of findings) this.upsertFinding(finding);
+      return !0;
+    });
+  }
+  /** Closes a round that will never get a result. Leaves a round that ended, or that another run started, alone. */
+  closeRound(round, note) {
+    this.runCached(
+      "UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND started_at=? AND ended_at IS NULL",
+      (/* @__PURE__ */ new Date()).toISOString(),
+      note,
+      round.caseId,
+      round.round,
+      round.startedAt
+    );
+  }
+  recordDispute(caseId, findingId, reason) {
+    this.runCached("UPDATE findings SET dispute=? WHERE case_id=? AND finding_id=?", reason, caseId, findingId);
   }
   getCase(caseId) {
     let row = this.getRow("SELECT * FROM cases WHERE case_id = ?", caseId);
@@ -13715,8 +13713,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     return this.readStatusWindow(repo, 100).entries;
   }
   readStatusWindow(repo, limit2) {
-    this.db.exec("BEGIN");
-    try {
+    return this.transaction(() => {
       let sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`, rows = this.db.prepare(sql).all(...repo ? [repo] : [], limit2 === "all" ? -1 : limit2 + 1), hasMore = limit2 !== "all" && rows.length > limit2;
       hasMore && rows.pop();
       let entries = rows.map((r) => {
@@ -13734,10 +13731,8 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
           byId.get(finding.caseId).findings.push(finding);
         }
       }
-      return this.db.exec("COMMIT"), { entries, hasMore };
-    } catch (error) {
-      throw this.db.exec("ROLLBACK"), error;
-    }
+      return { entries, hasMore };
+    }, "BEGIN");
   }
   findByShaOrCaseId(ref) {
     let direct = this.getCase(ref);
@@ -13955,9 +13950,9 @@ function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) 
     }
   };
   if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: !1 };
-  let currentBranch = knownBranch || resolveCurrentBranch(repoRoot), { defaultBranch, targetRef } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
-  if (targetRef !== currentBranch) {
-    let mb = tryBase(targetRef);
+  let currentBranch = knownBranch || resolveCurrentBranch(repoRoot), { defaultBranch, targetRef, fallback } = resolveDefaultBranchAndTarget(repoRoot, currentBranch), compareRef = targetRef !== currentBranch ? targetRef : currentBranch === defaultBranch && !fallback ? `refs/remotes/origin/${defaultBranch}` : null;
+  if (compareRef) {
+    let mb = tryBase(compareRef);
     if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: !1 };
   }
   if (targetRef === currentBranch || targetRef === defaultBranch)
