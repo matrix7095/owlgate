@@ -1199,15 +1199,14 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         v1DbPath: ":memory:",
         env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
       });
-      expect(pushRes.exitCode).toBe(1);
-      const detailsWarnings = (pushRes.output.error?.details as { warnings?: string[] } | undefined)?.warnings ?? [];
-      expect(detailsWarnings.some((w) => w.includes(globalPath))).toBe(true);
+      expect(pushRes.exitCode).toBe(0);
+      expect(pushRes.output.warnings?.some((w) => w.includes(globalPath))).toBe(true);
       const pushPlain = await runCli(["check-push", "--repo-root", repo], {
         cwd: repo,
         v1DbPath: ":memory:",
         env: { OWLGATE_GLOBAL_POLICY_PATH: globalPath },
       });
-      expect(pushPlain.exitCode).toBe(1);
+      expect(pushPlain.exitCode).toBe(0);
       expect(pushPlain.plainText ?? "").toContain(globalPath);
 
       const panelRepo = cloneGitRepoTemplate(emptyMainTpl, join(dir, "panel-repo"));
@@ -1739,7 +1738,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           forgeStatuses.push(input);
           return { ok: true };
         },
-        requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const fakeOrcaNoModels = {
@@ -1762,18 +1760,16 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         env,
         stdinText: `refs/heads/feat/clean ${headSha} refs/heads/feat/clean ${baseSha}\n`,
       });
-      expect(pushHeadRes.exitCode).toBe(1);
-      expect(pushHeadRes.output.ok).toBe(false);
-      expect(pushHeadRes.output.error?.code).toBe("UNREVIEWED_HEAD");
+      expect(pushHeadRes.exitCode).toBe(0);
+      expect(pushHeadRes.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
 
       const pushOtherRes = await runCli(["check-push", "--stdin", "--json"], {
         cwd: realChild,
         env,
         stdinText: `refs/heads/feat/clean ${otherSha} refs/heads/feat/clean ${baseSha}\n`,
       });
-      expect(pushOtherRes.exitCode).toBe(1);
-      expect(pushOtherRes.output.ok).toBe(false);
-      expect(pushOtherRes.output.error?.code).toBe("UNREVIEWED_HEAD");
+      expect(pushOtherRes.exitCode).toBe(0);
+      expect(pushOtherRes.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
 
       const noRefGate = evaluateLocalReviewGate({ repoRoot: realChild, event: "push", v1DbPath: dbPath, env });
       expect(noRefGate.decision).toBe("allow");
@@ -1915,7 +1911,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         forge: {
           kind: "github",
           setCommitStatus: async () => ({ ok: true }),
-          requireStatus: async () => ({ configured: true, manualSteps: [] }),
           getPullRequest: async () => null,
         },
       });
@@ -2081,7 +2076,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
     }
   });
 
-  it("F1: enforces local review gate (check-push with/without --stdin and Orca hooks) for retired keys with generic validation errors and restores usual decision on removal", async () => {
+  it("F1: reminds from the local review gate (check-push with/without --stdin and Orca hooks) for retired keys with generic validation errors and restores usual decision on removal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-f1-retired-gate-"));
     try {
       const repo = cloneGitRepoTemplate(appTsMainTpl, join(dir, "repo"));
@@ -2107,9 +2102,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           const headSha = commitAll(repo, `add retired key ${expectedProp}`);
 
           const pushNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
-          expect(pushNoStdin.exitCode).toBe(1);
-          expect(pushNoStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
-          expect(pushNoStdin.output.error?.message).toContain(`additionalProperty: ${expectedProp}`);
+          expect(pushNoStdin.exitCode).toBe(0);
+          expect(pushNoStdin.output.data?.["reminders"]).toMatchObject([{ code: "POLICY_CONFIG_ERROR" }]);
+          expect(pushNoStdin.output.warnings?.join("\n")).toContain(`additionalProperty: ${expectedProp}`);
 
           const pushWithStdin = await runCli(["check-push", "--stdin", "--repo-root", repo, "--json"], {
             cwd: repo,
@@ -2117,14 +2112,14 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
             env,
             stdinText: `refs/heads/feat/retired-gate ${headSha} refs/heads/feat/retired-gate ${baseSha}\n`,
           });
-          expect(pushWithStdin.exitCode).toBe(1);
-          expect(pushWithStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
-          expect(pushWithStdin.output.error?.message).toContain(`additionalProperty: ${expectedProp}`);
+          expect(pushWithStdin.exitCode).toBe(0);
+          expect(pushWithStdin.output.data?.["reminders"]).toMatchObject([{ code: "POLICY_CONFIG_ERROR" }]);
+          expect(pushWithStdin.output.warnings?.join("\n")).toContain(`additionalProperty: ${expectedProp}`);
 
           for (const cmd of ["git push origin feat/retired-gate", "gh pr create --fill", "gh pr merge 12 --squash"]) {
-            const hookDeny = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath });
-            expect(hookDeny?.deny, `expected deny for ${cmd} with ${expectedProp}`).toBeTruthy();
-            expect(hookDeny?.deny).toContain(`additionalProperty: ${expectedProp}`);
+            const notices: string[] = [];
+            expect(evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath, onNotify: (_t, body) => notices.push(body) })).toBeUndefined();
+            expect(notices.join("\n"), `expected a reminder for ${cmd} with ${expectedProp}`).toContain(`additionalProperty: ${expectedProp}`);
           }
         }
 
@@ -2132,8 +2127,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         const cleanHeadSha = commitTracked(repo, "remove retired key");
 
         const unrevNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
-        expect(unrevNoStdin.exitCode).toBe(1);
-        expect(unrevNoStdin.output.error?.code).toBe("UNREVIEWED_HEAD");
+        expect(unrevNoStdin.exitCode).toBe(0);
+        expect(unrevNoStdin.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
 
         const unrevWithStdin = await runCli(["check-push", "--stdin", "--repo-root", repo, "--json"], {
           cwd: repo,
@@ -2141,12 +2136,13 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           env,
           stdinText: `refs/heads/feat/retired-gate ${cleanHeadSha} refs/heads/feat/retired-gate ${baseSha}\n`,
         });
-        expect(unrevWithStdin.exitCode).toBe(1);
-        expect(unrevWithStdin.output.error?.code).toBe("UNREVIEWED_HEAD");
+        expect(unrevWithStdin.exitCode).toBe(0);
+        expect(unrevWithStdin.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
 
         for (const cmd of ["git push origin feat/retired-gate", "gh pr create --fill", "gh pr merge 12 --squash"]) {
-          const hookUnrev = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath });
-          expect(hookUnrev?.deny).toContain(cleanHeadSha.slice(0, 7));
+          const notices: string[] = [];
+          expect(evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath, onNotify: (_t, body) => notices.push(body) })).toBeUndefined();
+          expect(notices.join("\n")).toContain(cleanHeadSha.slice(0, 7));
         }
 
         const store = new SqliteV1Store(dbPath);

@@ -16,7 +16,7 @@ owlgate quotas --json
 owlgate policy test --explain --json
 ~~~
 
-In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes configuration and a pre-push hook and attempts to set required checks on the Git host.
+In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes configuration and a pre-push reminder.
 
 The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
 
@@ -40,7 +40,7 @@ A missing baseline, absent or duplicate section, unreadable file, file larger th
 
 ### Scope lock
 
-When the default branch has a valid baseline, the review and push gates stop a change to the effective scope (the section plus its linked file) until the owner agrees. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` after a blank line in the commit that sets the new scope. The approval binds to that content: a later edit needs a new approval. A review worker never adds this trailer, and an agent never adds it while the owner is away. Git errors fail closed. A branch with no shared history with the default branch is not checked. See [ADR-0017](../adr/0017-plan-evidence.md).
+When the default branch has a valid baseline, `owlgate review` stops on a change to the effective scope (the section plus its linked file) until the owner agrees, and the push check reminds about it. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` after a blank line in the commit that sets the new scope. The approval binds to that content: a later edit needs a new approval. A review worker never adds this trailer, and an agent never adds it while the owner is away. Git errors fail closed. A branch with no shared history with the default branch is not checked. See [ADR-0017](../adr/0017-plan-evidence.md).
 
 ## Required plan evidence
 

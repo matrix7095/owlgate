@@ -1,6 +1,6 @@
 # Forge Integrations (OwlGate v1)
 
-OwlGate v1 delegates merge gating to your Git forge via a single commit status context:
+OwlGate publishes review results to your Git forge as a single commit status. It reminds agents and never blocks a push or changes branch rules:
 
 - **Context**: `owlgate/review`
 - **States**: `pending`, `success`, `failure`
@@ -8,27 +8,27 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 
 ## Supported Forges
 
-| Forge | Commit Status Endpoint | Token Resolution | Required Check Setup |
+| Forge | Commit Status Endpoint | Token Resolution | Making it required (optional, by you) |
 |---|---|---|---|
-| **GitHub** | `POST /repos/{owner}/{repo}/statuses/{sha}` (Commit Status API — **not** Check Runs, which require a GitHub App) | `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` | `owlgate init` adds `owlgate/review` to default branch protection and keeps the other required checks, their app pins and the up-to-date setting (prints manual steps on 403 or when the current checks cannot be read) |
-| **GitLab** | `POST /api/v4/projects/{id}/statuses/{sha}` | `GITLAB_TOKEN` / `GL_TOKEN` | Prints manual Protected Branch / External Status Check instructions if API unavailable |
-| **Gitea / Forgejo** | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GITEA_TOKEN` / `FORGEJO_TOKEN` | `owlgate init` patches branch protection `status_check_contexts` |
-| **generic-git** | Not supported | None | Local `pre-push` (`owlgate check-push --stdin`) soft-gating only; `owlgate doctor` warns explicitly |
+| **GitHub** | `POST /repos/{owner}/{repo}/statuses/{sha}` (Commit Status API — **not** Check Runs, which require a GitHub App) | `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` | Settings → Rules or Branches → require status checks → add `owlgate/review` |
+| **GitLab** | `POST /api/v4/projects/{id}/statuses/{sha}` | `GITLAB_TOKEN` / `GL_TOKEN` | Settings → Merge requests → enable “Pipelines must succeed” and add a job that checks the status |
+| **Gitea / Forgejo** | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GITEA_TOKEN` / `FORGEJO_TOKEN` | Settings → Branches → branch protection → Enable Status Check → add `owlgate/review` |
+| **generic-git** | Not supported | None | Not available. The local `pre-push` reminder still works and `owlgate doctor` says so |
 
 ## Verify the default branch
 
 Run `owlgate doctor --json`. On GitHub it reads repository metadata, the branch's classic protection summary and [all active rules applying to that branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch), including inherited rules. The probe uses GET requests only and has a shared three-second network budget. It never changes repository settings.
 
 - `required` means at least one rule requires the context. Check `complete` for missing sources. This cannot rule out bypass permissions.
-- `not_required` means neither complete source requires the context. Check that every PR path, including automated release PRs, can publish the status before an administrator adds the requirement.
+- `not_required` means neither complete source requires the context. This is the default and produces no warning. Check that every PR path, including automated release PRs, can publish the status before an administrator adds the requirement.
 - `unknown` means the evidence is incomplete. Check read access and connectivity. `unsupported` means this adapter does not inspect protection.
 - `source: pinned` lists expected GitHub App IDs. Check the publishing identity separately. A personal token may fail to satisfy that rule. `any` means no specific App restriction was found. `unknown` makes no assertion about the publisher.
 
-## Enforcement Layers
+## Reminders and optional enforcement
 
-1. **Orca plugin hook (`agent.tool.before`)** checks supported agent shell calls such as `git push`, `gh pr create` and `gh pr merge` against the local review record. The local gate has a 500 ms test budget, or 1000 ms on Windows, where starting git takes longer.
-2. **Local `pre-push` Hook (`owlgate check-push --stdin`)**: Same local gate for manual `git push` from any terminal.
-3. **Required commit status (`owlgate/review`)** blocks merging on the Git host when configured as a required check. Confirm the exact head SHA and check description. An explicitly authorized skip can publish success.
+1. **Orca plugin hook (`agent.tool.before`)** checks supported agent shell calls such as `git push`, `gh pr create` and `gh pr merge` against the local review record. A missing review shows an Orca notification and the command continues. Separately, it still denies an agent's force push to `main` or `master`. The check has a 500 ms test budget, or 1000 ms on Windows, where starting git takes longer.
+2. **Local `pre-push` Hook (`owlgate check-push --stdin`)** runs the same check for `git push` from any terminal. It prints a reminder for each unreviewed ref and exits 0, so the push continues.
+3. **Required commit status (`owlgate/review`)** blocks merging only if you make it a required check on the Git host. OwlGate does not set this up. Confirm the exact head SHA and check description. An explicitly authorized skip can publish success.
 
 ## Optional CI status checks
 

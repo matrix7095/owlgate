@@ -154,7 +154,6 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
       description: "PASS",
     });
     expect(setRes.ok).toBe(false);
-    expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).configured).toBe(false);
   });
 
   it("detectForge passes 3s probe timeout, cancels unread probe bodies, and falls back to generic-git when probes hang", async () => {

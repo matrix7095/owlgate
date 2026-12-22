@@ -49,7 +49,7 @@ describe("GitHub default branch review protection", () => {
     const { forge } = fixture([value]);
     expect(await forge.inspectRequiredStatus(context)).toMatchObject({ state: "unknown", complete: false });
   });
-  it("surfaces the missing platform requirement separately from the installed hook and token", async () => {
+  it("reports an optional platform requirement without warning about it", async () => {
     const tpl = createGitRepoTemplate({ files: { "README.md": "sample" } });
     try {
       const { forge } = fixture([[]]);
@@ -57,10 +57,10 @@ describe("GitHub default branch review protection", () => {
         version: async () => "1.4.292", listInstalledAgents: async () => [], listModels: async () => [],
       }, stateDir: tpl.dir });
       expect(res.exitCode).toBe(0);
-      expect(res.output.data).toMatchObject({ ok: false, checks: {
+      expect(res.output.data).toMatchObject({ checks: {
         forge: { hasToken: true }, reviewProtection: { state: "not_required", branch: "team/main", context },
       } });
-      expect(res.output.warnings?.some(s => s.includes(context) && s.includes("team/main"))).toBe(true);
+      expect(res.output.warnings?.some(s => s.includes(context) && s.includes("team/main"))).toBe(false);
     } finally { tpl.cleanup(); }
   });
 });

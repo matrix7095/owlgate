@@ -373,7 +373,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
           forgeWrites.push(input);
           return { ok: true };
         },
-        requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
 
@@ -777,7 +776,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
           if (failFirstPending && forgeWrites.length === 1) return { ok: false, message: "transient 503" };
           return { ok: true };
         },
-        requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
 
@@ -879,7 +877,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const forge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true }),
-        requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const { orca: baseOrca, state } = createFakeWorktreeOrca({

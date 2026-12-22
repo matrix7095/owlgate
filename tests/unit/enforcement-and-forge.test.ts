@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../../src/adapters/forge/http.js";
 import {
@@ -12,6 +13,7 @@ import {
   OWLGATE_REVIEW_CONTEXT,
 } from "../../src/adapters/forge/status-port.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { installPrePushHook } from "../../src/adapters/git/index.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
@@ -54,7 +56,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on 
     expect(matchGatedShellCommand("rg 'git push' src/")).toBeNull();
   });
 
-  it("enforces HEAD pass/change, retired enforce fail-closed, invalid config pass+notify, zero network, and local gate latency budget", () => {
+  it("reminds on HEAD pass/change without blocking, invalid config pass+notify, zero network, and local gate latency budget", () => {
     const { dir, headSha } = createTestRepo();
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-phase4-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
@@ -84,12 +86,16 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on 
         "gh pr create",
         "gh pr merge 12 --squash",
       ]) {
+        notifications.length = 0;
         const t0 = performance.now();
         const res = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, hookOpts);
         const elapsed = performance.now() - t0;
         console.log(`[phase4-hook-latency] ${cmd}=${elapsed.toFixed(1)}ms`);
-        expect(res?.deny).toContain(headSha.slice(0, 7));
-        expect(res?.deny).toContain("owlgate review --skip --reason");
+        expect(res).toBeUndefined();
+        expect(notifications).toHaveLength(1);
+        expect(notifications[0]?.title).toContain("reminder only");
+        expect(notifications[0]?.body).toContain(headSha.slice(0, 7));
+        expect(notifications[0]?.body).toContain("owlgate review");
         expect(elapsed).toBeLessThan(LOCAL_GATE_BUDGET_MS);
       }
 
@@ -126,11 +132,13 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on 
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "new commit"], { cwd: dir, stdio: "ignore" });
       const newHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      notifications.length = 0;
       const afterChange = evaluateToolBeforeHook(
         { tool: "Bash", input: { command: "git push" } },
         hookOpts,
       );
-      expect(afterChange?.deny).toContain(newHead.slice(0, 7));
+      expect(afterChange).toBeUndefined();
+      expect(notifications[0]?.body).toContain(newHead.slice(0, 7));
 
       mkdirSync(join(dir, ".owlgate"), { recursive: true });
       writeFileSync(join(dir, ".owlgate", "policy.yaml"), "version: 999\n", "utf8");
@@ -149,7 +157,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on 
 });
 
 describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)", () => {
-  it("GitHub uses POST /repos/{owner}/{repo}/statuses/{sha} (not check-runs) and handles 403 requireStatus gracefully", async () => {
+  it("GitHub uses POST /repos/{owner}/{repo}/statuses/{sha} (not check-runs)", async () => {
     const calls: Array<{ url: string; method?: string; headers?: Record<string, string>; body?: string }> = [];
     const fakeFetch: FetchLike = async (url, init) => {
       calls.push({
@@ -191,10 +199,6 @@ describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)
       context: "owlgate/review",
       description: "All good (rev-1)",
     });
-
-    const req = await gh.requireStatus("main", OWLGATE_REVIEW_CONTEXT);
-    expect(req.configured).toBe(false);
-    expect(req.manualSteps.length).toBeGreaterThan(0);
   });
 
   it("GitLab uses POST /projects/{encoded}/statuses/{sha} and maps failure -> failed", async () => {
@@ -275,8 +279,40 @@ describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)
       description: "test",
     });
     expect(genRes.ok).toBe(false);
-    expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).manualSteps[0]).toContain("soft gating only");
   });
+});
+
+describe("reminder-only push check", () => {
+  it.skipIf(process.platform === "win32")("lets an unreviewed push through the installed hook and prints one reminder per ref", () => {
+    const { dir, headSha } = createTestRepo();
+    const root = mkdtempSync(join(tmpdir(), "owlgate-real-push-"));
+    try {
+      const remote = join(root, "remote.git"), bin = join(root, "bin");
+      execFileSync("git", ["init", "--bare", remote], { stdio: "ignore" });
+      execFileSync("git", ["remote", "add", "origin", remote], { cwd: dir });
+      execFileSync("git", ["branch", "feat/second"], { cwd: dir });
+      mkdirSync(bin);
+      const cli = pathToFileURL(resolve("src/apps/cli/index.ts")).href, tsx = pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href;
+      writeFileSync(join(root, "run.mts"), `import { runCli, formatCliStdout } from ${JSON.stringify(cli)};
+import { readFileSync } from "node:fs";
+const res = await runCli(process.argv.slice(2), { cwd: process.cwd(), stdinText: readFileSync(0, "utf8") });
+process.stdout.write(formatCliStdout(res)); process.exitCode = res.exitCode;
+`, "utf8");
+      writeFileSync(join(bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" --import "${tsx}" "${join(root, "run.mts")}" "$@"\n`, { mode: 0o755 });
+      installPrePushHook(dir);
+      const res = spawnSync("git", ["push", "origin", "feat/check", "feat/second"], {
+        cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, OWLGATE_V1_DB_PATH: join(root, "v1.sqlite"), OWLGATE_STATE_DIR: root },
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const shown = res.stdout + res.stderr;
+      expect(shown).toContain(`HEAD ${headSha.slice(0, 7)} has not passed Reviewer`);
+      expect(shown).toContain("Reminder only");
+      expect(execFileSync("git", ["rev-parse", "feat/check", "feat/second"], { cwd: remote, encoding: "utf8" }).trim().split("\n")).toEqual([headSha, headSha]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status writes", () => {
@@ -291,10 +327,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         writtenStatuses.push(input);
         return { ok: true };
       },
-      requireStatus: async () => ({
-        configured: false,
-        manualSteps: ["Manually require owlgate/review on main"],
-      }),
       getPullRequest: async () => null,
     };
 
@@ -304,17 +336,20 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
       expect(existsSync(join(dir, ".owlgate", "policy.yaml"))).toBe(true);
       const hookContent = readFileSync(join(dir, ".git", "hooks", "pre-push"), "utf8");
       expect(hookContent).toContain("owlgate check-push --stdin");
-      expect(initRes.output.warnings?.[0]).toContain("owlgate/review");
+      expect(initRes.output.data).not.toHaveProperty("requiredStatusConfigured");
+      expect(writtenStatuses).toEqual([]);
 
       const stdinLine = `refs/heads/feat/check ${headSha} refs/heads/feat/check 0000000000000000000000000000000000000000\n`;
-      const denyPush = await runCli(["check-push", "--stdin", "--json"], {
+      const remindPush = await runCli(["check-push", "--stdin", "--json"], {
         cwd: dir,
         v1DbPath: dbPath,
         stdinText: stdinLine,
       });
-      expect(denyPush.exitCode).toBe(1);
-      expect(denyPush.output.error?.next_command).toBe("owlgate review");
-      expect(denyPush.output.error?.message).toContain("owlgate review --skip --reason");
+      expect(remindPush.exitCode).toBe(0);
+      expect(remindPush.output.data).toMatchObject({
+        allowed: true, reason: "unreviewed_head",
+        reminders: [{ code: "UNREVIEWED_HEAD", headSha, nextCommand: "owlgate review", message: expect.stringContaining("owlgate review --skip --reason") }],
+      });
 
       const skipRes = await runCli(["review", "--skip", "--reason", "phase4-unit", "--json"], {
         cwd: dir,
@@ -351,7 +386,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         },
       });
       expect(docRes.exitCode).toBe(0);
-      expect(docRes.output.warnings?.some((w) => w.includes("soft gating only"))).toBe(true);
+      expect(docRes.output.warnings?.some((w) => w.includes("does not support commit statuses"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

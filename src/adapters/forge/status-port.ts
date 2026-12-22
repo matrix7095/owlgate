@@ -1,5 +1,4 @@
-import { isPlainObject } from "../../kernel/utils.js";
-import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
+import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { inspectGitHubProtection } from "./github-protection.js";
 import { detectForge, fileForgeDetectionCache } from "./detect.js";
@@ -42,34 +41,6 @@ function parseRetryAfterMs(value: string): number | null {
   if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
   const ts = /^[A-Za-z]/.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
   return Number.isFinite(ts) ? Math.max(0, ts - Date.now()) : null;
-}
-
-const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : []);
-
-// GitHub app_id -1 means "any source may report this check".
-const GITHUB_ANY_APP = -1;
-
-/**
- * Builds the PATCH body that adds `context` to a branch's required checks while keeping the owner's
- * settings: the current `strict` value and the app each existing check is pinned to.
- * Sends `checks` (not the legacy `contexts`, which would drop every pin).
- */
-export function githubRequiredChecksBody(current: Record<string, unknown>, context: string): {
-  strict: boolean; checks: Array<{ context: string; app_id: number }>;
-} {
-  const checks = new Map<string, number>();
-  if (Array.isArray(current["checks"])) {
-    for (const c of current["checks"]) {
-      if (!isPlainObject(c) || typeof c["context"] !== "string" || !c["context"] || checks.has(c["context"])) continue;
-      const id = c["app_id"];
-      checks.set(c["context"], typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : GITHUB_ANY_APP);
-    }
-  }
-  for (const name of [...stringList(current["contexts"]), context]) if (!checks.has(name)) checks.set(name, GITHUB_ANY_APP);
-  return {
-    strict: typeof current["strict"] === "boolean" ? current["strict"] : true,
-    checks: [...checks].map(([name, appId]) => ({ context: name, app_id: appId })),
-  };
 }
 
 const sleepMs = (ms: number): Promise<void> => (ms <= 0 ? Promise.resolve() : new Promise((r) => setTimeout(r, ms)));
@@ -168,25 +139,7 @@ abstract class BaseHttpForgePort implements ForgePort {
     } : null;
   }
 
-  protected async patchRequiredCheck(
-    url: string, manualSteps: readonly string[],
-    buildBody: (current: Record<string, unknown>) => Record<string, unknown>,
-  ): Promise<RequireStatusResult> {
-    // The PATCH replaces the whole list of required checks. If the current list cannot be read,
-    // sending only our context could silently drop the project's other required checks, so ask the
-    // owner to add it by hand instead. (Without existing protection the PATCH fails anyway.)
-    const cur = await this.getJson<Record<string, unknown>>(url);
-    if (!cur) return { configured: false, manualSteps };
-    try {
-      const patchRes = await fetchSameOrigin(this.fetchFn, url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(cur)) });
-      if (!patchRes) return { configured: false, manualSteps };
-      await cancelUnreadBody(patchRes);
-      return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
-    } catch { return { configured: false, manualSteps }; }
-  }
-
   abstract setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
-  abstract requireStatus(branch: string, context: string): Promise<RequireStatusResult>;
   abstract getPullRequest(prRef: string): Promise<PullRequestInfo | null>;
 }
 
@@ -203,14 +156,6 @@ export class GitHubForgePort extends BaseHttpForgePort {
   }
   inspectRequiredStatus(context: string) {
     return inspectGitHubProtection(this.fetchFn, `${this.apiBaseUrl}/repos/${this.repo}`, this.repo && this.token ? this.headers() : null, context);
-  }
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    const manualSteps = [`GitHub -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection rule for "${branch}" -> Require status checks to pass -> add "${context}".`];
-    if (!this.repo || !this.token) return { configured: false, manualSteps };
-    return this.patchRequiredCheck(
-      `${this.apiBaseUrl}/repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, manualSteps,
-      (cur) => githubRequiredChecksBody(cur, context),
-    );
   }
   getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
     return this.repo ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`) : Promise.resolve(null);
@@ -233,9 +178,6 @@ export class GitLabForgePort extends BaseHttpForgePort {
       ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
     }, "GitLab");
   }
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    return { configured: false, manualSteps: [`GitLab -> ${this.repo || "<group/project>"} -> Settings -> Merge requests -> enable "Pipelines must succeed" and protect branch "${branch}" requiring "${context}".`] };
-  }
   async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
     if (!this.encodedProject) return null;
     const d = await this.getJson<{ iid?: number; sha?: string; source_branch?: string; target_branch?: string; state?: string }>(`${this.apiBaseUrl}/projects/${this.encodedProject}/merge_requests/${prRef}`);
@@ -255,14 +197,6 @@ export class GiteaForgePort extends BaseHttpForgePort {
     if (!this.token) return { ok: false, message: "Gitea token unavailable" };
     return this.postStandardCommitStatus(input, 255, "Gitea");
   }
-  async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
-    const manualSteps = [`Gitea -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection "${branch}" -> Enable Status Check -> add "${context}".`];
-    if (!this.apiBaseUrl || !this.repo || !this.token) return { configured: false, manualSteps };
-    return this.patchRequiredCheck(
-      `${this.apiBaseUrl}/repos/${this.repo}/branch_protections/${encodeURIComponent(branch)}`, manualSteps,
-      (cur) => ({ enable_status_check: true, status_check_contexts: Array.from(new Set([...stringList(cur["status_check_contexts"]), context])) }),
-    );
-  }
   getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
     return this.apiBaseUrl && this.repo ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`) : Promise.resolve(null);
   }
@@ -271,7 +205,6 @@ export class GiteaForgePort extends BaseHttpForgePort {
 export class GenericGitForgePort implements ForgePort {
   readonly kind = "generic-git" as const;
   async setCommitStatus(_input: CommitStatusInput): Promise<CommitStatusResult> { return { ok: false, message: "generic-git remote does not support commit status checks; local pre-push soft gating only." }; }
-  async requireStatus(_branch: string, _context: string): Promise<RequireStatusResult> { return { configured: false, manualSteps: ["Plain git remotes do not support required status checks; local pre-push soft gating only."] }; }
   async getPullRequest(_prRef: string): Promise<PullRequestInfo | null> { return null; }
 }
 

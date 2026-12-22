@@ -82,7 +82,7 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
       const revRes = await runCli(["review", "--skip", "false", "--reason", "routine", "--json"], {
         cwd: repo, v1DbPath: revDb, env: { ...env },
         orca: { listInstalledAgents: async () => [], listModels: async () => [], listAgents: async () => [] },
-        forge: { kind: "github", setCommitStatus: async (i) => { statuses.push(i.state); return { ok: true }; }, requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null },
+        forge: { kind: "github", setCommitStatus: async (i) => { statuses.push(i.state); return { ok: true }; }, getPullRequest: async () => null },
       });
       expect(revRes.output.data?.["status"]).not.toBe("skipped");
       expect(statuses).not.toContain("success");

@@ -16,7 +16,7 @@ function repo(files: Record<string, string>, origin = true) {
   const stateDir = mkdtempSync(join(tmpdir(), "og-onboard-"));
   cleanup.push(tpl.cleanup, () => rmSync(stateDir, { recursive: true, force: true }));
   if (origin) runGit(tpl.dir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
-  const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: true, manualSteps: [] }), getPullRequest: async () => null };
+  const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
   const ctx = { cwd: tpl.dir, stateDir, v1DbPath: join(stateDir, "ledger.sqlite"), env: { OWLGATE_GLOBAL_POLICY_PATH: join(stateDir, "absent") }, forge };
   return { dir: tpl.dir, cli: (...args: string[]) => runCli([...args, "--json"], ctx), text: (...args: string[]) => runCli(args, ctx) };
 }

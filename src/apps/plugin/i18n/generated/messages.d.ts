@@ -160,6 +160,10 @@ export declare const m: {
   readonly gate_notify_multi_layer_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly gate_notify_primary_relaxed_body: (params: { readonly detail: string | number; readonly path: string | number }, opts?: I18nOptions) => string;
   readonly gate_notify_primary_relaxed_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly gate_notify_reminder_owner: (params: { readonly sha7: string | number }, opts?: I18nOptions) => string;
+  readonly gate_notify_reminder_plan: (params: { readonly sha7: string | number }, opts?: I18nOptions) => string;
+  readonly gate_notify_reminder_unreviewed: (params: { readonly sha7: string | number }, opts?: I18nOptions) => string;
+  readonly gate_notify_review_reminder_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly gate_policy_err_default_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly gate_policy_err_delegation_conflict: (params: { readonly detail: string | number; readonly path: string | number }, opts?: I18nOptions) => string;
   readonly gate_policy_err_forbidden_repo_keys: (params: { readonly keys: string | number; readonly path: string | number }, opts?: I18nOptions) => string;

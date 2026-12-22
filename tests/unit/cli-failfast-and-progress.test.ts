@@ -15,7 +15,7 @@ import type { OrcaPort } from "../../src/ports/orca.js";
 let tplRepo: GitRepoTemplate | null = null;
 afterAll(() => { if (tplRepo) { tplRepo.cleanup(); tplRepo = null; } });
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-const noopForge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: true, manualSteps: [] }), getPullRequest: async () => null };
+const noopForge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
 const createGitRepo = (): string => {
   if (!tplRepo) {
     tplRepo = createGitRepoTemplate({

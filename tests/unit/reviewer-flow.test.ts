@@ -1806,12 +1806,13 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       });
       expect((await runCli(["why", "HEAD"], ctx)).output.data).toMatchObject({ headSha: sha2, status: "pass", round: 2 });
       expect((await runCli(["why", String(old.output.data?.["caseId"])], ctx)).output.data).toMatchObject({ status: "pass", round: 2 });
-      for (const [sha, exit] of [[sha1, 1], [sha2, 0]] as const) {
+      for (const [sha, reminded] of [[sha1, true], [sha2, false]] as const) {
         const stdinText = `refs/heads/feat/bug ${sha} refs/heads/feat/bug ${"0".repeat(40)}\n`;
         const push = await runCli(["check-push", "--stdin"], { ...ctx, stdinText });
-        expect(push.exitCode).toBe(exit);
-        if (exit === 1) {
-          expect(push.output.error?.next_command).toBe("git rev-parse HEAD");
+        expect(push.exitCode).toBe(0);
+        expect("reminders" in push.output.data!).toBe(reminded);
+        if (reminded) {
+          expect(push.output.data?.["reminders"]).toMatchObject([{ headSha: sha, nextCommand: "git rev-parse HEAD" }]);
           expect(push.plainText).toContain(sha);
         }
       }
@@ -2151,7 +2152,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           }
           return { ok: true };
         },
-        requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const checkPushCarry = await runCli(["check-push", "--json"], {

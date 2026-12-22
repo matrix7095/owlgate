@@ -1,6 +1,6 @@
 # OwlGate architecture
 
-OwlGate selects a review policy and records the outcome. Orca runs the reviewer and Oracle sessions. The Git hosting platform enforces the required `owlgate/review` commit status when branch protection requires it. A generic Git remote relies on the local pre-push hook.
+OwlGate selects a review policy and records the outcome. Orca runs the reviewer and Oracle sessions. The local push checks only remind. A Git host enforces the `owlgate/review` commit status only if its owner requires it.
 
 ## Where to make a change
 
@@ -20,7 +20,7 @@ Each layer can import from its own row and the rows below it. The kernel cannot 
 2. **Plan**. `owlgate oracle plan <file>` records the plan hash and each Oracle response. At the configured round limit, unresolved items can become advisory watchpoints. The stored round distinguishes the original decision from the effective approval. See `src/apps/cli/commands/oracle-cmd.ts`.
 3. **Review**. `owlgate review` checks the worktree and selects a base commit. The reviewer uses the committed changes and trusted policy inputs. OwlGate can reuse a previous pass if the checks in `src/apps/shared/clean-sync.ts` succeed. For a new review it prepares a specification, dispatches through Orca and validates the returned conclusion. See `src/apps/cli/commands/review-cmd.ts` and `src/apps/cli/commands/review-helpers.ts`.
 4. **Resolve**. A blocking finding can lead to a follow-up review, a dispute or Oracle arbitration. The current case can change after a round ends. Compare `owlgate why HEAD` with `owlgate why <case_id>` when investigating a mismatch.
-5. **Push**. Git sends ref updates to `owlgate check-push --stdin`. The local gate evaluates each applicable target. The platform separately checks the status on the pushed commit. Inspect the returned `forgeStatus` when a local pass has no corresponding platform status. See `src/apps/cli/commands/check-push-cmd.ts`.
+5. **Push**. Git sends ref updates to `owlgate check-push --stdin`. The local check evaluates each target, prints a reminder for each unreviewed one and lets the push continue. The platform separately checks the status on the pushed commit. Inspect the returned `forgeStatus` when a local pass has no corresponding platform status. See `src/apps/cli/commands/check-push-cmd.ts`.
 
 ## State and execution boundaries
 

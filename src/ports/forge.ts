@@ -15,11 +15,6 @@ export interface CommitStatusResult {
   readonly message?: string;
 }
 
-export interface RequireStatusResult {
-  readonly configured: boolean;
-  readonly manualSteps: readonly string[];
-}
-
 export interface PullRequestInfo {
   readonly number: string;
   readonly headSha: string;
@@ -41,6 +36,5 @@ export interface ForgePort {
   inspectRequiredStatus?(context: string): Promise<RequiredStatusInspection>;
   readonly kind: ForgeKind;
   setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
-  requireStatus(branch: string, context: string): Promise<RequireStatusResult>;
   getPullRequest(prRef: string): Promise<PullRequestInfo | null>;
 }

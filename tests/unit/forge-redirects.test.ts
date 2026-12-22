@@ -69,32 +69,4 @@ describe("forge requests with a token follow redirects only within the same orig
     expect(await port.getPullRequest("7")).toBeNull();
     expect(apiSeen.length).toBe(6);
   });
-
-  it("does not send the branch-protection PATCH to another origin", async () => {
-    apiHandler = (req, res) => req.method === "PATCH"
-      ? redirect(res, 307, `${other.origin}/steal`)
-      : json(res, 200, { strict: false, checks: [{ context: "ci", app_id: 15368 }] });
-    const port = new GitHubForgePort({ repo: "o/r", apiBaseUrl: api.origin, token: "secret-github" });
-    const result = await port.requireStatus("main", "owlgate/review");
-    expect(result.configured).toBe(false);
-    expect(result.manualSteps.length).toBeGreaterThan(0);
-    expect(otherSeen).toEqual([]);
-  });
-
-  it("does not turn the PATCH into a GET on a 302", async () => {
-    apiHandler = (req, res) => req.method === "PATCH" ? redirect(res, 302, "/elsewhere") : json(res, 200, { strict: true, contexts: [] });
-    const port = new GitHubForgePort({ repo: "o/r", apiBaseUrl: api.origin, token: "t" });
-    expect((await port.requireStatus("main", "owlgate/review")).configured).toBe(false);
-    expect(apiSeen.map((s) => s.method)).toEqual(["GET", "PATCH"]);
-  });
-
-  it("follows a same-origin 307 for the PATCH and keeps the method", async () => {
-    apiHandler = (req, res) => {
-      if (req.method === "GET") return json(res, 200, { strict: true, contexts: [] });
-      return req.url?.startsWith("/moved") ? json(res, 200, {}) : redirect(res, 307, "/moved");
-    };
-    const port = new GitHubForgePort({ repo: "o/r", apiBaseUrl: api.origin, token: "t" });
-    expect((await port.requireStatus("main", "owlgate/review")).configured).toBe(true);
-    expect(apiSeen.map((s) => s.method)).toEqual(["GET", "PATCH", "PATCH"]);
-  });
 });

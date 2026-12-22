@@ -126,7 +126,6 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
         statuses.push(s);
         return { ok: true };
       },
-      requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
 
@@ -678,7 +677,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
 
@@ -1006,7 +1004,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
 
@@ -1464,7 +1461,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const fakeForge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true, state: "success", context: "owlgate/review" }),
-        requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
       const ctx = {

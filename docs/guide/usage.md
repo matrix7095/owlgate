@@ -37,7 +37,7 @@ The skill ships with the CLI (4.10 or later) and follows its version. A copy tha
 
 Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval.
 
-**Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
+**Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, and installs a pre-push reminder. It does not change branch rules. Get the repository owner's authorization first.
 
 ```bash
 # Once per repository
@@ -54,7 +54,7 @@ owlgate why HEAD
 
 On `BLOCK`, fix the reported issue, commit and repeat the review. On `PASS`, check the status for the exact commit on your Git host. Orca runs the agents. Your [Git host](./forges.md) enforces required checks and controls merging.
 
-On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. An incomplete check or a missing requirement produces a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
+On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. OwlGate does not require it. A requirement that cannot be fully verified produces a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
 
 ## Give your agent a starting point
 
@@ -127,7 +127,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 
 | Command | Description |
 |---|---|
-| `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status, report the Project Scope status |
+| `owlgate init` | Create `.owlgate/policy.yaml`, install the `pre-push` reminder, report the Project Scope status |
 | `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | Publish a missing status for a verified PASS on this exact clean commit and base. Never starts a review. |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
@@ -143,7 +143,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id>` | Review a delegated choice. See `owlgate decide-review --help` for actions. |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
-| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
+| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint. Reminds about unreviewed refs and exits 0 |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
 | `owlgate guidance install\|uninstall\|on\|off\|status` | Set up the OwlGate skill and non-blocking session reminders per agent (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
@@ -173,7 +173,7 @@ Preconditions such as `--timeout`, missing input files, Git repository detection
   ```bash
   owlgate review --skip --reason "<reason>"
   ```
-- If `.owlgate/policy.yaml` has a syntax/schema error (other than a retired key), `git push` is **not** blocked; Orca notifies you to fix the config.
+- If `.owlgate/policy.yaml` has a syntax/schema error, `git push` is **not** blocked; Orca notifies you to fix the config.
 
 For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the matching round. An earlier commit can show `block` while `caseStatus` is now `pass`. Missing verdicts show `unknown`. For skipped rounds, `policySkip` identifies policy skips. Query by case ID for current status. Check `source` for a policy preview when no record matches.
 
@@ -204,7 +204,7 @@ For a case whose latest round ended with an Orca dispatch ID, `owlgate why <case
 
 The default window is 100 cases. Use `--limit 500` for a larger window or `owlgate status --all --attention --limit all` to scan every case across local repositories. Full scans can take more time and memory. The summary still shows one result per worktree. Among active requests with the same attention verdict, the newest takes priority. JSON includes `limit` (a positive integer or `"all"`) and `hasMore` for omitted older cases.
 
-Both views are read-only. They skip badges, policy scripts, model discovery, transcripts, diff statistics and 30-day reports. Use `--all` outside a checkout. An explicitly invalid `--repo-root` always fails in these views. Add `--json` for structured rows. Use the original status command for `--compact` or `--include-policy`. A recorded verdict describes history. The push gate still evaluates the commit being pushed.
+Both views are read-only. They skip badges, policy scripts, model discovery, transcripts, diff statistics and 30-day reports. Use `--all` outside a checkout. An explicitly invalid `--repo-root` always fails in these views. Add `--json` for structured rows. Use the original status command for `--compact` or `--include-policy`. A recorded verdict describes history. The push check still evaluates the commit being pushed.
 
 The panel uses the same attention filter on the project and host lists. Its totals still cover the full scope. Open a worktree and use Back to return to the filtered list.
 
@@ -367,7 +367,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` and clean up hooks and branch protection:
    - If the repository uses **Lefthook** (`lefthook.yml`), remove only the `owlgate` (`run: owlgate check-push --stdin`) command entry under `pre-push:` while keeping your other hooks intact (and re-run `lefthook install` if needed).
    - Otherwise, remove `.git/hooks/pre-push` only if it invokes `owlgate check-push` (or remove only the `owlgate` line if you share the hook with other checks).
-   - If you are retiring OwlGate completely on the repository and `owlgate init` configured `owlgate/review` as a required branch-protection status check, remove `owlgate/review` from the default branch's required status checks in your Git forge (GitHub / GitLab / Gitea) so pull requests are not blocked waiting for it.
+   - If you are retiring OwlGate completely on the repository and `owlgate/review` is a required branch-protection status check, remove `owlgate/review` from the default branch's required status checks in your Git forge (GitHub / GitLab / Gitea) so pull requests are not blocked waiting for it.
 
 </details>
 
