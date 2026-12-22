@@ -34,7 +34,7 @@ Then, in your repository, ask your agent: *Use the owlgate skill to set up OwlGa
 Pinned release:
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.13.0.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.13.1.tar.gz
 ```
 
 ## Learn more

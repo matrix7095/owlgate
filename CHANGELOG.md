@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.13.1
+
+### Patch Changes
+
+- 8d2b5cc: Read Orca CLI output more carefully: one malformed entry no longer empties the agent or model list, and an error message with Chinese text no longer shows broken characters when it arrives in pieces.
+- dea4b62: Plan sections after a one-line triple-backtick code span, including `## Owner decision`, are no longer missed, and headings such as `C#` keep their `#`. Findings Oracle already overruled stay overruled when the reviewer wrote the file as `./path` or an absolute path. Diffs and author notes can no longer close their own quoted block in a review prompt.
+- db8bd75: Handle repositories in Git's SHA-256 format: the push check lets branch deletions through and applies skip rules to new branches, and delegated decisions accept and roll back full 64-character commits.
+
 ## 4.13.0
 
 ### Minor Changes
