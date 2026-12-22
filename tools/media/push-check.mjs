@@ -9,7 +9,7 @@ const COPY = {
     cards: [
       { head: "Reviewed commit", body: ["The last review of this", "commit passed."], outcome: "Pushes quietly" },
       { head: "Not reviewed yet", body: ["One reminder for each", "branch you push."], outcome: "Pushes, with a reminder" },
-      { head: "Agent force-pushes main", body: ["A safety red line,", "not a review rule."], outcome: "Denied" },
+      { head: "Force-push to main", body: ["By an agent: a safety red line,", "not a review rule."], outcome: "Denied" },
     ],
     footer: "Want a hard stop? Require owlgate/review on your Git host. A missing review still shows in the panel and the commit status.",
   },
