@@ -43,7 +43,6 @@ const pill = (x, cy, label, color, lang, { anchor = "end" } = {}) => {
     ${text(left + w / 2, cy + 5.5, label, { size, weight: 700, fill: color, anchor: "middle", family: fontFor(lang) })}`;
 };
 
-// A real case: PR #178, plan-91430eca and rev-8105e16b. Keep the steps and verdicts as recorded.
 const REVIEW = {
   en: {
     counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Gate timeline",
@@ -102,7 +101,7 @@ function reviewFrame(lang, stepIndex, progress) {
     const row = c.rows[rowIndex], y = 190 + slot * 98, done = state[rowIndex] === 1, tone = done ? row.tone : DIM;
     right += `<circle cx="${x0 + 40}" cy="${y}" r="${done ? 8 : 6}" fill="${done ? tone : "#232A36"}" stroke="${tone}" stroke-width="2"/>
       ${T(x0 + 64, y + 7, row.label, { size: 21, weight: 700, fill: done ? INK.title : DIM })}
-      ${T(x0 + 64, y + 36, done ? row.note : row.by, { size: 16, fill: done ? INK.body : DIM, family: done && row.note.endsWith(".md") ? MONO : fontFor(lang) })}
+      ${T(x0 + 64, y + 36, done ? row.note : row.by, { size: 16, fill: done ? INK.body : DIM })}
       ${done ? pill(x0 + cw - 28, y, row.verdict, row.tone, lang) : T(x0 + cw - 44, y + 7, "—", { size: 20, fill: DIM, anchor: "middle" })}`;
   });
   return svg(W, H, `${ground(W, H)}${topBar(W, lang, { context: "PR #178", contextIcon: "branch", counter: c.counter(stepIndex + 1), progress })}${left}${right}`);

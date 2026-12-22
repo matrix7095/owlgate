@@ -32,7 +32,7 @@ Delegation covers only the repository and the hours you grant, then stops; high-
 
 Needs Node.js 24+ and Orca 1.4.292+ with a coding agent.
 
-1. Run `orca plugin install matrix7095/owlgate`. Orca lists the access OwlGate asks for and prints the command that approves it.
+1. Run `orca plugin install matrix7095/owlgate`. Orca shows the source, the access OwlGate asks for and a fingerprint. If you trust it, run the approval command Orca prints.
 2. Press `Mod+Alt+G` to open OwlGate. Press **Install CLI** if the panel asks for it, then **Install all** under **Settings → Host & System → Agent Setup**.
 3. In your repository, ask your agent: *Use the owlgate skill to set up OwlGate in this project.* Prefer the commands? Run `owlgate init`, commit, then `owlgate review`.
 

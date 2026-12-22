@@ -3,12 +3,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { backdrop, glow, INK, owlMark, text } from "./owl.mjs";
 
-// Plugin page screenshots: 1600 x 1000, English. Each one frames a real panel image from docs/media (drawn by
-// `pnpm run panel:update`), because Orca needs landscape screenshots and the panel is a narrow column.
+// Plugin page screenshots: 1600 x 1000, English (see docs/design/identity.md).
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const FOOTER = 84; // the panel footer shows a version number, which catalog images leave out
+const FOOTER = 84;
 const SHOTS = {
-  review: { panel: "fix", title: ["See what the", "reviewer caught"], body: ["Each finding names the file,", "the line and what a fix must do."] },
+  review: { panel: "fix", title: ["See what the", "reviewer caught"], body: ["See where these issues are", "and what a fix must do."] },
   attention: { panel: "attention", title: ["See only what", "needs you"], body: ["Filter every worktree on the host", "down to the ones waiting for you."] },
   delegation: { panel: "lease", title: ["Set limits", "before you leave"], body: ["Choose the hours and the repository.", "High-risk decisions still wait for you."] },
 };
