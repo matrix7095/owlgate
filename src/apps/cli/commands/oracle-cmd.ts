@@ -42,7 +42,7 @@ import type { ReviewRecovery } from "./review-recovery.js";
 import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadPromptTemplate,
-  makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
+  makeCaseRecord, mergeFindings, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
@@ -59,25 +59,6 @@ function sameFamilySuffix(oracleMode: string, pick: { readonly family: string; r
 }
 
 const toPriorPlan = (f: FindingRecord): PriorPlanFindingContext => ({ id: f.findingId, severity: f.severity, section: f.file, claim: f.claim, acceptanceCriteria: f.acceptanceCriteria ?? null });
-
-function mergePlanFindings(stored: readonly FindingRecord[], caseId: string, round: number, c: OracleConclusion, cleanApprove: boolean): readonly FindingRecord[] {
-  const byId = new Map(stored.map((f) => [f.findingId, f])), changed = new Map<string, FindingRecord>();
-  const put = (f: FindingRecord) => { byId.set(f.findingId, f); changed.set(f.findingId, f); };
-  for (const id of c.resolved_prior_ids ?? []) {
-    const prev = byId.get(id);
-    if (prev) put({ ...prev, lastRound: round, status: "resolved" });
-  }
-  for (const f of c.findings ?? []) {
-    const prev = byId.get(f.id);
-    put({
-      caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round, severity: f.severity, file: f.section, line: null,
-      claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null, rubricId: f.rubric_id ?? prev?.rubricId ?? null,
-      status: "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
-    });
-  }
-  if (cleanApprove) for (const prev of [...byId.values()]) if (prev.status === "open" && prev.severity === "blocker") put({ ...prev, lastRound: round, status: "resolved" });
-  return [...changed.values()];
-}
 
 function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): ReadonlySet<string> {
   const hashes = new Set<string>(priorCase.planHash ? [priorCase.planHash] : []);
@@ -125,6 +106,12 @@ async function dispatchOracleSession(input: {
   }).catch(() => {});
 
   let badgeHandled = false;
+  const settleBadge = async (outcome: "clear" | "human", guard: { readonly validWhileCaseStatus?: string; readonly validWhileCaseUpdatedAt?: string } = {}) => {
+    badgeHandled = true;
+    await settleWorktreeBadge(input.store, input.orca, {
+      repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId, outcome, round, ...guard,
+    }).catch(() => {});
+  };
   try {
     const session = await runWorkerSessionLoop<OracleConclusion>({
       orca: input.orca, startWorker: async (req) => await input.orca.workerStart(req), store: input.store,
@@ -143,42 +130,25 @@ async function dispatchOracleSession(input: {
 
     const endIso = new Date().toISOString();
     if (!session.ok) {
-      if (session.kind === "dispatch_failed") {
+      const timeout = { status: "error" as const, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
+      if (session.kind === "dispatch_failed" || session.kind === "budget_exhausted") {
         persistFail("error", endIso);
-        await settleWorktreeBadge(input.store, input.orca, {
-          repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-          outcome: "clear", round,
-        }).catch(() => {});
-        badgeHandled = true;
-        return { ok: false, exitCode: 10, code: "ORCA_DISPATCH_FAILED", message: session.errorMessage ?? `Failed to start Oracle worker (${session.notes.join("; ")})` };
-      }
-      if (session.kind === "budget_exhausted") {
-        persistFail("error", endIso);
-        await settleWorktreeBadge(input.store, input.orca, {
-          repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-          outcome: "clear", round,
-        }).catch(() => {});
-        badgeHandled = true;
-        return { ok: false, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
+        await settleBadge("clear");
+        return session.kind === "budget_exhausted" ? { ok: false, exitCode: 10, code: timeout.code, message: timeout.message }
+          : { ok: false, exitCode: 10, code: "ORCA_DISPATCH_FAILED", message: session.errorMessage ?? `Failed to start Oracle worker (${session.notes.join("; ")})` };
       }
       const fail = {
         worker_failed: { status: "error" as const, exitCode: 10, code: "ORCA_WORKER_FAILED", message: session.kind === "worker_failed" ? `Oracle ${session.failure} in Orca.` : "" },
         tampered: { status: "tampered" as const, exitCode: 5, code: "WORKTREE_TAMPERED", message: "Worktree changed during Oracle run." },
-        timeout: { status: "error" as const, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` },
+        timeout,
         question: { status: "human" as const, exitCode: 3, code: "ORACLE_QUESTION", message: `Oracle asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}` },
         invalid: { status: "human" as const, exitCode: 3, code: "INVALID_ORACLE_CONCLUSION", message: `Oracle conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}` },
       }[session.kind];
       const owned = persistFail(fail.status, endIso, { ...session.roundRecord, endedAt: endIso,
         ...(session.kind === "worker_failed" ? { reason: `${session.roundRecord.reason} [${fail.message}]` } : {}) });
       if (!owned) input.store.closeRound(session.roundRecord, " [superseded]");
-      await settleWorktreeBadge(input.store, input.orca, {
-        repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-        outcome: fail.status === "human" ? "human" : "clear", round,
-        ...(fail.status === "human" && input.restoreOnFailure
-          ? { validWhileCaseStatus: input.restoreOnFailure.status, validWhileCaseUpdatedAt: endIso }
-          : {}),
-      }).catch(() => {});
-      badgeHandled = true;
+      await settleBadge(fail.status === "human" ? "human" : "clear", fail.status === "human" && input.restoreOnFailure
+        ? { validWhileCaseStatus: input.restoreOnFailure.status, validWhileCaseUpdatedAt: endIso } : {});
       await teardownAndDrainWorker(input.orca, {
         dispatchIds: session.ownedDispatchIds, activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle,
         settled: session.kind === "invalid" || session.kind === "worker_failed", runId: session.runId, fromTerminal: input.fromTerminal,
@@ -197,12 +167,7 @@ async function dispatchOracleSession(input: {
     badgeHandled = true;
     return { ok: true, running, ...(session.recoveredFrom ? { recoveredFrom: session.recoveredFrom } : {}), conclusion: session.conclusion, terminalHandle: session.terminalHandle, sessionId: session.sessionId, roundRecord: completedRound };
   } finally {
-    if (!badgeHandled) {
-      await settleWorktreeBadge(input.store, input.orca, {
-        repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-        outcome: "clear", round,
-      }).catch(() => {});
-    }
+    if (!badgeHandled) await settleBadge("clear");
   }
 }
 
@@ -691,7 +656,10 @@ export async function handleOracle(
         : [];
 
       const endIso = new Date().toISOString();
-      const saved = store.commitCase({ expected: dispatched.running, findings: mergePlanFindings(store.listFindings(caseId), caseId, round, conclusion, oracleApproved && !softLanded),
+      const stored = store.listFindings(caseId), stillOpen = oracleApproved && !softLanded ? stored.filter((f) => f.status === "open" && f.severity === "blocker") : [];
+      const planFindings = mergeFindings(stored, caseId, round, [...(conclusion.resolved_prior_ids ?? []), ...stillOpen.map((f) => f.findingId)],
+        findings.map((f) => ({ ...f, file: f.section, line: null })));
+      const saved = store.commitCase({ expected: dispatched.running, findings: planFindings,
         next: { ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : "revise", round, updatedAt: endIso }, round: {
         ...dispatched.roundRecord, endedAt: endIso,
         result: encodeRoundResult({

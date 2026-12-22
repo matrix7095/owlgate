@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { withProjectScope } from "./project-scope.js";
+import type { ReviewerFinding } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
   MODEL_CATALOG_FALLBACK_MAX_AGE_MS, readModelCatalogCache, writeModelCatalogCache, type CachedAgentCatalog,
@@ -32,7 +33,7 @@ import { inferAuthorFamily, type AvailableModel, type ChangedFileStat, type Mode
 import { resolveModelQuotaFromSnapshots } from "../../../kernel/quota.js";
 import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
 import type { OrcaModelListOutcome, OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
-import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
+import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import type { CliRuntimeContext } from "../context.js";
 
 import { waitingProgress } from "./review-output.js";
@@ -560,6 +561,29 @@ export type WorkerSessionResult<TConclusion> =
   | (SessionBase & { readonly ok: false; readonly kind: "worker_failed"; readonly failure: string })
   | (SessionBase & { readonly ok: false; readonly kind: "question"; readonly questionBody: string })
   | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
+
+/** The findings one conclusion adds or changes. Oracle rulings stand: overruled stays closed and upheld stays open. */
+export function mergeFindings(stored: readonly FindingRecord[], caseId: string, round: number, resolvedIds: readonly string[],
+  found: readonly Pick<ReviewerFinding, "id" | "severity" | "file" | "line" | "claim" | "acceptance_criteria" | "rubric_id">[]): readonly FindingRecord[] {
+  const byId = new Map(stored.map((f) => [f.findingId, f])), changed = new Map<string, FindingRecord>();
+  const put = (f: FindingRecord) => { byId.set(f.findingId, f); changed.set(f.findingId, f); };
+  for (const id of resolvedIds) {
+    const prev = byId.get(id);
+    if (prev && prev.status !== "overruled") put({ ...prev, lastRound: round, status: "resolved" });
+  }
+  for (const f of found) {
+    const prev = byId.get(f.id);
+    if (prev?.status === "overruled") continue;
+    put({
+      caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round,
+      severity: prev?.status === "upheld" && prev.severity === "blocker" ? "blocker" : f.severity,
+      file: f.file, line: f.line, claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null,
+      rubricId: f.rubric_id ?? prev?.rubricId ?? null,
+      status: prev?.status === "upheld" ? "upheld" : "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
+    });
+  }
+  return [...changed.values()];
+}
 
 export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly timing?: ReviewTiming;

@@ -144,6 +144,10 @@ export interface CaseChange {
   readonly findings?: readonly FindingRecord[];
 }
 
+/** A case row is identified by its round, status and update time. Two missing rows are the same version. */
+const sameVersion = (a: CaseRecord | null | undefined, b: CaseRecord | null | undefined): boolean =>
+  a?.caseId === b?.caseId && a?.round === b?.round && a?.status === b?.status && a?.updatedAt === b?.updatedAt;
+
 export class SqliteV1Store implements StorePort {
   private static readonly MAX_STMT_CACHE = 64;
   readonly db: DatabaseSync;
@@ -167,10 +171,16 @@ export class SqliteV1Store implements StorePort {
       }
     }
     this.queryRunner = {
-      exec: (sql) => this.db.exec(sql), getCached: (sql, ...p) => this.getRow(sql, ...p),
+      transaction: (run, begin) => this.transaction(run, begin), getCached: (sql, ...p) => this.getRow(sql, ...p),
       allCached: (sql, ...p) => this.allRows(sql, ...p), runCached: (sql, ...p) => this.runCached(sql, ...p),
       allDirect: (sql, ...p) => this.db.prepare(sql).all(...p) as RowObj[],
     };
+  }
+
+  private transaction<T>(run: () => T, begin: "BEGIN" | "BEGIN IMMEDIATE" = "BEGIN IMMEDIATE"): T {
+    this.db.exec(begin);
+    try { const result = run(); this.db.exec("COMMIT"); return result; }
+    catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
   }
 
   private ensureColumn(table: "rounds" | "findings", column: string, definition: string): void {
@@ -202,9 +212,8 @@ export class SqliteV1Store implements StorePort {
     const { caseId, round, updatedAt, previous } = JSON.parse(value) as
       Pick<CaseRecord, "caseId" | "round" | "updatedAt"> & { previous?: CaseRecord };
     const endIso = new Date().toISOString();
-    let recovered: RecoveredInterruptedRound | null = null;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    return this.transaction(() => {
+      let recovered: RecoveredInterruptedRound | null = null;
       if (this.getSetting(key) === value) {
         const changed = this.db.prepare("UPDATE cases SET status='error', updated_at=? WHERE case_id=? AND round=? AND status='running' AND updated_at=?")
           .run(endIso, caseId, round, updatedAt).changes;
@@ -226,9 +235,8 @@ export class SqliteV1Store implements StorePort {
         }
         this.deleteSetting(key);
       }
-      this.db.exec("COMMIT");
       return recovered;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    });
   }
 
   recordWorkerCheck(caseId: string, round: number, at: number): void {
@@ -271,31 +279,32 @@ export class SqliteV1Store implements StorePort {
     return recovered;
   }
 
-  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): string | undefined {
-    const { caseId, round, updatedAt } = record;
-    const key = "round-owner:" + caseId;
-    const agentKey = opts?.agent?.trim().toLowerCase() || null;
-    let value: string;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (record.kind === "plan" && record.planPath) {
-        const path = normalizeWorktreePath(record.planPath);
-        const active = this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" })
-          .find(c => c.branch === record.branch && c.planPath && normalizeWorktreePath(c.planPath) === path);
-        if (active) {
-          this.db.exec("COMMIT");
-          return active.caseId;
-        }
-      }
+  /** Opens a round: marks the case running and records this process as its owner, unless `refuse` finds a reason not to. */
+  private claimCase<T>(record: CaseRecord, agent: string | null, refuse: () => T | null): T | null {
+    const { caseId, round, updatedAt } = record, key = "round-owner:" + caseId;
+    let value = "";
+    const refused = this.transaction(() => {
+      const reason = refuse();
+      if (reason) return reason;
       const previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agentKey ? { agent: agentKey } : {}), previous });
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agent ? { agent } : {}), previous });
       this.upsertCase(record);
       this.setSetting(key, value);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+      return null;
+    });
+    if (refused) return refused;
     if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
     this.ownedRounds.set(key, value);
-    return undefined;
+    return null;
+  }
+
+  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): string | undefined {
+    return this.claimCase(record, opts?.agent?.trim().toLowerCase() || null, () => {
+      if (record.kind !== "plan" || !record.planPath) return null;
+      const path = normalizeWorktreePath(record.planPath);
+      return this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" })
+        .find(c => c.branch === record.branch && c.planPath && normalizeWorktreePath(c.planPath) === path)?.caseId ?? null;
+    }) ?? undefined;
   }
 
   countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> {
@@ -329,43 +338,19 @@ export class SqliteV1Store implements StorePort {
     record: CaseRecord,
     opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string; readonly observed?: CaseRecord | null },
   ): { readonly acquired: true } | { readonly acquired: false; readonly activeCount: number; readonly limit: number; readonly busyCaseId?: string; readonly changedCaseId?: string } {
-    const { caseId, round, updatedAt } = record;
-    const key = "round-owner:" + caseId;
-    const agentKey = opts.agent.trim().toLowerCase();
-    const limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent));
-    let value: string;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
+    const agent = opts.agent.trim().toLowerCase(), limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent));
+    return this.claimCase(record, agent, () => {
+      const activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, record.caseId).get(agent) ?? 0;
+      const full = { acquired: false as const, activeCount, limit };
       if (record.kind === "review" && record.repo && record.branch && record.worktreePath) {
-        const busy = this.findLatestCase({ kind: "review", repo: record.repo, branch: record.branch,
-          worktreePath: record.worktreePath, status: "running", sinceIso: opts.freshCutoffIso });
-        if (busy) {
-          this.db.exec("COMMIT");
-          return { acquired: false, activeCount, limit, busyCaseId: busy.caseId };
-        }
-        if (opts.observed !== undefined) {
-          const latest = this.findLatestCase({ kind: "review", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath });
-          if (latest && (latest.caseId !== opts.observed?.caseId || latest.round !== opts.observed.round ||
-              latest.status !== opts.observed.status || latest.updatedAt !== opts.observed.updatedAt)) {
-            this.db.exec("COMMIT");
-            return { acquired: false, activeCount, limit, changedCaseId: latest.caseId };
-          }
-        }
+        const same = { kind: "review", repo: record.repo, branch: record.branch, worktreePath: record.worktreePath } as const;
+        const busy = this.findLatestCase({ ...same, status: "running", sinceIso: opts.freshCutoffIso });
+        if (busy) return { ...full, busyCaseId: busy.caseId };
+        const latest = opts.observed === undefined ? null : this.findLatestCase(same);
+        if (latest && !sameVersion(latest, opts.observed)) return { ...full, changedCaseId: latest.caseId };
       }
-      if (activeCount >= limit) {
-        this.db.exec("COMMIT");
-        return { acquired: false, activeCount, limit };
-      }
-      const previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, agent: agentKey, previous });
-      this.upsertCase(record);
-      this.setSetting(key, value);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
-    if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
-    this.ownedRounds.set(key, value);
-    return { acquired: true };
+      return activeCount >= limit ? full : null;
+    }) ?? { acquired: true };
   }
 
   upsertCase(r: CaseRecord): void {
@@ -379,10 +364,7 @@ export class SqliteV1Store implements StorePort {
   }
 
   /** True while the stored case is still the one the caller last read or wrote. */
-  isCaseUnchanged(expected: CaseRecord): boolean {
-    const current = this.getCase(expected.caseId);
-    return Boolean(current && current.round === expected.round && current.status === expected.status && current.updatedAt === expected.updatedAt);
-  }
+  isCaseUnchanged(expected: CaseRecord): boolean { return sameVersion(this.getCase(expected.caseId), expected); }
 
   /**
    * The one way for a command to change a case (ADR-0022). The case, its round and its findings are written
@@ -390,18 +372,14 @@ export class SqliteV1Store implements StorePort {
    * Any process may call it, and repeating a call that was already saved changes nothing and returns true.
    */
   commitCase({ expected, next, round, findings = [] }: CaseChange): boolean {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const unchanged = expected ? this.isCaseUnchanged(expected) : !this.getCase(next.caseId);
-      if (unchanged) {
-        this.upsertCase(next);
-        if (round) this.upsertRound(round);
-        for (const finding of findings) this.upsertFinding(finding);
-      }
-      const saved = unchanged || this.isCaseUnchanged(next);
-      this.db.exec("COMMIT");
-      return saved;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    return this.transaction(() => {
+      const current = this.getCase(next.caseId);
+      if (!sameVersion(current, expected)) return sameVersion(current, next);
+      this.upsertCase(next);
+      if (round) this.upsertRound(round);
+      for (const finding of findings) this.upsertFinding(finding);
+      return true;
+    });
   }
 
   /** Closes a round that will never get a result. Leaves a round that ended, or that another run started, alone. */
@@ -436,8 +414,7 @@ export class SqliteV1Store implements StorePort {
   }
 
   readStatusWindow(repo: string | null | undefined, limit: number | "all") {
-    this.db.exec("BEGIN");
-    try {
+    return this.transaction(() => {
       const sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`;
       const rows = this.db.prepare(sql).all(...(repo ? [repo] : []), limit === "all" ? -1 : limit + 1) as RowObj[];
       const hasMore = limit !== "all" && rows.length > limit;
@@ -454,9 +431,8 @@ export class SqliteV1Store implements StorePort {
         for (const row of this.db.prepare(`SELECT * FROM rounds ${filter} ORDER BY case_id, round`).all(...ids) as RowObj[]) { const round = mapRoundRow(row); byId.get(round.caseId)!.rounds.push(round); }
         for (const row of this.db.prepare(`SELECT * FROM findings ${filter} ORDER BY case_id, finding_id`).all(...ids) as RowObj[]) { const finding = mapFindingRow(row); byId.get(finding.caseId)!.findings.push(finding); }
       }
-      this.db.exec("COMMIT");
       return { entries, hasMore };
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    }, "BEGIN");
   }
 
   findByShaOrCaseId(ref: string) {

@@ -105,6 +105,23 @@ describe("a command that finishes late does not overwrite a newer result", () =>
     expect((await runCli(["check-push", "--json"], ctx)).output.data?.["reason"]).not.toBe("unreviewed_head");
   });
 
+  it("keeps an owner skip made just before the reviewer's verdict arrives", async () => {
+    const { ctx, statuses } = harness({
+      onStart: async () => {
+        expect((await runCli(["review", "--skip", "--reason", "owner decision", "--json"], ctx)).exitCode).toBe(0);
+        return verdict(true);
+      },
+    });
+    const review = await runCli(["review", "--json"], ctx);
+    expect(review.output.error?.code).toBe("REVIEW_CHANGED");
+    const caseId = String(review.output.error?.details?.["caseId"]);
+    readStore((store) => {
+      expect(store.getCase(caseId)?.status).toBe("skipped");
+      expect(store.listFindings(caseId)).toEqual([]);
+    });
+    expect(statuses.at(-1)?.state).toBe("success");
+  });
+
   it("keeps a newer review round that passed while arbitration was running", async () => {
     const { ctx, statuses } = harness({
       onStart: async (n) => {
