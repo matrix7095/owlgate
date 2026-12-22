@@ -75,15 +75,13 @@ export function allocateFreshId(baseId: string, round: number, usedIds: Set<stri
   return next;
 }
 
-export function restoreUnresolvedBlockers<TFinding extends { readonly id: string; readonly severity: string; readonly prior_id?: string | null }, TPrior extends { readonly id: string; readonly severity: string }>(
+export function restoreUnresolvedBlockers<TFinding extends { readonly id: string; readonly severity: string }, TPrior extends { readonly id: string; readonly severity: string }>(
   findings: readonly TFinding[], priorBlockers: readonly TPrior[], resolvedIds: ReadonlySet<string>, overruledIds: ReadonlySet<string> | null,
-  shouldRestore: boolean, matchByPriorId: boolean, buildFinding: (prior: TPrior) => TFinding,
+  shouldRestore: boolean, buildFinding: (prior: TPrior) => TFinding,
 ): TFinding[] {
   const effective = [...findings];
   if (!shouldRestore || effective.some((f) => f.severity === "blocker")) return effective;
-  const keptIds = new Set(effective.filter((f) => f.severity === "blocker").map((f) => f.id));
-  const keptPrior = matchByPriorId ? new Set(effective.filter((f) => f.severity === "blocker" && f.prior_id).map((f) => f.prior_id!)) : null;
-  const missing = priorBlockers.filter((b) => b.severity === "blocker" && !overruledIds?.has(b.id) && !resolvedIds.has(b.id) && !keptIds.has(b.id) && !keptPrior?.has(b.id));
+  const missing = priorBlockers.filter((b) => b.severity === "blocker" && !overruledIds?.has(b.id) && !resolvedIds.has(b.id));
   if (missing.length === 0) return effective;
   const missingIds = new Set(missing.map((b) => b.id));
   return [...effective.filter((f) => !missingIds.has(f.id)), ...missing.map(buildFinding)];
@@ -122,8 +120,11 @@ export const appendRetryErrorsSection = (lines: string[], retryErrors: readonly 
 export const appendJsonFormatSection = (lines: string[], intro: string, schemaExample: unknown, rulesLine?: string): void => {
   lines.push("", "## Required Conclusion JSON Format", intro, "```json", JSON.stringify(schemaExample, null, 2), "```", ...(rulesLine ? ["", rulesLine] : []));
 };
+/** The body cannot end its own block: marker look-alikes are escaped and the fence is longer than any backtick run inside. */
 export const appendUntrustedBlock = (lines: string[], heading: string, tag: string, body: string, fence?: string): void => {
-  lines.push("", heading, `<<<UNTRUSTED_${tag}>>>`, ...(fence ? [`\`\`\`${fence}`, body, "```"] : [body]), `<<<END_UNTRUSTED_${tag}>>>`);
+  const safe = body.replace(/<<<(?=(?:END_)?UNTRUSTED_)/g, "\\u003c<<");
+  const ticks = "`".repeat((safe.match(/`{3,}/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 3));
+  lines.push("", heading, `<<<UNTRUSTED_${tag}>>>`, ...(fence ? [`${ticks}${fence}`, safe, ticks] : [safe]), `<<<END_UNTRUSTED_${tag}>>>`);
 };
 export const hydratePriorPlanBlockerAcceptanceCriteria: (raw: unknown, priorOpenBlockers: readonly PriorPlanFindingContext[]) => unknown = hydrateBlockerAcceptanceCriteria;
 
@@ -151,8 +152,8 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
         if (c.compensation && c.compensation.kind === "command" && (!c.compensation.command || !c.compensation.command.trim())) {
           errors.push('compensation with kind "command" requires non-empty "command"');
         }
-        if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,40}$/i.test(c.compensation.base_sha.trim())) {
-          errors.push('compensation "base_sha" must be a valid git commit SHA (7-40 hex chars)');
+        if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,64}$/i.test(c.compensation.base_sha.trim())) {
+          errors.push('compensation "base_sha" must be a valid git commit SHA (7-64 hex chars)');
         }
       }
       if (c.result === "ESCALATE_HUMAN") validateOwnerQuestion(errors, c, context.validOptionIds, false);
@@ -181,29 +182,25 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
 export const normalizePlanSectionHeading = (raw: string): string =>
   raw.trim().replace(/^#{1,6}\s+/, "").replace(/\s+#+$/, "").replace(/\s+/g, " ").toLowerCase();
 
-function isClosingMarkdownFence(trimmedLine: string, ch: "`" | "~", minLen: number): boolean {
-  let run = 0;
-  while (run < trimmedLine.length && trimmedLine[run] === ch) run += 1;
-  return run >= minLen && trimmedLine.slice(run).trim().length === 0;
+/** The fence still open after `line`, or null. A one-line ```` ```code``` ```` span opens nothing, and a closing fence carries no text. */
+export function stepMarkdownFence(open: string | null, line: string): string | null {
+  const m = /^\s*(`{3,}|~{3,})([^]*)$/.exec(line), run = m?.[1] ?? "", rest = m?.[2] ?? "";
+  if (open) return run[0] === open[0] && run.length >= open.length && !rest.trim() ? null : open;
+  return run && !(run[0] === "`" && rest.includes("`")) ? run : null;
 }
 
 export function parsePlanMarkdownSections(markdown: string, maxLevel = 6): readonly PlanSection[] {
   const sections: PlanSection[] = [], stack: { level: number; norm: string }[] = [], counts = new Map<string, number>();
-  let fence: { char: "`" | "~"; len: number } | null = null;
+  let fence: string | null = null;
   let cur: { heading: string; norm: string; pathKey: string; lines: string[] } = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] };
   const flush = (): void => {
     if (cur.heading !== "(preamble)" || cur.lines.some((l) => l.trim())) sections.push({ level: stack.at(-1)?.level ?? 0, heading: cur.heading, normalizedHeading: cur.norm, pathKey: cur.pathKey, body: cur.lines.join("\n").trim() });
   };
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
-    const trimmed = line.trimStart();
-    if (!fence) {
-      const open = /^(`{3,}|~{3,})/.exec(trimmed);
-      if (open) { fence = { char: open[1]!.startsWith("~") ? "~" : "`", len: open[1]!.length }; cur.lines.push(line); continue; }
-    } else {
-      if (isClosingMarkdownFence(trimmed, fence.char, fence.len)) fence = null;
-      cur.lines.push(line); continue;
-    }
-    const hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    const inFence = fence !== null;
+    fence = stepMarkdownFence(fence, line);
+    if (inFence || fence) { cur.lines.push(line); continue; }
+    const hm = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (hm && hm[1]!.length <= maxLevel) {
       flush();
       const level = hm[1]!.length, heading = hm[2]!.trim(), norm = normalizePlanSectionHeading(heading);
@@ -289,7 +286,7 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
   });
   if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
   const effectiveFindings = restoreUnresolvedBlockers(
-    nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0, true,
+    nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
     (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim} [outstanding prior blocker not listed in resolved_prior_ids]`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
   );
   const result = conclusion.result === "ASK_OWNER" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";

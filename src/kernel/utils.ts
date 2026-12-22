@@ -3,7 +3,7 @@ const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))
 export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
-export const normalizeRepoPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+export const normalizeRepoPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^(?:\.?\/)+/, "");
 export const splitUnifiedDiffSections = (rawDiff: string): string[] =>
   rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
 
