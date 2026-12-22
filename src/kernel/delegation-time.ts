@@ -68,11 +68,15 @@ function formatMinutesWith(fmt: Intl.DateTimeFormat, ms: number): number {
   return hour * 60 + minute;
 }
 
+// Longer durations cannot become an expiry date: `new Date(now + ms)` would be invalid and its ISO text would throw.
+export const MAX_DURATION_MS = 100 * 365 * 86_400_000;
+
 export function parseDurationMs(spec: string): number | null {
   const m = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
   if (!m) return null;
   const v = Number.parseInt(m[1]!, 10), u = m[2]!.toLowerCase();
-  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1_000 : u === "m" ? 60_000 : u === "h" ? 3_600_000 : 86_400_000) : null;
+  const ms = v * (u === "s" ? 1_000 : u === "m" ? 60_000 : u === "h" ? 3_600_000 : 86_400_000);
+  return Number.isFinite(ms) && ms > 0 && ms <= MAX_DURATION_MS ? ms : null;
 }
 
 export const isValidIanaTimezone = (timezone: string): boolean => getCachedClockFormatter(timezone) !== null;
