@@ -39,7 +39,7 @@ import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
-import { readProjectScope, type ProjectScope } from "./project-scope.js";
+import { matchesPlanScope, readProjectScope, type ProjectScope } from "./project-scope.js";
 import { withPlanHistory } from "./project-history.js";
 import type { ReviewRecovery } from "./review-recovery.js";
 import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
@@ -538,13 +538,12 @@ export async function handleOracle(
         : null;
 
       // A release on main need not split one approved delivery into two case IDs.
-      const priorScope = previous && previous.baseSha !== baseline ? readProjectScope(repoRoot, previous.baseSha) : scope;
-      const sameScope = scope.status === priorScope.status && (scope.status !== "present" ||
-        (priorScope.status === "present" && scope.path === priorScope.path && scope.body === priorScope.body));
-      const latestPlan = sameScope || previous?.status === "revise" ? previous : null;
+      const prior = previous && roStore ? decodeRoundOutcome(roStore.getRound(previous.caseId, previous.round)?.result) : null;
+      const latestPlan = previous && (previous.status === "revise" || matchesPlanScope(repoRoot, scope, previous.baseSha,
+        join(stateDir, "cases", previous.caseId, `round-${previous.round - (prior?.confirmed ? 1 : 0)}`, "spec.md"))) ? previous : null;
       const earlyPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       const confirmOn = earlyPolicy.ok && resolveOracleConfig(earlyPolicy.policy).confirm_plans, bodyHash = createHash("sha256").update(planBody(planContent)).digest("hex");
-      const latestOutcome = latestPlan && roStore ? decodeRoundOutcome(roStore.getRound(latestPlan.caseId, latestPlan.round)?.result) : null;
+      const latestOutcome = latestPlan ? prior : null;
       if (!forcePlan && !authorNote && latestPlan?.status === "decided" && latestPlan.planHash === planHash &&
         latestPlan.baseSha === baseline && latestPlan.lastReviewedSha === headSha && latestOutcome?.effectiveResult === "NO_CHANGE" &&
         latestOutcome.summary && latestOutcome.revisitWhen && earlyPolicy.ok) {
@@ -572,7 +571,7 @@ export async function handleOracle(
         mkdirSync(roundDir, { recursive: true });
         writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
         const { softLanded, summary, findings } = latestOutcome, pendingRound = roStore.getRound(caseId, from)!;
-        const confirmed = store.commitCase({ expected: latestPlan, next: { ...latestPlan, planHash, status: "approve", round, lastReviewedSha: headSha, updatedAt: now }, round: {
+        const confirmed = store.commitCase({ expected: latestPlan, next: { ...latestPlan, baseSha: baseline, planHash, status: "approve", round, lastReviewedSha: headSha, updatedAt: now }, round: {
           ...pendingRound, round, headSha, startedAt: now, endedAt: now, reason: `Owner confirmed ${caseId}/r${from}`,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
           result: encodeConfirmedPlan(pendingRound.result!, { planHash, bodyHash, from: `${caseId}/r${from}` }),

@@ -96,7 +96,7 @@ describe("ASK_OWNER survives verdict rewrites", () => {
     for (const round of [1, 2]) {
       const spec = buildOraclePlanSpec({ ...base, round, planMaxRounds: 2 } as never);
       expect(spec).toContain("regardless of other findings");
-      expect(spec).toContain("owner_options");
+      expect(spec).toContain("Omit `owner_options` and other owner question fields except for ASK_OWNER");
       expect(spec).not.toContain('Rules: `result` MUST be `"REVISE"` iff');
     }
     const decide = buildOracleDecideSpec({ template: readFileSync("prompts/oracle-decide.md", "utf8"), caseId: "d", conclusionPath: "/c.json", question: "q", options: [{ id: "a" }, { id: "b" }] } as never);
@@ -185,7 +185,7 @@ describe("NO_CHANGE", () => {
     expect(first.exitCode).toBe(1);
     expect(first.output.data).toMatchObject({ result: "NO_CHANGE", softLanded: false, revisitWhen: noChange.revisit_when });
     expect(first.output.data).not.toHaveProperty("commitTrailer");
-    expect((await p.cli("why", id)).output.data).toMatchObject({ status: "no_change", revisitWhen: noChange.revisit_when });
+    expect((await p.cli("why", id)).output.data).toMatchObject({ status: "no_change", reason: noChange.summary, revisitWhen: noChange.revisit_when });
     expect((await p.cli("why", "HEAD")).output.data).toMatchObject({ status: "no_change" });
     expect((await p.cli("report", "--project")).output.data).toMatchObject({ oracleItems: [{ result: "NO_CHANGE", summary: noChange.summary }] });
     expect((await p.cli("status", "--short")).output.data).toMatchObject({ worktrees: [{ state: "no_change", needsAttention: false }] });
@@ -197,6 +197,40 @@ describe("NO_CHANGE", () => {
     writeFileSync(p.plan, "# Plan\nUse Orca events.\n\n## Owner decision\n> Accept the alias cost for this task only.\n");
     expect((await run()).output.data).toMatchObject({ result: "ASK_OWNER" });
     expect(p.specs[1]).toContain(noChange.revisit_when);
+  });
+
+  it.each([false, true])("recovers the scope of a pre-upgrade approval or confirmation (scope changed: %s)", async changed => {
+    const p = project(() => ({ kind: "plan", result: "APPROVE" }), "oracle:\n  confirm_plans: true\n");
+    const advance = (scope: string) => {
+      writeFileSync(join(p.ctx.cwd, "AGENTS.md"), "## Project Scope\n" + scope);
+      runGit(p.ctx.cwd, ["add", "AGENTS.md"]);
+      runGit(p.ctx.cwd, ["commit", "--allow-empty", "-qm", "Advance"]);
+      runGit(p.ctx.cwd, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    };
+    const run = () => p.cli("oracle", "plan", p.plan);
+    advance("Reports");
+    const pending = (await run()).output.data!;
+    expect(pending["result"]).toBe("CONFIRM");
+    const legacy = () => {
+      const store = new SqliteV1Store(p.ctx.v1DbPath);
+      try {
+        const c = store.getCase(String(pending["caseId"]))!;
+        expect(store.commitCase({ expected: c, next: { ...c, baseSha: null } })).toBe(true);
+      } finally { store.close(); }
+    };
+    legacy();
+    advance(changed ? "Only local reports" : "Reports");
+    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + "\n## Owner decision\n" + pending["confirmLine"] + "\n> Approved for this plan.\n");
+    const next = (await run()).output.data!;
+    if (changed) {
+      expect(next["result"]).toBe("CONFIRM");
+      expect(next["caseId"]).not.toBe(pending["caseId"]);
+    } else {
+      expect(next).toMatchObject({ confirmed: true, caseId: pending["caseId"] });
+      legacy();
+      expect((await run()).output.data).toMatchObject({ alreadyApproved: true, caseId: pending["caseId"] });
+      expect(p.specs).toHaveLength(1);
+    }
   });
 
   it("reassesses a stop after fetching upstream and invalidates approvals only on scope change", async () => {

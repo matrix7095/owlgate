@@ -354,9 +354,9 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(reviewScope ? { reviewScope } : {}),
         ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}),
         ...(skipped ? { policySkip: outcome.policySkip } : {}),
-        ...(stopped ? { oracleResult: planResult, reason: outcome?.summary, revisitWhen: outcome?.revisitWhen } : {}),
+        ...(stopped ? { oracleResult: planResult, revisitWhen: outcome?.revisitWhen } : {}),
         ...(pendingConfirmation ? { oracleResult: outcome.result, softLanded: outcome.softLanded } : {}),
-        ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
+        ruleIndex: r?.ruleIndex ?? null, reason: (stopped ? outcome?.summary : r?.reason) ?? "",
         ...(riskDetails ? {
           risk: riskDetails.tier, reviewBlocking: riskDetails.reviewBlocking,
           riskRuleIds: riskDetails.ruleIds, matchedRuleIds: riskDetails.ruleIds,
@@ -390,7 +390,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(byId && !r ? ["No round details recorded."] : []),
         ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
         ...(byId && status === "tampered" ? ["Next: Run `git status` and verify HEAD before retrying."] : []),
-        ...(stopped ? [`NO_CHANGE: ${outcome?.summary}`, `Revisit when: ${outcome?.revisitWhen}`] : []),
+        ...(stopped ? [`NO_CHANGE. Revisit when: ${outcome?.revisitWhen}`] : []),
         ...(pendingConfirmation && r && c.planPath ? confirmNextHint(c.caseId, r.round, c.planPath).split("\n") : []),
         ...("blockers" in found && found.blockers.length ? [
           `Open blockers (${found.blockers.length})`,
