@@ -22,7 +22,7 @@ import {
 } from "../../../adapters/git/index.js";
 import { deriveRetryRequestUUID, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome } from "../../../kernel/round-outcome.js";
 import { canFallbackToCachedCatalog, classifyCatalogProbeError, formatCatalogFailureShort } from "../../../kernel/model-catalog.js";
 import { isSupportedGateAgent } from "../../../kernel/model-family.js";
 import {
@@ -448,7 +448,7 @@ export async function closeCaseTerminals(store: SqliteV1Store, orca: OrcaPort, c
   }
   for (const [handle, rounds] of byHandle) {
     const settled = rounds.every((r) => r.endedAt)
-      && !rounds.some((r) => parseRoundResultJson(r.result)?.["attention"] === "reviewer_question");
+      && !rounds.some((r) => decodeRoundOutcome(r.result)?.attention === "reviewer_question");
     await teardownWorker(orca, {
       dispatchIds: collectTerminalDispatchIds(store, caseId, handle, handle === lastHandle ? extraDispatchIds : []),
       terminalHandle: handle, settled,

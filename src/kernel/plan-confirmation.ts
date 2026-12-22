@@ -34,9 +34,6 @@ export function isPlanConfirmed(plan: string, pending: PendingConfirmation, curr
 
 export const confirmLine = (caseId: string, round: number): string => `OwlGate-Confirm: ${caseId}/r${round} approve`;
 
-/** A stored plan round is waiting for the owner's confirmation. */
-export const isConfirmPending = (result: Record<string, unknown> | null | undefined): result is Record<string, unknown> => result?.["effective_result"] === "CONFIRM";
-
 export const oracleVerdictLabel = (oracleResult: unknown, softLanded: boolean): string =>
   `Oracle ${softLanded ? "REVISE soft-landed" : typeof oracleResult === "string" && oracleResult ? oracleResult : "APPROVE"}`;
 

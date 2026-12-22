@@ -10,7 +10,7 @@ import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, resolveCurrentBranch, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome, encodeRoundResult } from "../../../kernel/round-outcome.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { DEFAULT_WORKER_LIVENESS_MARGIN_MS, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import {
@@ -173,7 +173,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const s = getStore();
       const existing = s.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
       const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`, skipDesc = `User skipped: ${skipReason!}`;
-      recordInstant(caseId, "skipped", (existing?.round ?? 0) + 1, headSha, skipDesc, { from: existing, result: JSON.stringify({ skipped: true, reason: skipReason }) });
+      recordInstant(caseId, "skipped", (existing?.round ?? 0) + 1, headSha, skipDesc, { from: existing, result: encodeRoundResult({ skipped: true, reason: skipReason }) });
       if (existing) await closeCaseTerminals(s, orca, existing.caseId);
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", skipDesc);
       return { ...okOutput("review", { caseId, status: "skipped", headSha, description: skipDesc, forgeStatus }), plainText: `owlgate review: ${skipDesc} (${caseId}, ${headSha.slice(0, 7)})\n` };
@@ -254,7 +254,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       if (latestBranchCase?.status === "block") await closeCaseTerminals(s, orca, latestBranchCase.caseId);
       if (preDecision.action === "skip") {
         const desc = `Policy skip: ${preDecision.reason}`;
-        recordInstant(caseId, "skipped", nextRound, headSha, desc, { baseSha, from: reusableCase, now, ruleIndex: preDecision.ruleIndex, result: JSON.stringify({ skipped: true, policySkip: true }) });
+        recordInstant(caseId, "skipped", nextRound, headSha, desc, { baseSha, from: reusableCase, now, ruleIndex: preDecision.ruleIndex, result: encodeRoundResult({ skipped: true, policySkip: true }) });
         const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", desc);
         return { ...okOutput("review", { caseId, status: "skipped", headSha, reason: preDecision.reason, forgeStatus }), plainText: `owlgate review: ${desc}\n` };
       }
@@ -267,7 +267,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const riskSummary = blockingMatches.length > 0 ? formatRiskMatchesInline(blockingMatches) : preDecision.reason;
       recordInstant(caseId, "human", nextRound, headSha, preDecision.reason, {
         baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: preDecision.ruleIndex,
-        result: JSON.stringify({
+        result: encodeRoundResult({
           result: "ESCALATE_HUMAN",
           summary: riskSummary,
           risk: risk.tier,
@@ -337,14 +337,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
               latest.round !== c.round || latest.status !== "pass" || latest.updatedAt !== c.updatedAt ||
               observed?.caseId !== c.caseId || isWorktreeTampered(repoRoot, headSha) || resolveCurrentBranch(repoRoot) !== branch)
             return syncMiss("scope_changed");
-          const r = db.getRound(c.caseId, c.round), result = parseRoundResultJson(r?.result);
-          if (!r?.endedAt || !r.agent || r.headSha !== headSha || !result || result["base_sha"] !== baseSha ||
-              result["skipped"] || result["carried_forward_from"] || result["verdict"] !== "PASS" ||
-              !validateReviewerConclusionSemantics({ verdict: result["verdict"], head_sha: result["head_sha"],
-                summary: result["summary"], findings: result["findings"], resolved_prior_ids: result["resolved_prior_ids"] }, headSha).ok)
+          const r = db.getRound(c.caseId, c.round), outcome = decodeRoundOutcome(r?.result);
+          if (!r?.endedAt || !r.agent || r.headSha !== headSha || !outcome || outcome.baseSha !== baseSha ||
+              outcome.skipped || outcome.carriedForwardFrom || outcome.verdict !== "PASS" ||
+              !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok)
             return syncMiss("unverified_round");
           const catalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
-          if (!basePolicyForRef.ok || result["sync_fingerprint"] !== syncFingerprint(loadReviewerPromptTemplate(repoRoot), catalog.docs))
+          if (!basePolicyForRef.ok || outcome.syncFingerprint !== syncFingerprint(loadReviewerPromptTemplate(repoRoot), catalog.docs))
             return syncMiss("policy_or_evidence_changed");
         }
         const scope = { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: "The same commit and base already passed. No new review is needed." };
@@ -387,7 +386,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       progress(scope.reason);
       recordInstant(fromId, "pass", carryRound, headSha, carryReason, {
         baseSha, from: fromCase, now, ruleIndex,
-        result: JSON.stringify({
+        result: encodeRoundResult({
           verdict: "PASS", head_sha: headSha, summary: carrySummary, findings: [], resolved_prior_ids: [],
           carried_forward_from: fromId, carried_forward_from_sha: fromSha, carry_reason: carry.reason,
         }),
@@ -721,7 +720,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         store.upsertCase(reusableCase && (session.kind === "timeout" || session.kind === "worker_failed") ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
         caseSettled = true;
         const attention = session.kind === "question" ? "reviewer_question" : session.kind === "invalid" ? "invalid_conclusion" : null;
-        const failResultPayload = JSON.stringify({ ...(attention ? { attention } : {}), ...persistedRiskWarningFields,
+        const failResultPayload = encodeRoundResult({ ...(attention ? { attention } : {}), ...persistedRiskWarningFields,
           timing_ms: timing.ms, attempts: timing.attempts });
         store.upsertRound({
           ...session.roundRecord, endedAt: endIso, reason: fail.reason,
@@ -774,7 +773,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         ...persistedRiskWarningFields,
         ...(proof ? { plan_evidence: proof.receipt } : {}),
       };
-      store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
+      store.upsertRound({ ...session.roundRecord, result: encodeRoundResult(persisted), endedAt: endIso });
 
       const baseData = {
         ...(proof ? { planEvidence: proof.receipt } : {}),

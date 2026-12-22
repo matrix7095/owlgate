@@ -11,6 +11,7 @@ import {
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
+import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles, loadPolicyForRef, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
@@ -239,10 +240,8 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       if (latest?.lastReviewedSha === headSha) {
         let passed = latest.status === "pass";
         if (!passed && latest.status === "skipped") {
-          try {
-            const p = JSON.parse(st0.getRound(latest.caseId, latest.round)?.result ?? "") as { skipped?: unknown; policySkip?: unknown };
-            passed = p.skipped === true && p.policySkip !== true;
-          } catch {}
+          const outcome = decodeRoundOutcome(st0.getRound(latest.caseId, latest.round)?.result);
+          passed = outcome?.skipped === true && !outcome.policySkip;
         }
         if (planGate.kind === "required") {
           const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(input) };

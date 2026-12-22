@@ -1,0 +1,237 @@
+import type { OracleConclusion, ReviewerConclusion } from "../contracts/index.js";
+import { collectUniqueMatchedPaths, type L2ReviewMode, type RiskRuleMatch, type RiskTier } from "./risk.js";
+import type { PlanReceipt } from "./plan-evidence.js";
+import { isPlainObject } from "./utils.js";
+
+// Rounds keep their result as JSON. This is the only module that knows its keys: add a key here first.
+
+interface StoredRiskFields {
+  readonly risk?: RiskTier;
+  readonly review_blocking?: boolean;
+  readonly matched_rule_ids?: readonly string[];
+  readonly risk_reasons?: readonly string[];
+  readonly risk_matches?: readonly RiskRuleMatch[];
+  readonly risk_warnings?: readonly RiskRuleMatch[];
+  readonly matched_files?: readonly string[];
+}
+
+/** The keys that OwlGate writes, in their on-disk spelling. */
+export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<ReviewerConclusion, "findings" | "summary">>, Partial<Omit<OracleConclusion, "findings" | "summary">> {
+  readonly findings?: ReviewerConclusion["findings"] | OracleConclusion["findings"];
+  readonly summary?: string | null;
+  readonly skipped?: true;
+  readonly policySkip?: true;
+  readonly reason?: string | undefined;
+  readonly carried_forward_from?: string;
+  readonly carried_forward_from_sha?: string;
+  readonly carry_reason?: string | undefined;
+  readonly recovered_from?: string;
+  readonly attention?: "reviewer_question" | "invalid_conclusion";
+  readonly interrupted_digest?: string;
+  readonly timing_ms?: object;
+  readonly attempts?: number;
+  readonly base_sha?: string;
+  readonly sync_fingerprint?: string;
+  readonly review_scope?: object;
+  readonly plan_evidence?: PlanReceipt;
+  readonly plan_hash?: string;
+  readonly plan_max_rounds?: number;
+  readonly effective_result?: "APPROVE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
+  readonly soft_landed?: true;
+  readonly confirmed?: true;
+  readonly confirm_body_hash?: string;
+  readonly confirmed_from?: string;
+  readonly escalated_reason?: string;
+  readonly blocked_by?: string | null;
+  readonly convergence_downgrades?: readonly unknown[];
+  readonly rekeyed_finding_ids?: readonly unknown[];
+  readonly rubric_downgrades?: readonly unknown[];
+}
+
+export const encodeRoundResult = (result: StoredRoundResult): string => JSON.stringify(result);
+
+/** A validated view of a stored result. A missing or malformed value is null, or false for a flag. */
+export interface RoundOutcome {
+  readonly verdict: "PASS" | "BLOCK" | null;
+  readonly result: string | null;
+  /** The result that counts: soft landing, owner confirmation and escalation replace the model's `result`. */
+  readonly effectiveResult: string | null;
+  readonly optionId: string | null;
+  readonly summary: string | null;
+  readonly rationale: string | null;
+  readonly escalatedReason: string | null;
+  readonly skipped: boolean;
+  readonly policySkip: boolean;
+  readonly carriedForwardFrom: string | null;
+  readonly carryReason: string | null;
+  readonly recoveredFrom: string | null;
+  readonly attention: "reviewer_question" | "invalid_conclusion" | null;
+  readonly interruptedDigest: string | null;
+  readonly softLanded: boolean;
+  readonly confirmPending: boolean;
+  readonly confirmed: boolean;
+  readonly confirmBodyHash: string | null;
+  readonly planHash: string | null;
+  readonly planMaxRounds: number | null;
+  /** The reviewer conclusion exactly as stored, for validating it again. */
+  readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
+  readonly baseSha: string | null;
+  readonly syncFingerprint: string | null;
+  /** Null when the round stored no list, which differs from an empty one. */
+  readonly findings: readonly Readonly<Record<string, unknown>>[] | null;
+  readonly resolvedPriorIds: readonly string[] | null;
+  /** Every stored ruling. `findingId` is empty when the ruling names no finding. */
+  readonly rulings: readonly { readonly findingId: string; readonly ruling: string; readonly reason: string }[];
+  readonly reviewCaseId: string | null;
+  readonly reviewScope: Readonly<Record<string, unknown>> | null;
+  readonly planEvidence: Readonly<Record<string, unknown>> | null;
+  readonly timingMs: unknown;
+  readonly attempts: number | null;
+  readonly risk: StoredRiskDetails | null;
+}
+
+export const nonEmptyString = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+const objects = (v: unknown): Record<string, unknown>[] | null => (Array.isArray(v) ? v.filter(isPlainObject) : null);
+const object = (v: unknown): Record<string, unknown> | null => (isPlainObject(v) ? v : null);
+
+function parseStored(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try { return object(JSON.parse(raw)); } catch { return null; }
+}
+
+export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome | null {
+  const p = parseStored(raw);
+  if (!p) return null;
+  const { verdict, attention } = p, result = nonEmptyString(p["result"]), maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
+  return {
+    verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
+    result,
+    effectiveResult: nonEmptyString(p["effective_result"]) ?? result,
+    optionId: nonEmptyString(p["option_id"]),
+    summary: nonEmptyString(p["summary"]),
+    rationale: nonEmptyString(p["rationale"]),
+    escalatedReason: nonEmptyString(p["escalated_reason"]),
+    skipped: p["skipped"] === true,
+    policySkip: p["policySkip"] === true,
+    carriedForwardFrom: nonEmptyString(p["carried_forward_from"]),
+    carryReason: nonEmptyString(p["carry_reason"]),
+    recoveredFrom: nonEmptyString(p["recovered_from"]),
+    attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
+    interruptedDigest: nonEmptyString(p["interrupted_digest"]),
+    softLanded: p["soft_landed"] === true,
+    confirmPending: p["effective_result"] === "CONFIRM",
+    confirmed: p["confirmed"] === true,
+    confirmBodyHash: nonEmptyString(p["confirm_body_hash"]),
+    planHash: nonEmptyString(p["plan_hash"]),
+    planMaxRounds: typeof maxRounds === "number" && Number.isInteger(maxRounds) ? maxRounds : null,
+    reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
+    baseSha: nonEmptyString(p["base_sha"]),
+    syncFingerprint: nonEmptyString(p["sync_fingerprint"]),
+    findings: objects(p["findings"]),
+    resolvedPriorIds: Array.isArray(p["resolved_prior_ids"]) ? p["resolved_prior_ids"].flatMap((id) => nonEmptyString(id) ?? []) : null,
+    rulings: (objects(p["rulings"]) ?? []).map((o) => ({
+      findingId: nonEmptyString(o["finding_id"] ?? o["findingId"]) ?? "", ruling: nonEmptyString(o["ruling"]) ?? "", reason: nonEmptyString(o["reason"]) ?? "",
+    })),
+    reviewCaseId: nonEmptyString(p["review_case_id"] ?? p["reviewCaseId"]),
+    reviewScope: object(p["review_scope"]),
+    planEvidence: object(p["plan_evidence"]),
+    timingMs: p["timing_ms"],
+    attempts: typeof attempts === "number" && Number.isSafeInteger(attempts) ? attempts : null,
+    risk: extractRoundRiskDetails(p),
+  };
+}
+
+/** Rewrites a round that waited for the owner as an approved one. Every other stored key and the key order stay the same. */
+export function encodeConfirmedPlan(pending: string, input: { readonly planHash: string; readonly bodyHash: string; readonly from: string }): string {
+  const stored = parseStored(pending) ?? {};
+  return JSON.stringify({
+    ...stored, effective_result: stored["soft_landed"] === true ? "APPROVE" : undefined,
+    plan_hash: input.planHash, confirmed: true, confirm_body_hash: input.bodyHash, confirmed_from: input.from,
+  });
+}
+
+export const INTERRUPTED_SUFFIX = " [coordinator interrupted]";
+export const isInterrupted = (round: { readonly reason: string }): boolean => round.reason.endsWith(INTERRUPTED_SUFFIX.trim());
+export const isSameFamily = (round: { readonly reason: string | null } | null | undefined): boolean => /same[- ]family/i.test(round?.reason ?? "");
+
+export interface StoredRiskDetails {
+  readonly tier: RiskTier;
+  readonly reviewBlocking: boolean;
+  readonly ruleIds: readonly string[];
+  readonly reasons: readonly string[];
+  readonly matchedFiles: readonly string[];
+  readonly matches: readonly RiskRuleMatch[];
+}
+
+const cleanStringArray = (raw: unknown): readonly string[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [], seen = new Set<string>();
+  for (const item of raw) {
+    const s = nonEmptyString(item);
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  return out;
+};
+
+const parseRiskMatchEntry = (raw: unknown, defaultMode: L2ReviewMode): RiskRuleMatch | null => {
+  if (!isPlainObject(raw)) return null;
+  const id = nonEmptyString(raw["id"]);
+  if (!id) return null;
+  const reason = typeof raw["reason"] === "string" ? raw["reason"].trim() : "";
+  const matchedPaths = cleanStringArray(raw["matchedPaths"] ?? raw["matched_paths"]);
+  const modeRaw = raw["reviewMode"] ?? raw["review_mode"];
+  const reviewMode: L2ReviewMode = modeRaw === "warn" || modeRaw === "block" ? modeRaw : defaultMode;
+  return { id, reason, matchedPaths, reviewMode };
+};
+
+export function extractRoundRiskDetails(parsed: Record<string, unknown> | null): StoredRiskDetails | null {
+  if (!parsed) return null;
+  const rawTier = parsed["risk"];
+  const hasTier = rawTier === "L0" || rawTier === "L1" || rawTier === "L2";
+  const rawBlocking = parsed["review_blocking"] ?? parsed["reviewBlocking"];
+  const defaultMode: L2ReviewMode = rawBlocking === false ? "warn" : "block";
+  const rawMatches = Array.isArray(parsed["risk_matches"])
+    ? parsed["risk_matches"]
+    : Array.isArray(parsed["riskMatches"])
+      ? parsed["riskMatches"]
+      : Array.isArray(parsed["risk_warnings"])
+        ? parsed["risk_warnings"]
+        : Array.isArray(parsed["riskWarnings"])
+          ? parsed["riskWarnings"]
+          : [];
+  const matches: RiskRuleMatch[] = [];
+  const seenIds = new Set<string>();
+  for (const item of rawMatches) {
+    const m = parseRiskMatchEntry(item, defaultMode);
+    if (m && !seenIds.has(`${m.id}\0${m.reviewMode}`)) {
+      seenIds.add(`${m.id}\0${m.reviewMode}`);
+      matches.push(m);
+    }
+  }
+  const rawRuleIds = cleanStringArray(parsed["matched_rule_ids"] ?? parsed["matchedRuleIds"] ?? parsed["riskRuleIds"]);
+  const rawReasons = cleanStringArray(parsed["risk_reasons"] ?? parsed["riskReasons"]);
+  const rawFiles = cleanStringArray(parsed["matched_files"] ?? parsed["matchedFiles"]);
+  if (matches.length === 0 && rawRuleIds.length === 0) return null;
+  if (matches.length === 0 && rawRuleIds.length > 0) {
+    const fallbackReason = rawReasons[0] ?? nonEmptyString(parsed["rationale"]) ?? nonEmptyString(parsed["summary"]) ?? "";
+    for (let i = 0; i < rawRuleIds.length; i += 1) {
+      matches.push({
+        id: rawRuleIds[i]!,
+        reason: rawReasons[i] ?? fallbackReason,
+        matchedPaths: i === 0 ? rawFiles : [],
+        reviewMode: defaultMode,
+      });
+    }
+  }
+  const ruleIds = rawRuleIds.length > 0 ? rawRuleIds : matches.map((m) => m.id);
+  const matchedFiles = rawFiles.length > 0 ? rawFiles : collectUniqueMatchedPaths(matches);
+  const reasons = rawReasons.length > 0
+    ? rawReasons
+    : matches.map((m) => `${m.id}${m.reason ? `: ${m.reason}` : ""}${m.matchedPaths.length ? ` (${m.matchedPaths.join(", ")})` : ""}`);
+  const reviewBlocking = typeof rawBlocking === "boolean"
+    ? rawBlocking
+    : matches.some((m) => m.reviewMode === "block");
+  const tier: RiskTier = hasTier ? rawTier : "L2";
+  return { tier, reviewBlocking, ruleIds, reasons, matchedFiles, matches };
+}

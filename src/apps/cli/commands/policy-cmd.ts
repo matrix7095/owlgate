@@ -13,8 +13,8 @@ import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
-import { extractRoundRiskDetails, parseRoundResultJson } from "../../../kernel/case-summary.js";
-import { confirmNextHint, isConfirmPending, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
+import { decodeRoundOutcome, extractRoundRiskDetails } from "../../../kernel/round-outcome.js";
+import { confirmNextHint, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
 import { assessRisk, collectUniqueMatchedPaths, type RiskRuleMatch } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
@@ -327,34 +327,32 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
     if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2, "git log --oneline -n 5");
     if (found) {
       const { caseRecord: c, round: r, byId } = found;
-      const result = parseRoundResultJson(r?.result);
-      const verdict = result?.["verdict"];
-      const skipped = result?.["skipped"] === true;
-      const planResult = result?.["effective_result"] ?? result?.["result"];
+      const outcome = decodeRoundOutcome(r?.result);
+      const skipped = outcome?.skipped === true, planResult = outcome?.effectiveResult;
       let status: string = c.status;
       if (!byId && c.role === "reviewer") {
-        status = skipped ? "skipped" : verdict === "PASS" || verdict === "BLOCK" ? verdict.toLowerCase() : "unknown";
+        status = skipped ? "skipped" : outcome?.verdict?.toLowerCase() ?? "unknown";
       } else if (!byId && c.kind === "plan") {
         status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : planResult === "ASK_OWNER" ? "human" : planResult === "CONFIRM" ? "confirm" : "unknown";
       }
-      const rawScope = result?.["review_scope"];
-      const reviewScope = isPlainRecord(rawScope) && ["default", "explicit", "pr"].includes(String(rawScope["baseSource"]))
+      const rawScope = outcome?.reviewScope;
+      const reviewScope = rawScope && ["default", "explicit", "pr"].includes(String(rawScope["baseSource"]))
         ? { baseSource: rawScope["baseSource"], forced: rawScope["force"] === true,
             ...(typeof rawScope["earlierCaseId"] === "string" && /^rev-[a-f0-9]+$/.test(rawScope["earlierCaseId"]) ? { earlierCaseId: rawScope["earlierCaseId"] } : {}) }
         : null;
-      const pendingConfirmation = c.kind === "plan" && c.status === "human" && isConfirmPending(result);
+      const pendingConfirmation = c.kind === "plan" && c.status === "human" && outcome?.confirmPending === true;
       if (pendingConfirmation) status = "confirm";
       const headSha = r?.headSha ?? c.lastReviewedSha;
-      const riskDetails = extractRoundRiskDetails(result);
+      const riskDetails = outcome?.risk;
       const riskWarnings = riskDetails ? riskDetails.matches.filter((m) => m.reviewMode === "warn") : [];
       const payload: Record<string, unknown> = {
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
         round: r?.round ?? (byId ? c.round : null), headSha, action: status,
         ...(!byId ? { caseStatus: c.status } : {}),
         ...(reviewScope ? { reviewScope } : {}),
-        ...(isPlainRecord(result?.["plan_evidence"]) ? { planEvidence: result["plan_evidence"] } : {}),
-        ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
-        ...(pendingConfirmation ? { oracleResult: result?.["result"] ?? null, softLanded: result?.["soft_landed"] === true } : {}),
+        ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}),
+        ...(skipped ? { policySkip: outcome.policySkip } : {}),
+        ...(pendingConfirmation ? { oracleResult: outcome.result, softLanded: outcome.softLanded } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(riskDetails ? {
           risk: riskDetails.tier, reviewBlocking: riskDetails.reviewBlocking,
@@ -370,7 +368,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ? ["orca", ...buildWorkerReadArgs({ dispatchId: r.orcaDispatchId, source: "auto", limit: 40 })].join(" ")
         : null;
       const current = status !== c.status ? ` | Current case: ${c.status}` : "";
-      const summary = buildHumanSummary(payload) + current + (pendingConfirmation ? ` | ${oracleVerdictLabel(result?.["result"], result?.["soft_landed"] === true)}, waiting for the owner's plan confirmation` : "");
+      const summary = buildHumanSummary(payload) + current + (pendingConfirmation ? ` | ${oracleVerdictLabel(outcome.result, outcome.softLanded)}, waiting for the owner's plan confirmation` : "");
       const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
       const riskLines = riskDetails
         ? formatWhyRiskLines(

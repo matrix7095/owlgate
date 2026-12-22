@@ -3,7 +3,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { formatGuidanceAgentActionHint } from "../../src/apps/plugin/panel/format.js";
-import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../src/kernel/case-summary.js";
+import { extractOracleSummary, extractReviewerSummary } from "../../src/kernel/case-summary.js";
 import { findForbiddenRepoDelegationKeys, isValidDelegationRouteState } from "../../src/kernel/delegation.js";
 import {
   formatCodexTrustReceipt, formatHookRemindOutput, inspectClaudeSettingsHooks, inspectCodexHooks,
@@ -121,8 +121,6 @@ describe("Kernel Slice C3: CLI-neutral guidance hints, cast-free helpers, port n
       weeklyRemainingPct: 60, weeklyExhausted: false, weeklyResetsAt: 2000,
     });
 
-    expect(parseRoundResultJson('{"summary":"ok"}')).toEqual({ summary: "ok" });
-    expect(parseRoundResultJson("[1,2]")).toBeNull();
     const roundStub: RoundRecord = {
       caseId: "c1", round: 1, headSha: null, trigger: "manual", ruleIndex: null, reason: "r",
       agent: "codex", model: "m", effort: "high", family: "openai", orcaRunId: null, orcaTaskId: null,

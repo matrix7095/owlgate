@@ -5,7 +5,7 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { runGitRaw } from "../../adapters/git/index.js";
-import { parseRoundResultJson } from "../../kernel/case-summary.js";
+import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
 import { parsePlanMarkdownSections } from "../../kernel/oracle-roles.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
@@ -160,9 +160,9 @@ function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
     !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) ||
     (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha))) return null;
   const round = db.getRound(id, c.round);
-  const result = parseRoundResultJson(round?.result);
-  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !round.endedAt || result?.["plan_hash"] !== c.planHash ||
-    !(result["result"] === "APPROVE" || (result["effective_result"] === "APPROVE" && result["soft_landed"] === true))) return null;
+  const outcome = decodeRoundOutcome(round?.result);
+  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !round.endedAt || outcome?.planHash !== c.planHash ||
+    !(outcome.result === "APPROVE" || (outcome.effectiveResult === "APPROVE" && outcome.softLanded))) return null;
   const path = join(input.stateDir, "cases", id, `round-${c.round}`, "plan-snapshot.md");
   if (createHash("sha256").update(readFileSync(path)).digest("hex") !== c.planHash) return null;
   const receipt: PlanReceipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
@@ -188,9 +188,9 @@ export function hasPlanReceipt(input: PlanIdentity, db: Ledger, gate: Guard, rev
     if (review.kind !== "review" || review.role !== "reviewer" || review.repo !== input.repo || review.baseSha !== gate.baseSha || review.lastReviewedSha !== gate.headSha ||
       review.worktreePath !== normalizeWorktreePath(input.repoRoot)) return false;
     const round = db.getRound(review.caseId, review.round);
-    const raw = parseRoundResultJson(round?.result)?.["plan_evidence"];
-    if (round?.headSha !== gate.headSha || !raw || typeof raw !== "object" || !("caseId" in raw) || typeof raw.caseId !== "string") return false;
-    const proof = lookup(input, db, gate, raw.caseId);
+    const raw = decodeRoundOutcome(round?.result)?.planEvidence;
+    if (round?.headSha !== gate.headSha || typeof raw?.["caseId"] !== "string") return false;
+    const proof = lookup(input, db, gate, raw["caseId"]);
     return !!proof && review.planHash === proof.receipt.planHash && samePlanReceipt(raw, proof.receipt);
   } catch { return false; }
 }

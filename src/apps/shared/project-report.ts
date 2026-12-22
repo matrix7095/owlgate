@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { nonEmptyString, parseRoundResultJson } from "../../kernel/case-summary.js";
+import { decodeRoundOutcome, nonEmptyString } from "../../kernel/round-outcome.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePathKey as normalizeWorktreePath } from "../../adapters/fs/path.js";
 
@@ -175,12 +175,11 @@ export function computeReviewerQualitySummary(
     const orderedRounds = [...rounds].sort((a, b) => a.round - b.round);
     const validVerdictRounds: Array<{ readonly round: number; readonly verdict: "PASS" | "BLOCK" }> = [];
     for (const r of orderedRounds) {
-      const parsed = parseRoundResultJson(r.result);
-      if (parsed?.["skipped"] === true || nonEmptyString(parsed?.["carried_forward_from"])) continue;
-      const verdict = parsed?.["verdict"];
-      const isVerdict = verdict === "PASS" || verdict === "BLOCK";
-      if (isVerdict) validVerdictRounds.push({ round: r.round, verdict });
-      if ((r.agent || isVerdict) && r.endedAt && !parsed?.["recovered_from"]) {
+      const outcome = decodeRoundOutcome(r.result);
+      if (outcome?.skipped || outcome?.carriedForwardFrom) continue;
+      const verdict = outcome?.verdict;
+      if (verdict) validVerdictRounds.push({ round: r.round, verdict });
+      if ((r.agent || verdict) && r.endedAt && !outcome?.recoveredFrom) {
         const startMs = Date.parse(r.startedAt), endMs = Date.parse(r.endedAt);
         if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
           timedDurations.push(endMs - startMs);

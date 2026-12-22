@@ -10,7 +10,7 @@ import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
-import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome, encodeConfirmedPlan, encodeRoundResult, nonEmptyString } from "../../../kernel/round-outcome.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec, computePlanSectionDiff,
@@ -18,7 +18,7 @@ import {
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
-import { confirmLine, confirmNextHint, confirmPlanQuestion, isConfirmPending, isPlanConfirmed, oracleVerdictLabel, planBody } from "../../../kernel/plan-confirmation.js";
+import { confirmLine, confirmNextHint, confirmPlanQuestion, isPlanConfirmed, oracleVerdictLabel, planBody } from "../../../kernel/plan-confirmation.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
@@ -81,7 +81,7 @@ function persistPlanFindings(store: SqliteV1Store, caseId: string, round: number
 function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): ReadonlySet<string> {
   const hashes = new Set<string>(priorCase.planHash ? [priorCase.planHash] : []);
   for (const r of store.listRounds(priorCase.caseId)) {
-    const ph = nonEmptyString(parseRoundResultJson(r.result)?.["plan_hash"]);
+    const ph = decodeRoundOutcome(r.result)?.planHash;
     if (ph) hashes.add(ph);
   }
   return hashes;
@@ -183,7 +183,7 @@ async function dispatchOracleSession(input: {
       return { ok: false, exitCode: fail.exitCode, code: fail.code, message: fail.message };
     }
 
-    const completedRound: RoundRecord = { ...session.roundRecord, result: JSON.stringify(session.conclusion), endedAt: endIso };
+    const completedRound: RoundRecord = { ...session.roundRecord, result: encodeRoundResult(session.conclusion), endedAt: endIso };
     input.store.upsertRound(completedRound);
     if (!session.recoveredFrom) await teardownWorker(input.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
     badgeHandled = true;
@@ -545,51 +545,47 @@ export async function handleOracle(
 
       const earlyPolicy = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       const confirmOn = earlyPolicy.ok && resolveOracleConfig(earlyPolicy.policy).confirm_plans, bodyHash = createHash("sha256").update(planBody(planContent)).digest("hex");
-      const latestResult = latestPlan && roStore ? parseRoundResultJson(roStore.getRound(latestPlan.caseId, latestPlan.round)?.result) : null;
-      const confirmedReuse = !confirmOn || (latestResult?.["confirmed"] === true && latestResult["confirm_body_hash"] === bodyHash);
+      const latestOutcome = latestPlan && roStore ? decodeRoundOutcome(roStore.getRound(latestPlan.caseId, latestPlan.round)?.result) : null;
+      const confirmedReuse = !confirmOn || (latestOutcome?.confirmed === true && latestOutcome.confirmBodyHash === bodyHash);
       if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && roStore && earlyPolicy.ok && confirmedReuse) {
-        const storedSummary = nonEmptyString(latestResult?.["summary"]);
+        const storedSummary = latestOutcome?.summary ?? null;
         return {
           ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${latestPlan.caseId}`, planPath: planAbs, planHash, summary: storedSummary }),
           plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)\nOwlGate-Plan: ${latestPlan.caseId}${storedSummary ? `\nSummary: ${storedSummary}` : ""}\n`,
         };
       }
 
-      if (confirmOn && !forcePlan && latestPlan?.status === "human" && roStore && isConfirmPending(latestResult) &&
-        isPlanConfirmed(planContent, { caseId: latestPlan.caseId, round: latestPlan.round, bodyHash: String(latestResult["confirm_body_hash"] ?? "") }, bodyHash)) {
+      if (confirmOn && !forcePlan && latestPlan?.status === "human" && roStore && latestOutcome?.confirmPending &&
+        isPlanConfirmed(planContent, { caseId: latestPlan.caseId, round: latestPlan.round, bodyHash: latestOutcome.confirmBodyHash ?? "" }, bodyHash)) {
         const store = getStore(true), caseId = latestPlan.caseId, from = latestPlan.round, round = from + 1, now = new Date().toISOString();
         const roundDir = join(stateDir, "cases", caseId, `round-${round}`);
         mkdirSync(roundDir, { recursive: true });
         writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
-        const verdict = latestResult;
-        const softLanded = verdict["soft_landed"] === true;
+        const { softLanded, summary, findings } = latestOutcome, pendingRound = roStore.getRound(caseId, from)!;
         store.upsertRound({
-          ...roStore.getRound(caseId, from)!, round, headSha, startedAt: now, endedAt: now, reason: `Owner confirmed ${caseId}/r${from}`,
+          ...pendingRound, round, headSha, startedAt: now, endedAt: now, reason: `Owner confirmed ${caseId}/r${from}`,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
-          result: JSON.stringify({ ...verdict, effective_result: softLanded ? "APPROVE" : undefined, plan_hash: planHash, confirmed: true, confirm_body_hash: bodyHash, confirmed_from: `${caseId}/r${from}` }),
+          result: encodeConfirmedPlan(pendingRound.result!, { planHash, bodyHash, from: `${caseId}/r${from}` }),
         });
         store.upsertCase({ ...latestPlan, planHash, status: "approve", round, lastReviewedSha: headSha, updatedAt: now });
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
-        const summary = nonEmptyString(verdict["summary"]);
-        const advisoryWatchpointIds = softLanded && Array.isArray(verdict["findings"])
-          ? (verdict["findings"] as { id?: unknown; severity?: unknown }[]).filter((f) => f.severity === "blocker").map((f) => String(f.id)) : [];
+        const advisoryWatchpointIds = softLanded ? (findings ?? []).filter((f) => f["severity"] === "blocker").map((f) => String(f["id"])) : [];
         return {
           ...okOutput("oracle plan", { caseId, round, result: "APPROVE", confirmed: true, confirmedFrom: `${caseId}/r${from}`, commitTrailer: `OwlGate-Plan: ${caseId}`, planPath: planAbs, planHash, summary, softLanded, advisoryWatchpointIds }),
           plainText: `APPROVE (owner confirmed ${caseId}/r${from})\nOwlGate-Plan: ${caseId}${summary ? `\nSummary: ${summary}` : ""}\n`,
         };
       }
 
-      if (confirmOn && !forcePlan && !authorNote && latestPlan?.status === "human" && isConfirmPending(latestResult) && latestResult["confirm_body_hash"] === bodyHash) {
-        const pending = latestResult, caseId = latestPlan.caseId, round = latestPlan.round, softLanded = pending["soft_landed"] === true;
-        const findings = (Array.isArray(pending["findings"]) ? pending["findings"] : []) as OraclePlanFinding[];
+      if (confirmOn && !forcePlan && !authorNote && latestPlan?.status === "human" && latestOutcome?.confirmPending && latestOutcome.confirmBodyHash === bodyHash) {
+        const { softLanded, summary, result: rawResult } = latestOutcome, caseId = latestPlan.caseId, round = latestPlan.round;
+        const findings = (latestOutcome.findings ?? []) as unknown as OraclePlanFinding[];
         const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
         const confirmView = confirmPlanQuestion(caseId, round, advisoryWatchpointIds.length);
-        const summary = nonEmptyString(pending["summary"]);
         const findingsText = formatPlanFindingsForDisplay(findings, { softLanded });
         return {
           exitCode: 3,
-          output: okOutput("oracle plan", { caseId, round, result: "CONFIRM", rawResult: pending["result"] ?? null, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, recommendation: confirmView.recommendation, options: confirmView.options, confirmLine: confirmLine(caseId, round) }).output,
-          plainText: `CONFIRM (${oracleVerdictLabel(pending["result"], softLanded)}, ${caseId}, round ${round})\n${formatOwnerQuestion(confirmView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\n${confirmNextHint(caseId, round, target!)}\n`,
+          output: okOutput("oracle plan", { caseId, round, result: "CONFIRM", rawResult, softLanded, planPath: planAbs, planHash, summary, findings, advisoryWatchpointIds, recommendation: confirmView.recommendation, options: confirmView.options, confirmLine: confirmLine(caseId, round) }).output,
+          plainText: `CONFIRM (${oracleVerdictLabel(rawResult, softLanded)}, ${caseId}, round ${round})\n${formatOwnerQuestion(confirmView, summary)}${findingsText ? `\n\n${findingsText}` : ""}\n${confirmNextHint(caseId, round, target!)}\n`,
         };
       }
 
@@ -673,7 +669,7 @@ export async function handleOracle(
       const endIso = new Date().toISOString();
       store.upsertRound({
         ...dispatched.roundRecord, endedAt: endIso,
-        result: JSON.stringify({
+        result: encodeRoundResult({
           ...conclusion, plan_hash: planHash, plan_max_rounds: planMaxRounds,
           ...(dispatched.recoveredFrom ? { recovered_from: dispatched.recoveredFrom } : {}),
           ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
@@ -743,7 +739,7 @@ export async function handleOracle(
           caseId, round: 1, headSha: null, trigger: "manual", ruleIndex: null, reason: pep.reason ?? "PEP blocked",
           agent: null, model: null, effort: null, family: null, cliVersion: ctx.cliVersion ?? null, promptHash: null,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
-          result: JSON.stringify({
+          result: encodeRoundResult({
             kind: "decide", result: "ESCALATE_HUMAN", rationale: pep.reason, blocked_by: pep.blockedBy,
             matched_rule_ids: pep.matchedRuleIds,
             ...(pep.risk.matches.length > 0 ? {
@@ -843,7 +839,7 @@ export async function handleOracle(
         store.upsertRound({
           ...dispatched.roundRecord,
           endedAt: endIso,
-          result: JSON.stringify({
+          result: encodeRoundResult({
             ...c,
             effective_result: "ESCALATE_HUMAN",
             ...(escReason ? { escalated_reason: escReason } : {}),

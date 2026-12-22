@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { encodeRoundResult, INTERRUPTED_SUFFIX } from "../../kernel/round-outcome.js";
 import { normalizeWorktreePath } from "../fs/path.js";
 import type {
   CaseFilter, CaseKind, CaseRecord, CaseRole, CaseStatus, DelegationDecisionRecord, DelegationLeaseRecord,
@@ -204,8 +205,8 @@ export class SqliteV1Store implements StorePort {
               ((previous.kind === "review" && previous.status === "block") || (previous.kind === "plan" && previous.status === "revise"))) {
             this.upsertCase({ ...previous, updatedAt: endIso });
           }
-          this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL")
-            .run(endIso, caseId, round);
+          this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL")
+            .run(endIso, INTERRUPTED_SUFFIX, caseId, round);
           const roundRow = this.db.prepare("SELECT orca_dispatch_id, terminal_handle FROM rounds WHERE case_id=? AND round=?")
             .get(caseId, round) as RowObj | undefined;
           recovered = {
@@ -448,7 +449,7 @@ export class SqliteV1Store implements StorePort {
 
   pinInterruptedDigest(r: RoundRecord, digest: string): void {
     this.runCached("UPDATE rounds SET result=? WHERE case_id=? AND round=1 AND started_at=? AND orca_dispatch_id=? AND result IS NULL AND ended_at IS NOT NULL AND reason=?",
-      JSON.stringify({ interrupted_digest: digest }), r.caseId, r.startedAt, r.orcaDispatchId, r.reason + " [coordinator interrupted]");
+      encodeRoundResult({ interrupted_digest: digest }), r.caseId, r.startedAt, r.orcaDispatchId, r.reason + INTERRUPTED_SUFFIX);
   }
 
   recordPublishTime(caseId: string, round: number, duration: number): void {

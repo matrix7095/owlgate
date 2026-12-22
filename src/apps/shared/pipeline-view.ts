@@ -1,6 +1,5 @@
-import {
-  extractOracleSummary, extractReviewerSummary, extractRoundRiskDetails, parseRoundResultJson, type StoredRiskDetails,
-} from "../../kernel/case-summary.js";
+import { extractOracleSummary, extractReviewerSummary } from "../../kernel/case-summary.js";
+import { decodeRoundOutcome, nonEmptyString, type RoundOutcome, type StoredRiskDetails } from "../../kernel/round-outcome.js";
 import type { RiskRuleMatch } from "../../kernel/risk.js";
 import type { CaseRecord, FindingRecord, FindingSeverity, FindingStatus, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePathKey as normalizeWorktreePath } from "./pipeline-compact.js";
@@ -67,49 +66,26 @@ const mapVerdict = (raw: string, kind: string): StepVerdict | null => {
 };
 const statusToVerdict = (status: string, kind: string): StepVerdict => mapVerdict(status, kind) ?? (kind === "plan" ? "revise" : "block");
 
-function verdictFromRoundJson(parsed: Record<string, unknown> | null, kind: string): StepVerdict | null {
-  if (!parsed) return null;
-  const raw = (typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()) ||
-    (typeof parsed["verdict"] === "string" && parsed["verdict"]) || (typeof parsed["result"] === "string" && parsed["result"]) || "";
-  const s = raw.trim().toLowerCase();
-  return s && s !== "running" && s !== "escalated" ? mapVerdict(s, kind) : null;
+function verdictFromOutcome(outcome: RoundOutcome | null, kind: string): StepVerdict | null {
+  const raw = (outcome?.effectiveResult ?? outcome?.verdict ?? "").toLowerCase();
+  return raw && raw !== "running" && raw !== "escalated" ? mapVerdict(raw, kind) : null;
 }
 
-function extractConclusion(parsed: Record<string, unknown> | null, fallbackStatus: string): string | null {
-  if (parsed) {
-    if (typeof parsed["effective_result"] === "string" && parsed["effective_result"].trim()) return parsed["effective_result"].trim();
-    if (parsed["result"] === "DECIDE" && typeof parsed["option_id"] === "string" && parsed["option_id"].trim()) return parsed["option_id"].trim();
-    for (const k of ["result", "verdict"]) if (typeof parsed[k] === "string" && (parsed[k] as string).trim()) return (parsed[k] as string).trim();
-  }
-  return fallbackStatus ? fallbackStatus.toUpperCase() : null;
+function extractConclusion(outcome: RoundOutcome | null, fallbackStatus: string): string | null {
+  const effective = outcome?.effectiveResult;
+  return (effective === "DECIDE" ? outcome?.optionId : null) ?? effective ?? outcome?.verdict ?? (fallbackStatus ? fallbackStatus.toUpperCase() : null);
 }
 
-function extractArbTarget(c: CaseRecord, reason: string, parsed: Record<string, unknown> | null): string | null {
+function extractArbTarget(c: CaseRecord, reason: string, outcome: RoundOutcome | null): string | null {
   if (c.kind !== "arbitrate") return null;
-  if (c.planPath?.trim()) return c.planPath.trim();
-  const raw = parsed && (typeof parsed["review_case_id"] === "string" ? parsed["review_case_id"] : typeof parsed["reviewCaseId"] === "string" ? parsed["reviewCaseId"] : null);
-  return raw?.trim() || /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason)?.[1]?.trim() || null;
-}
-
-function extractStepRulings(parsed: Record<string, unknown> | null): readonly PipelineStepRulingView[] {
-  if (!parsed || !Array.isArray(parsed["rulings"])) return [];
-  const out: PipelineStepRulingView[] = [], seen = new Set<string>();
-  for (const item of parsed["rulings"]) {
-    if (!item || typeof item !== "object") continue;
-    const o = item as Record<string, unknown>;
-    const fid = (typeof o["finding_id"] === "string" ? o["finding_id"] : typeof o["findingId"] === "string" ? o["findingId"] : "").trim();
-    if (!fid || seen.has(fid)) continue;
-    seen.add(fid);
-    out.push({ findingId: fid, ruling: typeof o["ruling"] === "string" ? o["ruling"].trim() : "", reason: typeof o["reason"] === "string" ? o["reason"].trim() : "" });
-  }
-  return out;
+  return c.planPath?.trim() || outcome?.reviewCaseId || /Oracle arbitration for\s+([^\s(（]+)/i.exec(reason)?.[1]?.trim() || null;
 }
 
 function deriveStepVerdict(
-  c: CaseRecord, round: RoundRecord, isLast: boolean, parsed: Record<string, unknown> | null, sessionAlive: boolean, hasLinkedArb: boolean,
+  c: CaseRecord, round: RoundRecord, isLast: boolean, outcome: RoundOutcome | null, sessionAlive: boolean, hasLinkedArb: boolean,
 ): StepVerdict {
   if (isLast && (c.status === "running" || (!round.endedAt && sessionAlive))) return "running";
-  const fromJson = verdictFromRoundJson(parsed, c.kind);
+  const fromJson = verdictFromOutcome(outcome, c.kind);
   if (isLast) {
     if (c.status === "tampered" || c.status === "error" || c.status === "skipped") return statusToVerdict(c.status, c.kind);
     if (c.kind === "plan" && c.status === "approve" && fromJson === "revise") return "approve";
@@ -225,8 +201,6 @@ function deriveGroupState(cases: readonly CaseOutcomeSummary[], steps: readonly 
   return states.includes("human") ? "human" : states.includes("blocked") ? "blocked" : "pass";
 }
 
-const trimNonEmpty = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-
 function extractRoundFindingNotes(
   rounds: readonly RoundRecord[],
   findingsById: ReadonlyMap<string, FindingRecord>,
@@ -234,19 +208,11 @@ function extractRoundFindingNotes(
   const evidenceById = new Map<string, string>(), reproById = new Map<string, string>();
   const ordered = [...rounds].sort((a, b) => a.round - b.round);
   for (const r of ordered) {
-    const parsed = parseRoundResultJson(r.result);
-    if (!parsed || !Array.isArray(parsed["findings"])) continue;
-    const directIds = new Set<string>();
-    for (const item of parsed["findings"]) {
-      if (!item || typeof item !== "object") continue;
-      const id = trimNonEmpty((item as Record<string, unknown>)["id"]);
-      if (id) directIds.add(id);
-    }
-    for (const item of parsed["findings"]) {
-      if (!item || typeof item !== "object") continue;
-      const o = item as Record<string, unknown>;
-      const id = trimNonEmpty(o["id"]), priorId = trimNonEmpty(o["prior_id"]);
-      const ev = trimNonEmpty(o["evidence"]), rp = trimNonEmpty(o["repro"]);
+    const stored = decodeRoundOutcome(r.result)?.findings ?? [];
+    const directIds = new Set(stored.map((o) => nonEmptyString(o["id"])));
+    for (const o of stored) {
+      const id = nonEmptyString(o["id"]), priorId = nonEmptyString(o["prior_id"]);
+      const ev = nonEmptyString(o["evidence"]), rp = nonEmptyString(o["repro"]);
       if (id) {
         if (ev) evidenceById.set(id, ev);
         if (rp) reproById.set(id, rp);
@@ -264,7 +230,7 @@ function deriveRoundChecklist(
   roundNumber: number,
   isLast: boolean,
   verdict: StepVerdict,
-  parsed: Record<string, unknown> | null,
+  outcome: RoundOutcome | null,
   findings: readonly FindingRecord[],
   findingsById: ReadonlyMap<string, FindingRecord>,
 ): { readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining: readonly string[] } {
@@ -272,13 +238,11 @@ function deriveRoundChecklist(
   const raisedSet = new Set(raised);
   if (verdict === "skipped") return { raised, resolved: [], remaining: [] };
 
-  const hasParsedFindings = Boolean(parsed && Array.isArray(parsed["findings"]));
+  const storedFindings = outcome?.findings;
   const activeIds = new Set<string>(), activePriorIds = new Set<string>();
-  if (hasParsedFindings) {
-    for (const item of parsed!["findings"] as unknown[]) {
-      if (!item || typeof item !== "object") continue;
-      const o = item as Record<string, unknown>;
-      const id = trimNonEmpty(o["id"]), priorId = trimNonEmpty(o["prior_id"]);
+  if (storedFindings) {
+    for (const o of storedFindings) {
+      const id = nonEmptyString(o["id"]), priorId = nonEmptyString(o["prior_id"]);
       if (id && findingsById.has(id)) {
         activeIds.add(id);
         if (findingsById.get(id)!.firstRound < roundNumber) activePriorIds.add(id);
@@ -296,10 +260,8 @@ function deriveRoundChecklist(
       resolved.push(id);
     }
   };
-  if (parsed && Array.isArray(parsed["resolved_prior_ids"])) {
-    for (const rawId of parsed["resolved_prior_ids"]) {
-      const id = trimNonEmpty(rawId);
-      if (!id) continue;
+  if (outcome?.resolvedPriorIds) {
+    for (const id of outcome.resolvedPriorIds) {
       const f = findingsById.get(id);
       if (!f || activeIds.has(id) || activePriorIds.has(id)) continue;
       if (isLast && f.status !== "resolved") continue;
@@ -327,7 +289,7 @@ function deriveRoundChecklist(
         remaining.push(id);
       }
     };
-    if (hasParsedFindings) {
+    if (storedFindings) {
       for (const id of activePriorIds) {
         const f = findingsById.get(id);
         if (f && f.severity === "blocker" && f.status !== "overruled") addRemaining(id);
@@ -363,22 +325,22 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
   }
   return rounds.map((r, idx) => {
     const isLast = idx === rounds.length - 1, sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
-    const parsed = parseRoundResultJson(r.result), verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArb);
+    const outcome = decodeRoundOutcome(r.result), verdict = deriveStepVerdict(c, r, isLast, outcome, sessionAlive, hasLinkedArb);
     const attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review"
-      ? parsed?.["attention"] : null;
+      ? outcome?.attention : null;
     const startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN;
     const durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;
-    const targetCaseId = extractArbTarget(c, r.reason, parsed);
-    const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
+    const targetCaseId = extractArbTarget(c, r.reason, outcome);
+    const rulings = c.kind === "arbitrate" ? (outcome?.rulings ?? []).filter((x, i, all) => x.findingId && all.findIndex((y) => y.findingId === x.findingId) === i) : [];
     const ruledFindingIds = rulings.map((x) => x.findingId);
-    const checklist = deriveRoundChecklist(r.round, isLast, verdict, parsed, findings, findingsById);
-    const risk = extractRoundRiskDetails(parsed);
+    const checklist = deriveRoundChecklist(r.round, isLast, verdict, outcome, findings, findingsById);
+    const risk = outcome?.risk;
     return {
       key: `${c.caseId}#${r.round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, r.round), round: r.round,
       agent: r.agent, model: r.model, effort: r.effort, family: r.family, startedAt: r.startedAt, endedAt: r.endedAt,
       ...(isLast && verdict === "running" && c.unconfirmedSince ? { unconfirmedSince: c.unconfirmedSince } : {}),
-      durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(parsed, c.status),
-      ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
+      durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(outcome, c.status),
+      ...(attention ? { attention } : {}),
       summary: c.role === "reviewer"
         ? (extractReviewerSummary(r) ?? (verdict === "skipped" || verdict === "human" ? r.reason.trim() || null : null))
         : extractOracleSummary(r, isLast ? findings : []),
@@ -410,7 +372,7 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
     for (const item of filtered) {
       if (item.caseRecord.kind !== "arbitrate") continue;
       if (item.caseRecord.planPath?.trim()) arbReviewIds.add(item.caseRecord.planPath.trim());
-      for (const r of item.rounds) { const t = extractArbTarget(item.caseRecord, r.reason, parseRoundResultJson(r.result)); if (t) arbReviewIds.add(t); }
+      for (const r of item.rounds) { const t = extractArbTarget(item.caseRecord, r.reason, decodeRoundOutcome(r.result)); if (t) arbReviewIds.add(t); }
     }
 
     const steps: PipelineStepView[] = [], outcomes: CaseOutcomeSummary[] = [], findingMap = new Map<string, FindingView>();

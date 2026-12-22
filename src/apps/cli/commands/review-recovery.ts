@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { decodeRoundOutcome, isInterrupted } from "../../../kernel/round-outcome.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 
@@ -47,11 +47,11 @@ export async function readInterruptedReview(store: SqliteV1Store, orca: OrcaPort
         prior.round !== 1 || prior.worktreePath !== c.worktreePath || prior.baseSha !== c.baseSha ||
         prior.planHash !== c.planHash || prior.planPath !== c.planPath || (plan ? prior.lastReviewedSha !== expected.headSha : prior.lastReviewedSha)) return null;
     const r = store.getRound(prior.caseId, 1);
-    if (!r?.endedAt || !r.orcaDispatchId || !r.terminalHandle || !r.reason.endsWith("[coordinator interrupted]") ||
+    if (!r?.endedAt || !r.orcaDispatchId || !r.terminalHandle || !isInterrupted(r) ||
         r.agent !== expected.agent || r.model !== expected.model || r.effort !== expected.effort ||
         r.headSha !== expected.headSha || r.cliVersion !== expected.cliVersion || r.promptHash !== expected.promptHash) return null;
-    const digest = parseRoundResultJson(r.result)?.["interrupted_digest"];
-    if (typeof digest !== "string") return null;
+    const digest = decodeRoundOutcome(r.result)?.interruptedDigest;
+    if (!digest) return null;
     if (!await orca.workerSucceeded?.(r.orcaDispatchId)) return null;
     const bound = evidence(ctx, r);
     if (store.listCases({ repo: c.repo, branch: c.branch, kind: c.kind, limit: 1 })[0]?.caseId !== c.caseId ||
