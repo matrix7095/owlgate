@@ -225,6 +225,7 @@ export async function resolveRepoForgePort(
 }
 
 export function formatReviewStatusDescription(summary: string, caseId: string, crossFamily?: boolean | null): string {
-  const full = `${summary}${crossFamily === false ? " [same-family]" : ""} (${caseId})`;
-  return full.length <= 140 ? full : `${full.slice(0, 137)}...`;
+  // Shorten only the summary: the marker and the case ID are how a reader finds the review.
+  const suffix = `${crossFamily === false ? " [same-family]" : ""} (${caseId})`, room = 140 - suffix.length;
+  return `${summary.length <= room ? summary : `${summary.slice(0, room - 3)}...`}${suffix}`;
 }
