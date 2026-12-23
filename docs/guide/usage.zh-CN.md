@@ -59,7 +59,7 @@ owlgate why HEAD
 | 只预览，不做改动 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
 | 每份方案都先过目 | 以后先出方案，等我确认再改。 |
 
-最后一句会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
+最后一句会打开 `oracle.confirm_plans`。打开后，方案要等你确认才算数，打开之前 Oracle 已经批准的方案也一样。说“关掉计划确认”即可关闭。
 
 开发 OwlGate 本身时，遵循 [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](../protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
 

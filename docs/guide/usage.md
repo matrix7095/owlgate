@@ -59,7 +59,7 @@ Say one of these in an agent session in your repository. The [OwlGate skill](../
 | A preview without changes | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
 | To see every plan first | From now on, show me the plan and wait for my confirmation before editing. |
 
-The last one turns on `oracle.confirm_plans`. Say "stop confirming plans" to turn it off.
+The last one turns on `oracle.confirm_plans`. While it is on, a plan counts only after you confirm it, also one that Oracle approved before you turned it on. Say "stop confirming plans" to turn it off.
 
 When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md). For integrations, use the [JSON protocol and exit codes](../protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
