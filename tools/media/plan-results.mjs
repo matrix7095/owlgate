@@ -3,7 +3,7 @@ import { fontFor, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./
 const COPY = {
   en: {
     eyebrow: "PLAN REVIEW", title: "Ask before you build: five answers",
-    subtitle: "The agent writes a short plan first: what it wants to change, and why.",
+    subtitle: "First the agent writes down what to change, and why.",
     plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
     rows: [
       { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it points out." },

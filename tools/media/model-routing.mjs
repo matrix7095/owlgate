@@ -13,7 +13,7 @@ const COPY = {
       { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
       { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
     ],
-    policyFoot: "Who gets the job also depends on your settings and quota.",
+    policyFoot: "Your settings and quota also decide.",
     footer: "OwlGate passes the work along inside Orca. You copy nothing between windows.",
   },
   "zh-CN": {

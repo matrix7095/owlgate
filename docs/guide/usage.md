@@ -6,11 +6,11 @@ The [README](../../README.md) gives you the idea. The details are here: how to s
 
 ## Quick Start
 
-Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent (`claude`, `codex`, `opencode`, `pi` or `antigravity`). Open your repository in an Orca terminal or chat.
+You need Node.js 24 or later, Orca 1.4.292 or later and a coding agent that works there (`claude`, `codex`, `opencode`, `pi` or `antigravity`). Open your repository in an Orca terminal or chat.
 
-**Already installed?** Run `owlgate version`. To inspect an existing setup, start with `owlgate policy test --explain`. It previews the rule and candidate models without starting a review or publishing a status.
+**Already installed?** Run `owlgate version`. Then `owlgate policy test --explain` tells you which rule your current changes fall under and which models could review them. It is only a preview: no review starts, and nothing is written to your Git host.
 
-**New installation.** To get the CLI and the [Orca sidebar](#orca-plugin-panel) together, install the plugin as shown in the [README](../../README.md#quick-start). For the CLI alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the installed version.
+**New here?** Install the plugin as shown in the [README](../../README.md#quick-start) and you get the command line and the [Orca sidebar](#orca-plugin-panel) together. For the command line alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the version:
 
 ```sh
 npm install -g owlgate
@@ -19,7 +19,7 @@ owlgate version
 
 For a pinned install, use the release command in the [README](../../README.md#quick-start) or a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest).
 
-**Set up your agents.** Run this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Each detected agent gets the OwlGate skill and session reminders:
+**Introduce it to your agents.** Do this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Every agent it finds gets the OwlGate skill, which is its manual, and a reminder at the start of a session:
 
 ```sh
 owlgate guidance install
@@ -29,7 +29,7 @@ The skill ships with the CLI (4.10 or later) and follows its version. A copy tha
 
 Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent looks around first. Then it works out the "project scope" with you, a few lines on what this project does and what it does not. It runs `owlgate init` only after you agree. The steps are in [Set up a project](./agent-workflow.md#set-up-a-project).
 
-**Or run the commands yourself.** Run each step when it applies. Initialization installs a pre-push reminder. It creates no policy file and does not change branch rules. Get the repository owner's authorization first.
+**Prefer to type it yourself?** Run each step when you get there. `owlgate init` installs a reminder that speaks up before a push. It creates no policy file and does not change branch rules. If someone else owns the repository, ask them first.
 
 ```bash
 # Once per repository
@@ -44,7 +44,7 @@ owlgate review
 owlgate why HEAD
 ```
 
-On `BLOCK`, fix the reported issue, commit and repeat the review. On `PASS`, check the status for the exact commit on your Git host. Orca runs the agents. Your [Git host](./forges.md) enforces required checks and controls merging.
+`BLOCK` means something must be fixed: fix it, commit and ask for another review. `PASS` means it is through. Then look at your [Git host](./forges.md) and make sure the result belongs to that same commit. Required checks and merging are up to the Git host.
 
 On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. OwlGate does not require it. Branch rules that cannot be fully read produce a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
 
@@ -55,8 +55,8 @@ Say one of these in an agent session in your repository. The [OwlGate skill](../
 | You want | Say |
 | --- | --- |
 | Set up a project | Use the owlgate skill to set up OwlGate in this project. |
-| One improvement round | Improve this project with OwlGate and stop at a reviewed pull request. |
-| A look without any effect | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
+| One improvement | Improve this project with OwlGate and stop at a reviewed pull request. |
+| Just a look, nothing touched | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
 | To see every plan first | From now on, show me the plan and wait for my confirmation before editing. |
 
 The last one turns on `oracle.confirm_plans`. Say "stop confirming plans" to turn it off.
@@ -67,7 +67,7 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 The project scope is a few lines: what this project does and what it does not. You settle it once. After that you are needed only when you change your mind, or want agents to do more or less on their own. Your own requests get the same question as ideas that an agent finds.
 
-**Run a round.** Ask for one, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate does not start rounds itself. Each round follows [one procedure](./agent-workflow.md#improve-a-project) and can end without a change.
+**Get one improvement.** Just ask, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate never starts by itself. The agent follows [the same steps](./agent-workflow.md#improve-a-project) every time, and sometimes the answer is "nothing to change".
 
 **Step in when you like.** `owlgate pause` stops new plan and code reviews, and `owlgate resume` allows them again. A worker that is already running finishes.
 

@@ -22,7 +22,7 @@ orca plugin install matrix7095/owlgate
 | --- | --- |
 | **You** | Say what the project does and what it stays out of. How much agents may do alone is up to you too. |
 | **Your agents** | Look for something worth improving, change it, test it. They start when you ask, or when your scheduler does. |
-| **OwlGate** | Writes no code. It answers "go", "fix this first", "don't bother" or "ask the owner", and gets finished code checked by another agent. |
+| **OwlGate** | Writes no code. It answers "go", "fix this first" or "don't bother", or it leaves the question to you. Finished code goes to another agent for a check. |
 
 "Don't bother" is worth hearing. That is code you never have to look after, and you get the reason.
 

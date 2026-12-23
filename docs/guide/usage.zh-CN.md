@@ -6,11 +6,11 @@
 
 ## 快速开始
 
-准备 Node.js 24 或更高版本，使用 Orca 1.4.292 或更高版本。配置一个编程助手（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`），在 Orca 终端或聊天会话中打开仓库。
+你需要 Node.js 24 或更高版本，Orca 1.4.292 或更高版本，还有一个能用的编程 Agent（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`）。在 Orca 的终端或聊天里打开你的仓库。
 
-**已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
+**已经装过？** 运行 `owlgate version` 看看版本。`owlgate policy test --explain` 会告诉你，眼下的改动按哪条规则走、可能由哪个模型来审。这只是试跑，不会真的开始审查，也不会往代码平台上写东西。
 
-**首次安装。** 想同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)，按 [README](../../README.zh-CN.md#快速开始) 安装插件。只要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再核对版本。
+**第一次装？** 按 [README](../../README.zh-CN.md#快速开始) 装插件，命令行和 [Orca 侧栏](#orca-插件面板)就都有了。只要命令行，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，装完看一眼版本：
 
 ```sh
 npm install -g owlgate
@@ -19,7 +19,7 @@ owlgate version
 
 如果想固定版本，可以用 [README](../../README.zh-CN.md#快速开始) 里的发布包命令，或去 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest)。
 
-**让 Agent 接入。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装好 OwlGate skill 和会话提醒：
+**让 Agent 认识它。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。它找到的每个 Agent 都会装上 OwlGate 的使用说明（skill），开新会话时还会收到提醒：
 
 ```sh
 owlgate guidance install
@@ -29,7 +29,7 @@ skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手�
 
 然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 先把项目看一遍，再和你商量着写下“项目定位”，也就是几句话：这个项目做什么，不做什么。你同意后，它才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
-**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会安装推送前提醒，不生成策略文件。它不会修改分支规则。执行前请确认仓库负责人授权。
+**想自己敲命令也行。** 做到哪一步，就用哪条。`owlgate init` 会装一个推送前的提醒，不生成规则文件，也不改分支规则。仓库要是别人负责，先问过再运行。
 
 ```bash
 # 每个仓库初始化一次
@@ -44,7 +44,7 @@ owlgate review
 owlgate why HEAD
 ```
 
-遇到 `BLOCK`，修复问题、提交后再审。看到 `PASS`，核对代码平台上同一笔提交的检查状态。Orca 负责运行 Agent，[代码平台](./forges.md)负责执行必需检查和合并。
+看到 `BLOCK`，说明有问题必须修：修好，提交，再审一次。看到 `PASS` 就是通过了，再到[代码平台](./forges.md)上看一眼，确认结果对应的是同一笔提交。必需检查和合并都归代码平台管。
 
 在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
@@ -55,8 +55,8 @@ owlgate why HEAD
 | 你想要 | 就说 |
 | --- | --- |
 | 接入一个项目 | 用 owlgate 技能为这个项目设置 OwlGate。 |
-| 跑一轮改进 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
-| 只看看，不产生影响 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
+| 让它改进一次 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
+| 只看看，什么都别动 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
 | 每份方案都先过目 | 以后先出方案，等我确认再改。 |
 
 最后一句会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
@@ -67,7 +67,7 @@ owlgate why HEAD
 
 项目定位就是几句话：这个项目做什么，不做什么。写好一次就行，以后只有想改主意，或者想让 Agent 多做一点、少做一点时，才需要你出面。你自己提的需求也一样要过这一关，和 Agent 自己找到的活没有区别。
 
-**跑一轮改进**：直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 自己不会发起。每一轮都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，也可以以“不改”结束。
+**让 Agent 改进一次**：直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你在用的定时工具。OwlGate 自己不会开头。每次都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，最后也可能是“这次不用改”。
 
 **随时可以介入**：`owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
 
