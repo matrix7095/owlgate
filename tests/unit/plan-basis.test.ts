@@ -170,6 +170,7 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
 
   it.each([
     ["a blocker that the same round resolved", [blocker("P5", "Tests", { prior_id: "P1" })], ["P1"], ["P5"]],
+    ["a blocker that the same round lowered", [{ ...blocker("P1", "Tests", { prior_id: "P1" }), severity: "major" }, blocker("P5", "Tests", { prior_id: "P1" })], [], ["P5"]],
     ["a blocker that another finding continues", [blocker("P5", "Tests", { prior_id: "P1" }), blocker("P1", "Tests", { prior_id: "P1" })], [], ["P5", "P1"]],
   ])("does not inherit rounds through %s, also one round later", async (_label, second, resolved, ids) => {
     for (const confirm of [false, true]) {
@@ -179,6 +180,21 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
       const r3 = await p.ask(V2.replace("no job", "no background job"), revise(ids.map((id) => blocker(id, "Tests", { prior_id: id }))));
       expect(r3).toMatchObject({ exit: 1, result: "REVISE", round: 3, data: { softLanded: false, advisoryWatchpointIds: [] } });
       expect(r3.trailer).toBeUndefined();
+    }
+  });
+
+  it("does not inherit rounds from a blocker that was lowered to major in between", async () => {
+    const V3 = V2.replace("no job", "no background job"), V4 = V2.replace("no job", "no hidden job"), lowered = { ...blocker("P1", "Tests", { prior_id: "P1" }), severity: "major" };
+    for (const [limit, confirm] of [[2, false], [2, true], [3, false], [3, true]] as const) {
+      const p = project({ policy: `oracle:\n  plan_max_rounds: ${limit}\n  confirm_plans: ${confirm}\n` });
+      await p.ask(V1, P1);
+      expect(await p.ask(V2, revise([lowered, blocker("P2", "Tests")]))).toMatchObject({ exit: 1, round: 2 });
+      const answers = [revise([blocker("P5", "Tests", { prior_id: "P1" })], ["P2"]), ...(limit === 3 ? [revise([blocker("P5", "Tests", { prior_id: "P5" })])] : [])];
+      for (const [i, answer] of answers.entries()) {
+        const res = await p.ask(i ? V4 : V3, answer);
+        expect(res).toMatchObject({ exit: 1, result: "REVISE", round: 3 + i, data: { softLanded: false, advisoryWatchpointIds: [] } });
+        expect(res.trailer).toBeUndefined();
+      }
     }
   });
 
