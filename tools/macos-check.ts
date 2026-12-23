@@ -60,7 +60,8 @@ export function isMacosDue(last: MacosResult | null, nowMs: number): boolean {
 }
 
 function ghApi<T>(path: string): T {
-  return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8" })) as T;
+  // 100 runs are well over Node's default 1 MiB output limit.
+  return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })) as T;
 }
 
 export function readLastMacosResult(repo: string): MacosResult | null {
