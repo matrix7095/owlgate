@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.2.3
+
+### Patch Changes
+
+- a6dc0dd: `owlgate review` now gives the reviewer the plan that the commits name with `OwlGate-Plan`. Before, it always used the latest approved plan of the branch, which could belong to the next task. Commits without that line work as before.
+- 59ac7f7: The picture of the plan review answers in the usage guide and on the docs site now shows `NO_CHANGE` as well.
+
 ## 5.2.2
 
 ### Patch Changes

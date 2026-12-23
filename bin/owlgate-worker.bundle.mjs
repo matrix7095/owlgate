@@ -10164,7 +10164,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.2.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.2.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -22048,14 +22048,19 @@ function planStillHolds(input, db, plan) {
   let round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot), path = plan.planPath && normalizeWorktreePath(plan.planPath), approvedAt = Date.parse(round?.endedAt ?? "");
   return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" && readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) && (!outcome.planRules || outcome.planRules === readPlanRules(input.repoRoot, scope, input.env).key) && !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) => other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path && db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
 }
-function lookup(input, db, gate, id) {
-  if (!/^plan-[0-9a-f]{8}$/.test(id)) return null;
+var PLAN_ID = /^plan-[0-9a-f]{8}$/;
+function approvedPlan(input, db, headSha, id) {
+  if (!PLAN_ID.test(id)) return null;
   let c = db.getCase(id);
-  if (!c || c.kind !== "plan" || c.role !== "oracle" || c.repo !== input.repo || !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) || c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha)) return null;
+  if (!c || c.kind !== "plan" || c.role !== "oracle" || c.repo !== input.repo || !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) || c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, headSha)) return null;
   let round = db.getRound(id, c.round);
-  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c)) return null;
-  let receipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
-  return { plan: c, receipt };
+  return !round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c) ? null : { plan: c, planHash: c.planHash, planHead: round.headSha };
+}
+function lookup(input, db, gate, id) {
+  let found = approvedPlan(input, db, gate.headSha, id);
+  if (!found) return null;
+  let receipt = { caseId: id, planHash: found.planHash, planHead: found.planHead, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
+  return { plan: found.plan, receipt };
 }
 function hasPlanReceipt(input, db, gate, review) {
   try {
