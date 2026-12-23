@@ -4,9 +4,9 @@
 
 **You set the direction. Agents make the improvements.**
 
-Coding agents that improve a project on their own tend to cause two problems: they build features nobody needs, and the author is the only one who checks the code. OwlGate reviews the plan before any code is written. It asks whether the change is worth making and fits the project scope, your short statement of what the project does and does not do. After the commit, a different agent reviews the code. Changing the direction of the project stays your decision.
+Coding agents that improve a project on their own tend to cause two problems: they build features nobody needs, and nobody else checks their code. OwlGate reviews the plan before any code is written: is the change worth making, and does it fit the project scope, meaning what the project does and does not do? After the commit, a different agent reviews the code. Any change of direction is your decision.
 
-OwlGate is a plugin for Orca, the app that runs your coding agents. To install it:
+OwlGate is a plugin for [Orca](https://orca.dev/), the app that runs your coding agents. To install it:
 
 ```sh
 orca plugin install matrix7095/owlgate

@@ -30,8 +30,8 @@ export function coverSvg() {
   <circle cx="310" cy="330" r="190" fill="none" stroke="${INK.amber}" stroke-opacity="0.12" stroke-width="1.5" stroke-dasharray="3 10"/>
   ${owlMark(160, 170, 300)}
   ${text(92, 652, "OwlGate", { size: 132, weight: 900, fill: INK.title })}
-  ${text(98, 728, "You set the direction.", { size: 44, fill: "#C3CAD6" })}
-  ${text(98, 784, "Agents make the improvements.", { size: 44, fill: "#C3CAD6" })}
+  ${text(98, 728, "You set the direction.", { size: 40, fill: "#C3CAD6" })}
+  ${text(98, 782, "Agents make the improvements.", { size: 40, fill: "#C3CAD6" })}
   <rect x="98" y="828" width="110" height="6" rx="3" fill="${INK.amber}"/>
   ${cards}
 </svg>`;

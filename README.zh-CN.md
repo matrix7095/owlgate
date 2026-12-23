@@ -6,7 +6,7 @@
 
 让编程 Agent 自主改进项目，常见的问题有两个：做了没人需要的功能，写完的代码又只有它自己检查过。OwlGate 在写代码之前审核方案，看改动是否值得做、是否符合项目定位，也就是你确认过的“做什么、不做什么”。代码提交后，由另一个 Agent 审查。要不要改变项目方向，始终由你决定。
 
-OwlGate 是 Orca 的插件，Orca 是运行编程 Agent 的应用。安装命令：
+OwlGate 是 [Orca](https://orca.dev/) 的插件，Orca 是运行编程 Agent 的应用。安装命令：
 
 ```sh
 orca plugin install matrix7095/owlgate
