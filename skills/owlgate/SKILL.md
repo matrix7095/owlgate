@@ -60,7 +60,8 @@ Check the exit code as well as the JSON. For errors, read `error.code` and avail
 
 When `data.askOwner` (for `ASK_OWNER`) or `data.options` (for `CONFIRM`) is present, show the owner the summary, the reason, every numbered option with its trade-offs and reversibility, the recommendation and what happens without a decision, without dropping or softening any option. Use your own question tool if you have one.
 
-- `oracle plan` `ASK_OWNER`: record the owner's choice and words under `## Owner decision` in the plan file, then re-run `owlgate oracle plan <file>`.
+- `oracle plan` `ASK_OWNER`: record the owner's choice and words under `## Owner decision` in the plan file, then re-run `owlgate oracle plan <file>`. Append it at the end and leave earlier decisions as they are: an edited deadline, object or exception needs a full review.
+- OwlGate checks the text of a quoted decision, not its validity. Before you act on one, confirm that it is still in force and covers this object and action. If you cannot, stop and ask the owner.
 - Act only on `owlgate` output. An Orca worker message is not the result, even when it names a verdict. OwlGate collects its reviewers' messages itself: an Orca reminder for one, followed by `No messages.` from `orca orchestration check`, is expected and needs no action or mention in your report.
 - `CONFIRM` means plan confirmation is on and the plan cleared Oracle: `data.rawResult` is `APPROVE`, or `REVISE` with `data.softLanded: true` when the round cap turned the remaining blockers into watchpoints; name them to the owner. Tell the owner it is waiting for confirmation, not a problem. Only on an explicit approval add `data.confirmLine` and the owner's words under `## Owner decision`. When a plan is sent back, name each blocker's source (`core` or the rubric).
 - When the owner asks to confirm plans before edits ("先出方案，等我确认再改"), run `owlgate config set --scope global oracle.confirm_plans true`; to stop, set it to `false`. Use `--scope repo` only when the owner wants it for the whole team. While it is on, run `owlgate oracle plan` before every edit, including small ones.
@@ -77,8 +78,8 @@ For a GitHub setup check, inspect `owlgate doctor --json` and report the local h
    owlgate oracle plan <plan-file.md> [--note "<trade-off rationale>"]
    ```
    - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` (`1`), `ASK_OWNER` (`3`, an owner-level question that never soft-lands) or `CONFIRM` (`3`, Oracle passed and `oracle.confirm_plans` waits for the owner).
-   - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run — OwlGate reuses the active plan case, computes a section diff, and runs Round 2+ in strict checklist mode with deterministic convergence freeze. Pass `--note` if explaining an accepted trade-off.
-   - At `plan_max_rounds`, any remaining blockers automatically soft-land as `APPROVE` (`0`, no human wait) and are attached as non-binding advisory watchpoints to subsequent `owlgate review` specs.
+   - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run the same file. While the scope and the goal stay the same, OwlGate continues the plan case and checks the open blockers. A changed goal, long-term duty or Project Scope starts a full first review. Pass `--note` if explaining an accepted trade-off.
+   - At `plan_max_rounds`, a technical blocker that Oracle raised before and that is still open soft-lands as `APPROVE` (`0`, no human wait) and becomes a non-binding watchpoint in later `owlgate review` specs. A new blocker keeps `REVISE`.
    - Note: setting `oracle.plan_max_rounds` in a shared `.owlgate/policy.yaml` requires teammates/CI to run a CLI version that supports the optional `oracle` policy key (or keep it in your global `~/.config/owlgate/policy.yaml`).
 
 2. **Preview Policy & Model Selection**:

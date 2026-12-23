@@ -12,9 +12,10 @@ import {
   type GuidanceClient,
 } from "../../src/kernel/guidance.js";
 import {
-  buildOracleArbitrateSpec, hydrateBlockerAcceptanceCriteria, parsePlanMarkdownSections,
+  buildOracleArbitrateSpec, hydrateBlockerAcceptanceCriteria,
   validateOracleConclusionSemantics, type ArbitrationFindingContext,
 } from "../../src/kernel/oracle-roles.js";
+import { parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
 import { resolveModelQuotaFromSnapshots } from "../../src/kernel/quota.js";
 import { enforceRoundConvergenceFreeze } from "../../src/kernel/roles.js";
 import { parseRubricPrecheck } from "../../src/kernel/rubric-precheck.js";

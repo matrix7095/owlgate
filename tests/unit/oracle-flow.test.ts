@@ -8,13 +8,13 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
-  computePlanSectionDiff,
   enforcePlanConvergenceFreeze,
   formatPlanFindingsForDisplay,
   hydratePriorPlanBlockerAcceptanceCriteria,
-  parsePlanMarkdownSections,
   validateOracleConclusionSemantics,
 } from "../../src/kernel/oracle-roles.js";
+import { computePlanSectionDiff, parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 import { pickOracleModel, resolveOracleConfig } from "../../src/kernel/policy.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort, OrcaSendMessageRequest, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
@@ -539,9 +539,9 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         reservedFindingIds: new Set(["P1"]),
       },
     );
-    expect(frozenUntouched.downgraded).toEqual([{ id: "P9", reason: "untouched_section" }]);
-    expect(frozenUntouched.conclusion.result).toBe("APPROVE");
-    expect(frozenUntouched.conclusion.findings?.[0]?.severity).toBe("major");
+    expect(frozenUntouched.downgraded).toEqual([]);
+    expect(frozenUntouched.conclusion.result).toBe("REVISE");
+    expect(frozenUntouched.conclusion.findings?.[0]?.severity).toBe("blocker");
 
     const frozenUnknownSec = enforcePlanConvergenceFreeze(
       {
@@ -642,7 +642,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
             section: "3. Verification",
             claim: "Unrelated nit",
             acceptance_criteria: "Do nit",
-            prior_id: null,
+            prior_id: "P9",
           },
         ],
         resolved_prior_ids: [],
@@ -653,8 +653,8 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         priorOpenBlockers: [
           { id: "P1", severity: "blocker", section: "2. Architecture", claim: "Add fallback", acceptanceCriteria: "Document fallback" },
         ],
-        priorNonBlockers: [],
-        reservedFindingIds: new Set(["P1"]),
+        priorNonBlockers: [{ id: "P9", severity: "minor", section: "3. Verification", claim: "Unrelated nit" }],
+        reservedFindingIds: new Set(["P1", "P9"]),
       },
     );
     expect(frozenRestoredPrior.conclusion.result).toBe("REVISE");
@@ -752,6 +752,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
             JSON.stringify({
               kind: "plan",
               result: "REVISE",
+              same_plan: true,
               findings: [
                 {
                   id: "P1",
@@ -772,6 +773,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
             JSON.stringify({
               kind: "plan",
               result: "APPROVE",
+              same_plan: true,
               findings: [],
               resolved_prior_ids: ["P1"],
             }),
@@ -833,15 +835,24 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
           softLanded: false,
         }),
       );
-      const caseId = String(r1.output.data?.["caseId"]);
-      const r1RetryReq = startCalls[0]?.retryRequestId;
+      const unscopedCase = String(r1.output.data?.["caseId"]);
       expect(specsSeen[0]).not.toContain("Keep reports local.");
-      execFileSync("git", ["update-ref", "refs/remotes/origin/master", "HEAD"], { cwd: repo });
 
       const unchanged = await runCli(["oracle", "plan", planFile, "--json"], ctx);
       expect(unchanged.exitCode).toBe(2);
       expect(unchanged.output.error?.code).toBe("UNCHANGED_PLAN");
       expect(startCalls.length).toBe(1);
+
+      execFileSync("git", ["update-ref", "refs/remotes/origin/master", "HEAD"], { cwd: repo });
+      const rescoped = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(rescoped.output.data).toMatchObject({ result: "REVISE", round: 1 });
+      const caseId = String(rescoped.output.data?.["caseId"]);
+      expect(caseId).not.toBe(unscopedCase);
+      const r1RetryReq = startCalls[1]?.retryRequestId;
+      expect(specsSeen[1]).toContain("Keep reports local.");
+      const repeated = await runCli(["oracle", "plan", planFile, "--json"], ctx);
+      expect(repeated.output.error?.code).toBe("UNCHANGED_PLAN");
+      expect(startCalls.length).toBe(2);
 
       writeFileSync(
         planFile,
@@ -881,7 +892,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(r2Start.specPath).toContain("round-2");
       const r2Spec = specsSeen[specsSeen.length - 1]!;
       expect(r2Spec).toContain("Keep reports local.");
-      expect(r2Spec).toContain("Re-Review Mode (Round 2 of 2");
+      expect(r2Spec).toContain("Re-Review Mode (Round 2)");
       expect(r2Spec).toContain("Plan Diff Since Previous Round");
       expect(r2Spec).toContain("Disk failure is accepted as non-goal.");
 
@@ -898,7 +909,13 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const oracleItems = (rep.output.data?.["oracleItems"] as Array<Record<string, unknown>>) ?? [];
       expect(oracleItems.some((item) => item["caseId"] === caseId && item["round"] === 2 && item["softLanded"] === true)).toBe(true);
 
+      const publishPolicy = () => {
+        execFileSync("git", ["add", "-f", ".owlgate/policy.yaml"], { cwd: repo });
+        execFileSync("git", ["commit", "-qm", "policy"], { cwd: repo });
+        execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repo });
+      };
       const setOne = await runCli(["config", "set", "oracle.plan_max_rounds", "1", "--scope", "repo", "--json"], ctx);
+      publishPolicy();
       expect(setOne.exitCode).toBe(0);
       expect(resolveOracleConfig(setOne.output.data?.["policy"] as OwlGatePolicy).plan_max_rounds).toBe(1);
       const planFile2 = join(stateDir, "plan-single.md");
@@ -917,13 +934,14 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       );
 
       await runCli(["config", "set", "oracle.plan_max_rounds", "2", "--scope", "repo", "--json"], ctx);
+      publishPolicy();
       const planFile3 = join(stateDir, "plan-clean.md");
       writeFileSync(planFile3, "# Clean\n## 1. Scope\nV1.\n## 2. Architecture\nV1.\n", "utf8");
       nextMode = "r1_revise";
       const c1 = await runCli(["oracle", "plan", planFile3, "--json"], ctx);
       expect(c1.exitCode).toBe(1);
       const c3Id = String(c1.output.data?.["caseId"]);
-      writeFileSync(planFile3, "# Clean\n## 1. Scope\nV1.\n## 2. Architecture\nV2 with rollback.\n", "utf8");
+      writeFileSync(planFile3, "# Clean\n## 1. Scope\nV1.\n## 2. Architecture\nV1 with rollback.\n", "utf8");
       nextMode = "r2_clean_approve";
       const c2 = await runCli(["oracle", "plan", planFile3, "--json"], ctx);
       expect(c2.exitCode).toBe(0);
@@ -1076,7 +1094,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         } else if (mode === "f1_r2_approve" || mode === "f2_full_approve") {
           writeFileSync(
             conclusionPath,
-            JSON.stringify({ kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: ["P1"] }),
+            JSON.stringify({ kind: "plan", result: "APPROVE", same_plan: true, findings: [], resolved_prior_ids: ["P1"] }),
             "utf8",
           );
         } else if (mode === "f3_dup_then_unique") {
@@ -1190,7 +1208,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(f1R1.exitCode).toBe(1);
       const f1CaseId = String(f1R1.output.data?.["caseId"]);
 
-      writeFileSync(f1Plan, "# F1\n## 1. Intro\nBase.\n## 2. Design\nV2 with recovery.\n", "utf8");
+      writeFileSync(f1Plan, "# F1\n## 1. Intro\nBase.\n## 2. Design\nV1 with recovery.\n", "utf8");
       mode = "f1_r2_invalid_twice";
       const f1R2Fail = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
       expect(f1R2Fail.exitCode).toBe(3);
@@ -1201,7 +1219,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const f1R2Ok = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
       expect(f1R2Ok.exitCode).toBe(0);
       expect(f1R2Ok.output.data).toEqual(
-        expect.objectContaining({ caseId: f1CaseId, round: 2, result: "APPROVE", softLanded: false }),
+        expect.objectContaining({ caseId: f1CaseId, round: 3, result: "APPROVE", softLanded: false }),
       );
       expect(dispatchIdsByMode["f1_r2_approve"]?.length).toBe(1);
       expect(dispatchIdsByMode["f1_r2_invalid_twice"]).not.toContain(
@@ -1306,7 +1324,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const f3R1 = await runCli(["oracle", "plan", f3ChecklistPlan, "--json"], ctx);
       expect(f3R1.exitCode).toBe(1);
       expect(dupAttempt).toBe(2);
-      writeFileSync(f3ChecklistPlan, "# Checklist\n## 1. Intro\nV1.\n## 2. Design\nV2 with recovery.\n", "utf8");
+      writeFileSync(f3ChecklistPlan, "# Checklist\n## 1. Intro\nV1.\n## 2. Design\nV1 with recovery.\n", "utf8");
       mode = "f1_r2_approve";
       const f3R2 = await runCli(["oracle", "plan", f3ChecklistPlan, "--json"], ctx);
       expect(f3R2.exitCode).toBe(0);
@@ -1430,6 +1448,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
               JSON.stringify({
                 kind: "plan",
                 result: "APPROVE",
+                same_plan: true,
                 findings: [],
                 resolved_prior_ids: ["P1"],
               }),
@@ -1493,7 +1512,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
 
       execFileSync("git", ["checkout", "matrix7095/orca-fish"], { cwd: repo, stdio: "ignore" });
       execFileSync("git", ["branch", "-m", "matrix7095/orca-fish", "matrix7095/renamed-topic"], { cwd: repo });
-      writeFileSync(planFile, "# Plan\n## 1. Design\nAdded rollback step.\n", "utf8");
+      writeFileSync(planFile, "# Plan\n## 1. Design\nInitial. Added rollback step.\n", "utf8");
       mode = "plan_approve";
       const r2 = await runCli(["oracle", "plan", planFile, "--json"], ctx);
       expect(r2.exitCode).toBe(0);
@@ -1531,6 +1550,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
           createdAt: "2026-12-08T01:00:00Z",
           updatedAt: "2026-12-08T01:00:00Z",
         });
+        seedJudgedRound(arbStore, repo, "rev-arb-filter");
         arbStore.upsertFinding({
           caseId: "rev-arb-filter",
           findingId: "F1",

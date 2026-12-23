@@ -5,14 +5,14 @@ import { describe, expect, it } from "vitest";
 import { resolveRepoRoot, runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  appendUntrustedBlock, computePlanSectionDiff, enforcePlanConvergenceFreeze, parsePlanMarkdownSections, stepMarkdownFence,
-} from "../../src/kernel/oracle-roles.js";
-import { isPlanConfirmed, planBody } from "../../src/kernel/plan-confirmation.js";
+import { appendUntrustedBlock, enforcePlanConvergenceFreeze } from "../../src/kernel/oracle-roles.js";
+import { computePlanSectionDiff, parsePlanMarkdownSections, stepMarkdownFence } from "../../src/kernel/plan-sections.js";
+import { confirmationState } from "../../src/kernel/plan-confirmation.js";
 import { buildReviewerSpec } from "../../src/kernel/roles.js";
 import { normalizeRepoPath } from "../../src/kernel/utils.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 const headings = (md: string) => parsePlanMarkdownSections(md).map((s) => s.heading);
@@ -35,17 +35,17 @@ describe("plan Markdown sections", () => {
   it("keeps a # that belongs to the heading and drops only a closing sequence", () => {
     expect(headings("## Support C#\na\n## Support C\nb\n## Closed ##\nc")).toEqual(["Support C#", "Support C", "Closed"]);
     const plan = "# Plan\n## Support C#\nold\n## Rollout\nstep one\n";
-    const { downgraded } = enforcePlanConvergenceFreeze(
-      { kind: "plan", result: "REVISE", resolved_prior_ids: ["P1"], findings: [{ id: "P9", severity: "blocker", section: "Support C#", claim: "Late idea", acceptance_criteria: "Add it", prior_id: null }] },
-      { round: 2, planDiff: computePlanSectionDiff(plan, plan.replace("one", "two")), priorOpenBlockers: [{ id: "P1", severity: "blocker", section: "Rollout", claim: "Fix" }], priorNonBlockers: [] },
+    const { downgraded, conclusion } = enforcePlanConvergenceFreeze(
+      { kind: "plan", result: "REVISE", resolved_prior_ids: ["P1"], findings: [{ id: "P9", severity: "blocker", section: "Support C#", claim: "Late idea", acceptance_criteria: "Add it", prior_id: "P9" }] },
+      { round: 2, planDiff: computePlanSectionDiff(plan, plan.replace("one", "two")), priorOpenBlockers: [{ id: "P1", severity: "blocker", section: "Rollout", claim: "Fix" }], priorNonBlockers: [{ id: "P9", severity: "minor", section: "Support C#", claim: "Late idea" }] },
     );
-    expect(downgraded).toEqual([{ id: "P9", reason: "untouched_section" }]);
+    expect(downgraded).toEqual([{ id: "P9", reason: "promoted_non_blocker" }]);
+    expect(conclusion.result).toBe("APPROVE");
   });
 
   it("still finds the owner's approval after a one-line code span, and ignores one quoted in a fence", () => {
     const plan = "# Plan\n```npm test``` must pass.\n", approve = "OwlGate-Confirm: plan-0000000a/r1 approve\n> Go ahead.";
-    const pending = { caseId: "plan-0000000a", round: 1, bodyHash: planBody(plan) };
-    const confirmed = (body: string) => { const p = `${plan}\n## Owner decision\n${body}\n`; return isPlanConfirmed(p, pending, planBody(p)); };
+    const confirmed = (body: string) => confirmationState(plan, `${plan}\n## Owner decision\n${body}\n`, { caseId: "plan-0000000a", round: 1 }) === "confirmed";
     expect(confirmed(approve)).toBe(true);
     expect(confirmed(`\`\`\`md\n\`\`\`js\n${approve}\n\`\`\``)).toBe(false);
   });
@@ -102,6 +102,7 @@ describe("finding paths", () => {
             acceptanceCriteria: null, status: "overruled", dispute: "Intended", rulingReason: "Not a bug",
           });
         }
+        seedJudgedRound(store, cwd, "rev-old");
       } finally { store.close(); }
       const specs: string[] = [];
       const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };

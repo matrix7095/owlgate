@@ -34,9 +34,9 @@ Show the selected host's review results. Leave task scheduling to the host.
 
 Alternatively put a single link such as `[Scope](docs/scope.md)` in that section. Only a simple repository-relative Markdown path is supported. Keep the linked file dedicated to scope. Its entire text goes to the model. Do not include secrets.
 
-Fresh plan, decision and review dispatches use local `origin/HEAD` or, when missing, the sole available `origin/main` or `origin/master`. They never source scope from the worktree or a caller's review base. Merge and fetch first. A change to scope cannot govern its own review. A stale remote-tracking ref gives stale context. Reusing a pass or an approved plan does not dispatch another worker.
+Fresh plan, decision and review dispatches use local `origin/HEAD` or, when missing, the sole available `origin/main` or `origin/master`. They never source scope from the worktree or a caller's review base. Merge and fetch first. A change to scope cannot govern its own review. A stale remote-tracking ref gives stale context. A pass or an approved plan is reused without another worker only while the scope on the default branch is unchanged. After a scope change the next command judges the work again.
 
-A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the scope out of the prompt. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
+A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the scope out of the prompt. OwlGate names the problem in a warning. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
 
 ### Scope lock
 
@@ -64,7 +64,7 @@ Two hosts use the same project path. Keying the cache by host fixes one problem.
 owlgate oracle plan skills/owlgate/examples/plan.md --json
 ```
 
-Read `data.result`. On `REVISE`, address blockers and resubmit. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. On `CONFIRM` (exit 3), the plan cleared Oracle (`APPROVE`, or a round-cap soft-land with watchpoints) and the owner asked to confirm plans: show the plan and `data.options`, then stop until the owner approves. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
+Read `data.result`. On `REVISE`, address blockers and resubmit the same file. Oracle first checks that it is still the same plan; a different goal or a new long-term duty starts a full first review. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. On `CONFIRM` (exit 3), the plan cleared Oracle (`APPROVE`, or a round-cap soft-land with watchpoints) and the owner asked to confirm plans: show the plan and `data.options`, then stop until the owner approves. Append the answer to the plan without editing the text above it. A quoted owner decision counts only for the object, action and period it names: before you act on it, confirm that it is still in force. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
 
 ![Plan detail in Orca. Ignore late replies from the previous host.](../media/plan.png)
 

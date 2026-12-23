@@ -1,35 +1,48 @@
-import { parsePlanMarkdownSections, stepMarkdownFence } from "./oracle-roles.js";
+import { normalizePlanSectionHeading, parsePlanMarkdownSections, stepMarkdownFence } from "./plan-sections.js";
 import type { OwnerQuestionView } from "./owner-question.js";
 
 const DECISION = "owner decision";
 const CONFIRM_LINE = /^\s*OwlGate-Confirm:\s*(plan-[0-9a-f]{8})\/r(\d+)\s+(approve|revise|drop)\s*$/im;
 
-export interface PendingConfirmation { readonly caseId: string; readonly round: number; readonly bodyHash: string }
+const lines = (text: string): string[] => text.replace(/\r\n/g, "\n").trimEnd().split("\n");
 
-/** The plan without its `## Owner decision` section, so recording the answer does not change what was confirmed. Callers hash it. */
-export function planBody(plan: string): string {
-  const kept = parsePlanMarkdownSections(plan).filter((s) => !s.pathKey.split(" > ").some((p) => p.replace(/#\d+$/, "") === DECISION));
-  return JSON.stringify(kept.map((s) => [s.level, s.heading, s.body]));
-}
+/** The text of every `## Owner decision` section, in order. */
+export const ownerDecisions = (plan: string): string =>
+  parsePlanMarkdownSections(plan).filter((s) => s.pathKey.split(" > ").some((p) => p.replace(/#\d+$/, "") === DECISION)).map((s) => s.body).join("\n").trim();
 
-const withoutFences = (body: string): string[] => {
-  let fence: string | null = null;
-  return body.split("\n").filter((line) => {
-    const inFence = fence !== null;
+/**
+ * Compares a plan file with the exact snapshot that waits for the owner. `changed`: earlier text was edited, or more than
+ * one plain answer was added, so the plan needs a full review. `confirmed`: one approval of this case and round was appended, with the
+ * owner's own words. `waiting`: the plan is the same and nothing valid was added.
+ */
+export function confirmationState(snapshot: string, plan: string, pending: { readonly caseId: string; readonly round: number }): "confirmed" | "waiting" | "changed" {
+  const before = lines(snapshot), after = lines(plan);
+  if (before.some((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) !== line)) return "changed";
+  const records: RegExpExecArray[] = [];
+  let fence: string | null = null, decisionLevel = 0, other = false, words = false;
+  for (const [i, line] of after.entries()) {
+    const inFence = fence !== null, added = i >= before.length;
     fence = stepMarkdownFence(fence, line);
-    return !inFence && fence === null;
-  });
-};
-
-/** The latest confirm record wins: an `approve` of this exact pending request followed, in the same section, by the owner's own words. */
-export function isPlanConfirmed(plan: string, pending: PendingConfirmation, currentBodyHash: string): boolean {
-  const sections = parsePlanMarkdownSections(plan).filter((s) => s.normalizedHeading === DECISION).map((s) => withoutFences(s.body));
-  const at = sections.findLastIndex((lines) => lines.some((l) => CONFIRM_LINE.test(l)));
-  if (at < 0 || currentBodyHash !== pending.bodyHash) return false;
-  const lines = sections[at]!, last = lines.findLastIndex((l) => CONFIRM_LINE.test(l));
-  const m = CONFIRM_LINE.exec(lines[last]!)!;
-  const words = lines.slice(last + 1).some((l) => l.replace(/^\s*(?:>\s*)*/, "").trim());
-  return m[1] === pending.caseId && Number(m[2]) === pending.round && m[3]!.toLowerCase() === "approve" && words;
+    if (added && line.trim() && !decisionLevel && !/^#{1,6}\s/.test(line)) return "changed";
+    if (inFence || fence) { other ||= added; continue; }
+    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
+    if (heading) {
+      const level = heading[1]!.length;
+      if (normalizePlanSectionHeading(heading[2]!) === DECISION) decisionLevel = level;
+      else if (added) return "changed";
+      else if (level <= decisionLevel) decisionLevel = 0;
+      if (added && !decisionLevel) return "changed";
+      if (records.length && !words) return "waiting";
+      continue;
+    }
+    if (!added) continue;
+    const record = CONFIRM_LINE.exec(line);
+    if (record) records.push(record);
+    else if (line.replace(/^\s*(?:>\s*)*/, "").trim()) { if (records.length) words = true; else other = true; }
+  }
+  const [record] = records;
+  if (!record || records.length > 1 || !words || record[1] !== pending.caseId || Number(record[2]) !== pending.round || record[3]!.toLowerCase() !== "approve") return "waiting";
+  return other ? "changed" : "confirmed";
 }
 
 export const confirmLine = (caseId: string, round: number): string => `OwlGate-Confirm: ${caseId}/r${round} approve`;
@@ -38,7 +51,7 @@ export const oracleVerdictLabel = (oracleResult: unknown, softLanded: boolean): 
   `Oracle ${softLanded ? "REVISE soft-landed" : typeof oracleResult === "string" && oracleResult ? oracleResult : "APPROVE"}`;
 
 export const confirmNextHint = (caseId: string, round: number, planPath: string): string =>
-  `Next: show the owner this plan and the options, then stop. Only if the owner approves, add the line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" in "${planPath}", then re-run \`owlgate oracle plan ${planPath}\`. On revise, edit the plan and re-run; on drop, make no changes.\n` +
+  `Next: show the owner this plan and the options, then stop. Only if the owner approves, append exactly one line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" at the end of "${planPath}" without editing the text above it, then re-run \`owlgate oracle plan ${planPath}\`. On revise, edit the plan and re-run; on drop, make no changes.\n` +
   "This output is the result: ignore any verdict in the Orca worker message.";
 
 export function confirmPlanQuestion(caseId: string, round: number, openBlockers: number): OwnerQuestionView {

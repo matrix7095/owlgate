@@ -32,7 +32,8 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
-import { inspectPlanGate, verifyPlanCommits, hasPlanReceipt, PLAN_RECOVERY, OWNER_REQUIRED, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
+import { inspectPlanGate, verifyPlanCommits, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
+import { judgedUnderScope, readProjectScope, scopeBasis, scopeProblem } from "../../shared/project-scope.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { failReview, FIX_BLOCKERS, publishNote, reviewProgress, trackingLine, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
@@ -63,6 +64,7 @@ function formatRiskMatchDetailLines(heading: string, matches: readonly RiskRuleM
 function collectOverruledContext(
   store: SqliteV1Store, repoRoot: string, repo: string, branch: string, worktreePath: string,
   baseSha: string, headSha: string, hasExplicitBase: boolean, reusableCaseId: string | null, changedPathSet: ReadonlySet<string>,
+  sameScope: (c: CaseRecord) => boolean,
 ) {
   const caseOverruledIds = new Set<string>(), caseOverruledById = new Map<string, OverruledFindingContext>();
   const seenKeys = new Set<string>(), out: OverruledFindingContext[] = [], cutoffMs = Date.now() - OVERRULED_LOOKBACK_MS;
@@ -82,7 +84,7 @@ function collectOverruledContext(
   for (const prev of [...byBr, ...renamed]) {
     const sameOrAnc = prev.baseSha === baseSha || (!hasExplicitBase && Boolean(prev.baseSha && isCommitAncestor(repoRoot, prev.baseSha, baseSha)));
     const updatedMs = Date.parse(prev.updatedAt);
-    if (prev.caseId === reusableCaseId || !sameOrAnc || (Number.isFinite(updatedMs) && updatedMs < cutoffMs)) continue;
+    if (prev.caseId === reusableCaseId || !sameOrAnc || !sameScope(prev) || (Number.isFinite(updatedMs) && updatedMs < cutoffMs)) continue;
     for (const f of store.listFindings(prev.caseId, "overruled")) { const nf = findingPath(repoRoot, f.file); if (nf === null || changedPathSet.has(nf)) push(toCtx(f)); }
   }
   return { overruledContext: out, caseOverruledIds, caseOverruledById };
@@ -152,7 +154,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const headSha = resolveHeadSha(repoRoot);
     const planGate = inspectPlanGate(repoRoot, headSha);
     if (planGate.kind === "unknown") return errorOutput("review", "PLAN_POLICY_UNAVAILABLE", PLAN_UNAVAILABLE, 2, "owlgate doctor");
-    if (planGate.kind === "owner") return errorOutput("review", "SCOPE_OWNER_REQUIRED", OWNER_REQUIRED, 3, "owlgate why HEAD");
+    if (planGate.kind === "owner") return errorOutput("review", "SCOPE_OWNER_REQUIRED", ownerRequired(planGate), 3, "owlgate why HEAD");
     if (isSkip) {
       if (planGate.kind === "required") return errorOutput("review", "PLAN_REVIEW_REQUIRED", PLAN_RECOVERY, 2, "owlgate review");
       const s = getStore();
@@ -202,8 +204,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const observed = hasDb ? getStore().findLatestCase({ repo, branch, worktreePath, kind: "review" }) : null;
     const latestBranchCase = hasDb ? findEffectiveLatestReviewCase(getStore(), repoRoot, { repo, branch, worktreePath, headSha }) : null;
     const hasExplicitBase = Boolean(explicitBase);
+    const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(ctx), ...(ctx.env ? { env: ctx.env } : {}) }, projectScope = readProjectScope(repoRoot);
+    const priorHolds = latestBranchCase !== null && judgedUnderScope(identity, getStore().getRound(latestBranchCase.caseId, latestBranchCase.round), projectScope);
     let reusableCase: CaseRecord | null = null, baseSha = resolvedBaseSha;
-    if (planGate.kind !== "required" && latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
+    if (planGate.kind !== "required" && priorHolds && latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
       if (latestBranchCase.baseSha === resolvedBaseSha) reusableCase = latestBranchCase;
       else if (!hasExplicitBase && latestBranchCase.lastReviewedSha && isCommitAncestor(repoRoot, latestBranchCase.baseSha, resolvedBaseSha) && isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)) {
         reusableCase = latestBranchCase; baseSha = usedRollingParentFallback ? latestBranchCase.baseSha : resolvedBaseSha;
@@ -223,12 +227,11 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       event: "manual", changedFiles, planRequired: planGate.kind === "required", risk: risk.tier, riskAssessment: risk, authorAgent: null, authorFamily: null, available: [], reviewState: null,
       extraGeneratedPaths: trustedGeneratedPaths,
     }, glob);
-    const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(ctx) };
     const proof = planGate.kind === "required" && preDecision.action !== "human" ? verifyPlanCommits(identity, getStore(), planGate) : null;
     if (planGate.kind === "required" && preDecision.action !== "human" && (!proof || preDecision.action === "skip")) {
       return errorOutput("review", "PLAN_REQUIRED", PLAN_RECOVERY, 2, "owlgate oracle plan <file>", { headSha, policySha: planGate.policySha });
     }
-    if (proof && planGate.kind === "required" && latestBranchCase?.status === "block" && latestBranchCase.lastReviewedSha &&
+    if (proof && priorHolds && planGate.kind === "required" && latestBranchCase?.status === "block" && latestBranchCase.lastReviewedSha &&
       latestBranchCase.planHash === proof.receipt.planHash && isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha) &&
       hasPlanReceipt(identity, getStore(), { ...planGate, headSha: latestBranchCase.lastReviewedSha }, latestBranchCase)) {
       reusableCase = latestBranchCase;
@@ -307,7 +310,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       riskWarnings,
     );
     const riskWarningTextBlock = riskWarningLines.length > 0 ? `\n${riskWarningLines.join("\n")}` : "";
-    const riskCliWarnings = riskWarnings.map((m) => `High-risk review warning [${m.id}]: ${m.reason}${m.matchedPaths.length > 0 ? ` (${m.matchedPaths.join(", ")})` : ""}`);
+    const riskCliWarnings = [...(scopeProblem(projectScope) ? [scopeProblem(projectScope)!] : []), ...riskWarnings.map((m) => `High-risk review warning [${m.id}]: ${m.reason}${m.matchedPaths.length > 0 ? ` (${m.matchedPaths.join(", ")})` : ""}`)];
     const withRiskStatusPrefix = (summary: string): string =>
       riskWarningRuleIds.length > 0 ? `[Risk: ${riskWarningRuleIds.join(",")}] ${summary}` : summary;
 
@@ -316,7 +319,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         l2Rules, template, docs, proof?.receipt])).digest("hex");
     const forceReview = boolFlag(args.flags, "force");
     const trySyncExisting = async (ruleIndex: number | null): Promise<ReviewCommandResult | null> => {
-      if (!forceReview && (!hasExplicitBase || syncOnly) && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
+      if (!forceReview && priorHolds && (!hasExplicitBase || syncOnly) && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
         (planGate.kind !== "required" || hasPlanReceipt(identity, getStore(), planGate, latestBranchCase))) {
         const forge = await getForge();
         if (syncOnly) {
@@ -332,7 +335,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
               !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok)
             return syncMiss("unverified_round");
           const catalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
-          if (!basePolicyForRef.ok || outcome.syncFingerprint !== syncFingerprint(loadReviewerPromptTemplate(repoRoot), catalog.docs))
+          if (!basePolicyForRef.ok || outcome.syncFingerprint !== syncFingerprint(loadReviewerPromptTemplate(repoRoot, projectScope), catalog.docs))
             return syncMiss("policy_or_evidence_changed");
         }
         const scope = { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: "The same commit and base already passed. No new review is needed." };
@@ -347,8 +350,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         };
       }
       if (syncOnly) return syncMiss(!latestBranchCase ? "no_review" : latestBranchCase.status !== "pass" ? "latest_not_pass"
-        : latestBranchCase.lastReviewedSha !== headSha ? "head_changed" : latestBranchCase.baseSha !== baseSha ? "base_changed" : "plan_receipt_invalid");
-      if (proof || !hasDb || forceReview || reusableCase) return null;
+        : latestBranchCase.lastReviewedSha !== headSha ? "head_changed" : latestBranchCase.baseSha !== baseSha ? "base_changed" : !priorHolds ? "project_scope_changed" : "plan_receipt_invalid");
+      if (proof || !hasDb || forceReview || reusableCase || !priorHolds) return null;
       const carry = findCleanSyncPassedCase({
         repoRoot, store: getStore(), repo, branch, worktreePath, baseSha, headSha, riskTier: risk.tier,
         usedRollingParentFallback, hasExplicitBase, policy, event: "manual", extraGeneratedPaths: trustedGeneratedPaths, glob,
@@ -378,6 +381,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         result: encodeRoundResult({
           verdict: "PASS", head_sha: headSha, summary: carrySummary, findings: [], resolved_prior_ids: [],
           carried_forward_from: fromId, carried_forward_from_sha: fromSha, carry_reason: carry.reason,
+          project_scope: scopeBasis(projectScope),
         }),
       })) return reviewChanged(fromId);
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, fromId));
@@ -428,27 +432,18 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const activePrior = allReusable.filter((f) => f.status === "open" || f.status === "upheld");
     const { overruledContext, caseOverruledIds, caseOverruledById } = collectOverruledContext(
       store, repoRoot, repo, branch, worktreePath, baseSha, headSha, hasExplicitBase, reusableCase?.caseId ?? null, changedPathSet,
+      (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
-    const approvedPlan = proof?.plan ?? store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
+    const latestApproved = proof?.plan ?? store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
+    const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved)) ? latestApproved : null;
     const planAdvisoryWatchpoints = approvedPlan
       ? store.listFindings(approvedPlan.caseId, "open").filter((f) => f.severity === "blocker")
           .map((f) => ({ id: f.findingId, section: f.file, claim: f.claim, acceptanceCriteria: f.acceptanceCriteria ?? null }))
       : [];
 
-    const stateDir = resolveV1StateDir(ctx), template = loadReviewerPromptTemplate(repoRoot);
-    const planLinkRef = makeCaseRecord({
-      caseId, role: "reviewer", kind: "review", repo, branch, worktreePath, status: "running", round: (reusableCase?.round ?? 0) + 1, baseSha,
-      lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
-      planPath: approvedPlan?.planPath ?? reusableCase?.planPath ?? null,
-      planHash: approvedPlan?.planHash ?? reusableCase?.planHash ?? null,
-      createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
-    });
-    const attachedPlan = approvedPlan ?? (planLinkRef.planHash
-      ? store.listCases({ role: "oracle", kind: "plan", repo, status: "approve" })
-        .find((p) => p.planHash === planLinkRef.planHash && p.planPath === planLinkRef.planPath)
-      : undefined);
-    const approvedPlanPath = resolveApprovedPlanPath(stateDir, attachedPlan ?? planLinkRef);
+    const { stateDir } = identity, template = loadReviewerPromptTemplate(repoRoot, projectScope);
+    const approvedPlanPath = approvedPlan ? resolveApprovedPlanPath(stateDir, approvedPlan) : null;
 
     const pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
     const loopCfg = { arbitrateAfter: reviewCfg.arbitrate_after, maxRounds: reviewCfg.max_rounds, rotateAfterRounds: reviewCfg.rotate_after_rounds, rotateAfterTokens: reviewCfg.rotate_after_tokens };
@@ -485,8 +480,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const attemptRecord = makeCaseRecord({
         caseId, role: "reviewer", kind: "review", repo, branch, worktreePath, status: "running", round: nextRound, baseSha,
         lastReviewedSha: reusableCase?.lastReviewedSha ?? null,
-        planPath: approvedPlan?.planPath ?? reusableCase?.planPath ?? null,
-        planHash: approvedPlan?.planHash ?? reusableCase?.planHash ?? null,
+        planPath: approvedPlan?.planPath ?? null,
+        planHash: approvedPlan?.planHash ?? null,
         createdAt: reusableCase?.createdAt ?? now, updatedAt: attemptNow,
       });
       const slot = store.tryBeginRunningCaseWithSlot(attemptRecord, {
@@ -549,7 +544,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         ? computeIncrementalDeltaSinceReviewed(repoRoot, reusableCase.baseSha, reusableCase.lastReviewedSha, baseSha, headSha, trustedGeneratedPaths, glob) : null;
       if (delta?.ok) { incrementalDiff = delta.diff; incrementalChangedFiles = delta.nonGeneratedFiles; }
       else { incrementalDiff = runPinnedDiff(repoRoot, reusableCase.lastReviewedSha, headSha); incrementalChangedFiles = collectRangeChangedFiles(repoRoot, reusableCase.lastReviewedSha, headSha).map((f) => f.path); }
-    } else if (!proof && !reusableCase && !forceReview && !hasExplicitBase && !usedRollingParentFallback && !risk.reviewBlocking &&
+    } else if (!proof && !reusableCase && priorHolds && !forceReview && !hasExplicitBase && !usedRollingParentFallback && !risk.reviewBlocking &&
       latestBranchCase?.status === "pass" && latestBranchCase.baseSha && latestBranchCase.lastReviewedSha && latestBranchCase.lastReviewedSha !== headSha &&
       isCommitAncestor(repoRoot, latestBranchCase.baseSha, baseSha) && isCommitAncestor(repoRoot, latestBranchCase.lastReviewedSha, headSha)) {
       const delta = computeIncrementalDeltaSinceReviewed(repoRoot, latestBranchCase.baseSha, latestBranchCase.lastReviewedSha, baseSha, headSha, trustedGeneratedPaths, glob);
@@ -600,9 +595,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
       latestBranchCase.branch === branch && latestBranchCase.worktreePath === worktreePath &&
       latestBranchCase.planHash === caseBaseRecord.planHash ? latestBranchCase : null;
-    const earlierFindings = previousPass ? store.listFindings(previousPass.caseId)
+    const earlierCase = previousPass ?? (latestBranchCase?.status === "block" && !priorHolds ? latestBranchCase : null);
+    const earlierFindings = earlierCase ? store.listFindings(earlierCase.caseId)
       .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(findingPath(repoRoot, f.file) ?? ""))
-      .slice(0, 12).map(f => ({ source: previousPass.caseId, id: f.findingId, severity: f.severity,
+      .slice(0, 12).map(f => ({ source: earlierCase.caseId, id: f.findingId, severity: f.severity,
         status: f.status, file: f.file, line: f.line, claim: f.claim.slice(0, 300) })) : [];
     const priorOpenBlockers = activePrior.filter((f) => f.severity === "blocker").map((f) => ({
       id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
@@ -683,7 +679,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
       const publish = async (state: "success" | "failure" | "error" | "pending", description: string) => {
         timing.enter("publish");
-        const status = await writeCommitStatusSafe(forge, headSha, state, description);
+        const status = state === "success" && store.getSetting("paused") === "1"
+          ? { written: false, kind: forge.kind, state, message: "OwlGate is paused. Run owlgate resume, then owlgate review --sync-only." } : await writeCommitStatusSafe(forge, headSha, state, description);
         timing.enter();
         forgeFinalized = true;
         try { store.recordPublishTime(caseId, round, timing.ms.publish!); } catch {}
@@ -757,7 +754,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         ...conclusion,
         ...(session.recoveredFrom ? { recovered_from: session.recoveredFrom } : {}),
         timing_ms: timing.ms, attempts: timing.attempts,
-        base_sha: baseSha, sync_fingerprint: syncFingerprint(template, rubricCatalog.docs),
+        base_sha: baseSha, project_scope: scopeBasis(projectScope), sync_fingerprint: syncFingerprint(template, rubricCatalog.docs),
         review_scope: { kind, earlierCaseId: previousPass?.caseId ?? null, priorSha: scope.priorSha, fileCount: scope.fileCount, force: forceReview,
           baseSource: args.flags.has("base") ? "explicit" : prRef ? "pr" : "default", previousCaseId: latestBranchCase?.caseId ?? null },
         ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
@@ -779,6 +776,16 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const closeSettled = () => session.recoveredFrom ? Promise.resolve() : closeCaseTerminals(store, orca, caseId, session.ownedDispatchIds);
 
       const verdict = verdictStep.action.kind === "pass" ? "pass" : verdictStep.action.kind === "escalate_human" ? "human" : "block";
+      const nowScope = readProjectScope(repoRoot), scopeMoved = nowScope.sha !== projectScope.sha && (!projectScope.key || nowScope.key !== projectScope.key);
+      if (scopeMoved || (verdict === "pass" && !proof && !["off", "clear"].includes(inspectPlanGate(repoRoot, headSha).kind))) {
+        const what = scopeMoved ? "project scope" : "plan rules";
+        const message = `The ${what} on the default branch changed during the review. Its verdict was not recorded. Run owlgate review again.`;
+        if (!settleCase({ ...(reusableCase ?? { ...caseBaseRecord, status: "error" }), updatedAt: endIso }, { round: { ...session.roundRecord, endedAt: endIso, result: encodeRoundResult({ summary: message }) } })) return await lostCase();
+        await closeSettled();
+        await publish("error", formatReviewStatusDescription(`The ${what} changed during review`, caseId)).catch(() => {});
+        return errorOutput("review", scopeMoved ? "SCOPE_CHANGED" : "PLAN_EVIDENCE_CHANGED", message, 2, "owlgate review", { caseId, round });
+      }
+      const planGone = !proof && approvedPlan !== null && !planStillHolds(identity, store, approvedPlan);
       if (verdict === "pass" && proof) {
         // The receipt is checked against the stored round, so the round is recorded before the case is settled.
         if (!store.commitCase({ expected: caseBaseRecord, next: caseBaseRecord, ...result })) return await lostCase();
@@ -787,7 +794,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           return errorOutput("review", "PLAN_EVIDENCE_CHANGED", "Plan evidence changed during review. Recheck the plan before retrying.", 2, "owlgate review", { caseId });
         }
       }
-      if (!settleCase({ ...caseBaseRecord, status: verdict, lastReviewedSha: headSha, updatedAt: endIso }, result)) return await lostCase();
+      if (!settleCase({ ...caseBaseRecord, ...(planGone ? { planPath: null, planHash: null } : {}), status: verdict, lastReviewedSha: headSha, updatedAt: endIso }, result)) return await lostCase();
       if (verdictStep.action.kind === "pass") {
         progress("Publishing review result");
         const forgeStatus = await publish("success", formatReviewStatusDescription(withRiskStatusPrefix(conclusion.summary), caseId, decision.pick.crossFamily));

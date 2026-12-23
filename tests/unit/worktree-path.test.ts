@@ -6,6 +6,7 @@ import { normalizePathFormat, normalizeWorktreePath } from "../../src/adapters/f
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 describe("cross-OS worktree path normalization", () => {
   it("normalizes backslash vs forward-slash, drive letter case, extended-length prefixes, and trailing slashes", () => {
@@ -110,6 +111,7 @@ describe("cross-OS worktree path normalization", () => {
           createdAt: "2026-12-07T08:00:00Z",
           updatedAt: "2026-12-07T08:05:00Z",
         });
+        seedJudgedRound(store, repo, "rev-link-1");
       } finally {
         store.close();
       }

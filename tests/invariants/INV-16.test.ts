@@ -14,6 +14,7 @@ import {
   createGitRepoTemplate,
   type GitRepoTemplate,
 } from "../helpers/git-template.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 let emptyRepoTpl: GitRepoTemplate;
 beforeAll(() => {
@@ -397,6 +398,8 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         createdAt: "2026-12-08T00:00:00Z",
         updatedAt: "2026-12-08T00:01:00Z",
       });
+
+      seedJudgedRound(store, dir, "rev-pass-mt");
 
       store.upsertCase({
         caseId: "rev-err-r1-transient",

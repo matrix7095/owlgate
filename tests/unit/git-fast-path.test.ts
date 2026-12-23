@@ -28,6 +28,7 @@ import {
   createGitRepoTemplate,
   type GitRepoTemplate,
 } from "../helpers/git-template.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 let emptyRepoTpl: GitRepoTemplate;
 let committedRepoTpl: GitRepoTemplate;
@@ -235,6 +236,7 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
           createdAt: "2026-12-11T00:00:00.000Z",
           updatedAt: "2026-12-11T00:00:00.000Z",
         });
+        seedJudgedRound(store, repoRoot, "rev-origin-check");
       } finally {
         store.close();
       }

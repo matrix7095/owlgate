@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -11,6 +12,7 @@ import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import { validateCliOutput } from "../../src/contracts/index.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 let tplRepo: GitRepoTemplate | null = null;
 afterAll(() => { if (tplRepo) { tplRepo.cleanup(); tplRepo = null; } });
@@ -48,7 +50,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       expect(oraRes.output.error).toMatchObject({ code: "NO_ORCA_TERMINAL", next_command: "owlgate doctor", details: { recovery: expect.any(String) } });
       const headSha = git(repo, "rev-parse", "HEAD"), baseSha = git(repo, "merge-base", "main", "HEAD"), rc = resolveRepoContext(repo), now = new Date().toISOString();
       const store = new SqliteV1Store(dbPath);
-      try { store.upsertCase({ caseId: "rev-cached01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "pass", round: 1, baseSha, lastReviewedSha: headSha, planPath: null, planHash: null, createdAt: now, updatedAt: now }); } finally { store.close(); }
+      try { store.upsertCase({ caseId: "rev-cached01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "pass", round: 1, baseSha, lastReviewedSha: headSha, planPath: null, planHash: null, createdAt: now, updatedAt: now }); seedJudgedRound(store, repo, "rev-cached01"); } finally { store.close(); }
       const cachedRes = await runCli(["review", "--json"], { cwd: repo, env, v1DbPath: dbPath, stateDir, forge: noopForge });
       expect([cachedRes.exitCode, cachedRes.output.data?.["alreadyPassed"]]).toEqual([0, true]);
       const offline = await runCli(["review"], { cwd: repo, env, v1DbPath: dbPath, stateDir,
@@ -103,7 +105,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       listInstalledAgents: async () => [{ id: "codex", name: "Codex" }], listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
       listAgents: async () => [{ agent: "claude", state: "working" }], showTerminal: async (h) => ({ handle: h, status: "running" }), closeTerminal: async (h) => ({ ok: true, handle: h }),
       workerStart: async (req) => {
-        const p = mode === "plan" ? { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
+        const p = mode === "plan" ? { kind: "plan", result: "APPROVE", same_plan: true, findings: [], resolved_prior_ids: [] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
         writeFileSync(/conclusion_path:\s*`([^`]+)`/.exec(readFileSync(req.specPath, "utf8"))![1]!, JSON.stringify(p), "utf8");
         return { status: "ready", recoverableStartUnknown: false, runId: "r1", taskId: "t1", dispatchId: "d1", terminal: "term_1", state: "ready", keptOpen: true, notes: [] };
       },
@@ -121,11 +123,13 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       const optFile = join(stateDir, "opts.json"); writeFileSync(optFile, JSON.stringify({ question: "Pick", options: [{ id: "opt_a" }, { id: "opt_b" }] }));
       expect([(await runCli(["oracle", "decide", optFile], { ...baseCtx, progress: (l) => decProg.push(l) })).exitCode, decProg.join("\n").includes("Oracle decide round 1 · codex/gpt-6.2-astra")]).toEqual([0, true]);
       const rc = resolveRepoContext(repo), now = new Date().toISOString(), deadPlan = join(stateDir, "dead-plan.md"), store = new SqliteV1Store(dbPath);
-      writeFileSync(deadPlan, "# Plan\nV1.\n");
-      const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: "oldhash", createdAt: now, updatedAt: now };
+      const judgedDir = join(stateDir, "cases", "plan-dead1", "round-1");
+      mkdirSync(judgedDir, { recursive: true }); writeFileSync(join(judgedDir, "plan-snapshot.md"), "# Plan\nV1.\n"); writeFileSync(deadPlan, "# Plan\nV1 with a rollback.\n");
+      const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: createHash("sha256").update("# Plan\nV1.\n").digest("hex"), createdAt: now, updatedAt: now };
       try {
         store.upsertCase({ caseId: "rev-arb01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         store.upsertFinding({ caseId: "rev-arb01", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker", file: "app.ts", line: 1, claim: "False blocker", acceptanceCriteria: "Fix it", rubricId: null, status: "open", dispute: null, rulingReason: null });
+        store.upsertCase(prevPlan); seedJudgedRound(store, repo, "plan-dead1", { result: "REVISE", plan_hash: prevPlan.planHash });
         store.upsertCase({ ...prevPlan, status: "running", round: 2 });
         store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", line: null, claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
         store.setSetting("round-owner:plan-dead1", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));

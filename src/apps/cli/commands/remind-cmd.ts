@@ -1,5 +1,5 @@
 import { trustedPlanRules, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
-import { readProjectScope } from "./project-scope.js";
+import { readProjectScope } from "../../shared/project-scope.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

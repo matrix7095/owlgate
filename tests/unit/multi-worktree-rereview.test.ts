@@ -17,6 +17,9 @@ import { isAdditiveConflictEligiblePath, isPureAdditiveDiff3Resolution } from ".
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 import { mergeReleasePrWithQueueFallback } from "../../tools/release-window.js";
 import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
+import { readProjectScope, scopeBasis } from "../../src/apps/shared/project-scope.js";
+import { encodeRoundResult } from "../../src/kernel/round-outcome.js";
 
 let tpl: GitRepoTemplate;
 beforeAll(() => {
@@ -437,6 +440,7 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
         worktreePath: dir, status: "pass", round: 1, baseSha, lastReviewedSha: passedSha,
         planPath: null, planHash: null, createdAt: "2026-12-13T00:00:00Z", updatedAt: "2026-12-13T00:01:00Z",
       });
+      seedJudgedRound(store, dir, "rev-pass-contest");
 
       // F2 (same-base): 150-line README.md edit after code PASS MUST be blocked by earlier lines_changed > 100 rule.
       const bigReadme = "# Demo\n" + Array.from({ length: 150 }, (_, i) => `Line ${i + 1}`).join("\n") + "\n";
@@ -640,7 +644,7 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
         caseId: "rev-reuse-1", round: 1, headSha, trigger: "manual", ruleIndex: 0, reason: "prior block",
         agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", cliVersion: null, promptHash: null,
         orcaRunId: "run_prev", orcaTaskId: "task_prev", orcaDispatchId: "ctx_prev", terminalHandle: "term_prev",
-        sessionId: null, result: null, startedAt: s2At, endedAt: s2At,
+        sessionId: null, result: encodeRoundResult({ verdict: "BLOCK", project_scope: scopeBasis(readProjectScope(dir)) }), startedAt: s2At, endedAt: s2At,
       });
       const s3At = seedTwoBusy("reuse");
       let releaseTimer3: ReturnType<typeof setTimeout> | undefined;

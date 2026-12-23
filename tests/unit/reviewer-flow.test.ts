@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -40,6 +41,7 @@ import {
   readHeadSha,
   type GitRepoTemplate,
 } from "../helpers/git-template.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const LOOP_CFG: ReviewLoopConfig = {
   arbitrateAfter: 3,
@@ -2368,7 +2370,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       const repoSlug = `local/${basename(dir)}`;
       const planFile = join(stateDir, "approved-plan.md");
-      writeFileSync(planFile, "# Plan\n## 1. Scope\nShip deterministic gate.\n", "utf8");
+      const planText = "# Plan\n## 1. Scope\nShip deterministic gate.\n", planHash = createHash("sha256").update(planText).digest("hex");
+      writeFileSync(planFile, planText, "utf8");
+      mkdirSync(join(stateDir, "cases", "plan-appr-wt", "round-1"), { recursive: true });
+      writeFileSync(join(stateDir, "cases", "plan-appr-wt", "round-1", "plan-snapshot.md"), planText, "utf8");
       // Overruled findings are only carried for 14 days, so the seeded cases must stay recent.
       const isoMinutesAgo = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
       const seedStore = new SqliteV1Store(dbPath);
@@ -2385,7 +2390,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           baseSha: null,
           lastReviewedSha: base1,
           planPath: planFile,
-          planHash: "abc123",
+          planHash,
           createdAt: isoMinutesAgo(60),
           updatedAt: isoMinutesAgo(59),
         });
@@ -2401,10 +2406,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           baseSha: base1,
           lastReviewedSha: feat1,
           planPath: planFile,
-          planHash: "abc123",
+          planHash,
           createdAt: isoMinutesAgo(58),
           updatedAt: isoMinutesAgo(57),
         });
+        seedJudgedRound(seedStore, dir, "plan-appr-wt", { kind: "plan", result: "APPROVE", plan_hash: planHash });
+        seedJudgedRound(seedStore, dir, "rev-old-ov");
         seedStore.upsertFinding({
           caseId: "rev-old-ov",
           findingId: "F99",
@@ -2545,7 +2552,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const caseId = String(r1.output.data?.["caseId"]);
       expect(specs[0]).toContain("Incremental Follow-Up Review");
       expect(specs[0]).toContain("review EVERY incremental hunk below in full");
-      expect(specs[0]).toContain(`approved_plan_path: \`${planFile}\``);
+      expect(specs[0]).toContain(`approved_plan_path: \`${join(stateDir, "cases", "plan-appr-wt", "round-1", "plan-snapshot.md")}\``);
       expect(specs[0]).toContain("Style preference on feature constant");
 
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
