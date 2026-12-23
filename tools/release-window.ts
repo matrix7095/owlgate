@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { MacosResult } from "./macos-check.js";
 
 export interface ReleaseCheckEntry {
   readonly name?: string;
@@ -31,6 +32,7 @@ export interface QuietWindowInput {
   readonly prBehindMain: number;
   readonly activeReleaseRuns: number;
   readonly latestReleaseRunUpdatedAt: string | null;
+  readonly lastMacosResult: MacosResult | null;
   readonly quietMinutes: number;
   readonly nowMs: number;
   readonly requiredChecks?: readonly string[];
@@ -215,7 +217,6 @@ export function handleFailedReleaseCiCheck(
 export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
   "Verify (ubuntu-latest · Node 24)",
   "Verify (ubuntu-latest · Node 26)",
-  "Verify (macos-latest · Node 24)",
   "Verify (windows-latest · Node 24)",
   "PR Governance (ADR & Changeset)",
 ];
@@ -366,6 +367,15 @@ export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDe
         reason: `Required CI check "${required}" has not passed on Release PR #${input.pr.number}.`,
       };
     }
+  }
+
+  // macOS runs on main by itself. No result yet, or no machine, does not hold a release; a failure does until a pass.
+  if (input.lastMacosResult && !input.lastMacosResult.passed) {
+    return {
+      shouldMerge: false,
+      code: "MACOS_FAILED",
+      reason: `macOS tests last failed on main at ${input.lastMacosResult.sha.slice(0, 7)} and have not passed since: ${input.lastMacosResult.url}`,
+    };
   }
 
   const quietMs = Math.max(1, input.quietMinutes) * 60_000;
@@ -552,6 +562,7 @@ if (isMain) {
   let prBehindMain = 0;
   let activeReleaseRuns = 0;
   let latestReleaseRunUpdatedAt: string | null = null;
+  let lastMacosResult: MacosResult | null = null;
 
   if (pr && repo) {
     const headCommit = ghJson<{ sha?: string; commit?: { committer?: { date?: string } } }>([
@@ -574,6 +585,8 @@ if (isMain) {
       `repos/${repo}/actions/workflows/release.yml/runs?status=completed&per_page=1`,
     ]);
     latestReleaseRunUpdatedAt = completed.workflow_runs?.[0]?.updated_at ?? null;
+    const macosCheck = (await import(new URL("./macos-check.ts", import.meta.url).href)) as typeof import("./macos-check.js");
+    lastMacosResult = macosCheck.readLastMacosResult(repo);
   }
 
   const decision = evaluateQuietWindowMerge({
@@ -583,6 +596,7 @@ if (isMain) {
     prBehindMain,
     activeReleaseRuns,
     latestReleaseRunUpdatedAt,
+    lastMacosResult,
     quietMinutes,
     nowMs: Date.now(),
   });
@@ -592,6 +606,9 @@ if (isMain) {
     writeGithubOutput("merged", mergeMode === "direct" ? "true" : "false");
   } else {
     writeGithubOutput("merged", "false");
+    if (decision.code === "MACOS_FAILED") {
+      console.log(`::error title=Release on hold::${decision.reason}`);
+    }
     if (decision.code === "CHECK_FAILED" && pr && repo) {
       const retryResult = handleFailedReleaseCiCheck(
         {

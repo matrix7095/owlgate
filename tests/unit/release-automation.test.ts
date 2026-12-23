@@ -59,6 +59,7 @@ function makeBaseInput(overrides: Partial<QuietWindowInput> = {}): QuietWindowIn
     prBehindMain: 0,
     activeReleaseRuns: 0,
     latestReleaseRunUpdatedAt: "2026-12-07T08:06:00Z",
+    lastMacosResult: null,
     quietMinutes: 20,
     nowMs: Date.parse("2026-12-07T08:30:00Z"),
     ...overrides,
@@ -271,6 +272,16 @@ describe("evaluateQuietWindowMerge", () => {
     ).toMatchObject({ shouldMerge: false, code: "RELEASE_RUN_QUIET_WINDOW_ACTIVE" });
   });
 
+  it("holds the release for a macOS failure on main, not for a missing macOS result", () => {
+    const result = { passed: true, sha: "b".repeat(40), url: "https://example.com/job/1", finishedAt: "2026-12-07T03:00:00Z" };
+    expect(evaluateQuietWindowMerge(makeBaseInput({ lastMacosResult: null })).shouldMerge).toBe(true);
+    expect(evaluateQuietWindowMerge(makeBaseInput({ lastMacosResult: result })).shouldMerge).toBe(true);
+
+    const held = evaluateQuietWindowMerge(makeBaseInput({ lastMacosResult: { ...result, passed: false } }));
+    expect(held).toMatchObject({ shouldMerge: false, code: "MACOS_FAILED" });
+    expect(held.reason).toContain(result.url);
+  });
+
   it("retries failed rolling-release CI once and surfaces visible failure when retries are exhausted or non-CI checks fail", () => {
     const sha = "a".repeat(40);
     expect(
@@ -442,6 +453,9 @@ describe("release workflow wiring", () => {
     expect(autoMergeYml).toContain("workflow_run:");
     expect(autoMergeYml).toContain("changeset-release/main");
     expect(autoMergeYml).toContain("wait-quiet-window:");
+    for (const tool of ["tools/release-window.ts", "tools/macos-check.ts"]) {
+      expect(autoMergeYml).toMatch(new RegExp(`^ +${tool}$`, "m"));
+    }
     const autoMergeDoc = YAML.parse(autoMergeYml) as {
       permissions?: Record<string, string>;
       jobs?: {

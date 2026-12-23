@@ -33,5 +33,13 @@ Do **not** cut a separate manual release branch after every merged feature PR; p
 
 1. Feature PRs only merge code and their `.changeset/*.md` entry into `main`.
 2. `.github/workflows/release.yml` maintains a **single rolling `Version Packages` PR** (`changeset-release/main`). `pnpm run version-packages:ci` applies changesets, synchronizes both README install examples, the plugin manifest, CLI version, release tag and golden test, then rebuilds both shipped bundles and runs `pnpm run verify`.
-3. `.github/workflows/release-auto-merge.yml` reacts to release CI and checks every 15 minutes as a fallback. The default quiet window is 20 minutes. The release head must be current and checks must pass. The workflow pins the merge to its verified SHA. Keep `ENABLE_RELEASE_PUBLISH` and token settings under maintainer control.
+3. `.github/workflows/release-auto-merge.yml` reacts to release CI and checks every 15 minutes as a fallback. The default quiet window is 20 minutes. The release head must be current, checks must pass and the last [macOS result](#macos-checks) must not be a failure. The workflow pins the merge to its verified SHA. Keep `ENABLE_RELEASE_PUBLISH` and token settings under maintainer control.
 4. After merge, `tools/publish-github-release.ts` verifies the committed bundle, pushes the version tag and attaches the CLI and checksum to the GitHub release. npm publication requires separate configuration. If automated publishing is disabled, maintainers can prepare the rolling PR with `pnpm run version-packages`. After merging, an authorized maintainer must publish from the verified release commit and confirm the tag before announcing the install URL.
+
+## macOS checks
+
+GitHub often has no macOS machine free, so pull requests and releases do not wait for one. `.github/workflows/macos.yml` tests `main` once a day instead.
+
+- **A slot every three hours**: each slot tests the newest `main` until the tests have passed, then the rest of the day is skipped. A slot that gets no machine stays green with a notice, and the next one tries again.
+- **A red macOS run means the tests failed**: the rolling release waits until macOS passes. Merge the fix and the next slot tests it, or run the workflow on `main` by hand.
+- **The trade-off**: a bug that only shows on macOS is found a day or more after the merge, and now and then after a release.
