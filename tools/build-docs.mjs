@@ -7,6 +7,12 @@ const out = resolve(root, 'dist/site');
 const repo = 'https://github.com/matrix7095/owlgate';
 const url = 'https://matrix7095.github.io/owlgate/';
 const read = name => readFileSync(resolve(root, name), 'utf8').replaceAll('\r\n','\n');
+// The paragraph under the bold headline of a README says what OwlGate does. The home page and llms.txt both show it.
+const overview = path => {
+  const parts = read(path).split('\n## ')[0].split(/\n\n+/), text = parts[parts.findIndex(p => /^\*\*.+\*\*$/.test(p))+1];
+  if (!text?.includes('OwlGate')) throw Error('Missing the bold headline with an overview below it in '+path);
+  return text;
+};
 mkdirSync(out, { recursive: true });
 for (const [src, dest] of [['docs/media','media'], ['assets/icon.png','icon.png'], ['docs/site/site.css','site.css'], ['docs/site/site.js','site.js'], ['skills/owlgate/examples','examples']]) {
   cpSync(resolve(root,src), resolve(out,dest), {recursive: true});
@@ -83,8 +89,8 @@ for (const zh of [false,true]) {
     ['overnight',tr('While you are away, small choices are settled within your limits. High-risk decisions wait for you.','你不在时，授权范围内的小选择可以自动决定，高风险决定留给你。'),'owlgate oracle decide'],
   ];
   const landing = read(readmeSource), intro = landing.split('\n## ')[0].split(/\n\n+/);
-  const summary = intro[intro.findIndex(p => /^\*\*.+\*\*$/.test(p))+1], roleTable = intro.find(p => p.startsWith('| '));
-  if (!summary?.includes('OwlGate') || !roleTable) throw Error("Missing the headline with an overview below it, or the table of roles, in "+readmeSource);
+  const summary = overview(readmeSource), roleTable = intro.find(p => p.startsWith('| '));
+  if (!roleTable) throw Error("Missing the table of roles in "+readmeSource);
   const roles = roleTable.split('\n').slice(2).map(row => row.split('|').slice(1,3).map(cell => cell.trim()));
   // The four steps of PR #357, as told in the workflow guide.
   const round = [
@@ -138,7 +144,7 @@ ${key==='index'?hero:'<main class="grid"><nav><details open><summary>'+tr('Brows
 const raw = 'https://raw.githubusercontent.com/matrix7095/owlgate/main/';
 writeFileSync(resolve(out,'llms.txt'),`# OwlGate
 
-> ${read('README.md').split(/\n\n+/).find(p => p.startsWith('OwlGate '))}
+> ${overview('README.md')}
 
 - Look first: \`owlgate version\` and \`owlgate doctor --json\` change nothing in the project.
 - Write nothing to a project before its owner agrees to the setup.
