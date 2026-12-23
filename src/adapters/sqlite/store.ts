@@ -298,8 +298,10 @@ export class SqliteV1Store implements StorePort {
     return null;
   }
 
-  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): string | undefined {
+  /** Returns the case that is in the way. With `observed`, that is also this case once another run has changed it. */
+  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null; readonly observed?: CaseRecord | null }): string | undefined {
     return this.claimCase(record, opts?.agent?.trim().toLowerCase() || null, () => {
+      if (opts?.observed && !sameVersion(this.getCase(record.caseId), opts.observed)) return record.caseId;
       if (record.kind !== "plan" || !record.planPath) return null;
       const path = normalizeWorktreePath(record.planPath);
       return this.listCases({ kind: "plan", repo: record.repo, worktreePath: record.worktreePath, status: "running" })

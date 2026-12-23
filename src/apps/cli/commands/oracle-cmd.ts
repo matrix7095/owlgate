@@ -107,6 +107,8 @@ async function dispatchOracleSession(input: {
   readonly openBlockers?: readonly PriorPlanFindingContext[];
   readonly validationContext: OracleValidationContext; readonly hydrateRaw?: (raw: unknown) => unknown;
   readonly recovery?: ReviewRecovery;
+  /** The case as it was when this round was prepared. */
+  readonly observed?: CaseRecord;
   /** Runs once this process owns the round, before a worker starts. */
   readonly onOwned?: () => void;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
@@ -137,7 +139,8 @@ async function dispatchOracleSession(input: {
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.progress?.(trackingLine(input.caseRecord.caseId));
-  const busyCase = input.store.beginRunningCase(running, { agent: input.pick.agent });
+  const busyCase = input.store.beginRunningCase(running, { agent: input.pick.agent, observed: input.observed ?? null });
+  if (busyCase && input.store.getCase(busyCase)?.status !== "running") return { ok: false, busyCase, exitCode: 2, code: "CASE_CHANGED", message: "Another run changed this case meanwhile. Oracle was not started. Run the same command again." };
   if (busyCase) return { ok: false, busyCase, exitCode: 2, code: "PLAN_IN_PROGRESS",
     message: `This plan is already running. Inspect owlgate why ${busyCase} before retrying.` };
   await acquireWorktreeBadge(input.store, input.orca, {
@@ -690,13 +693,12 @@ export async function handleOracle(
       const planPickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
-        ...(reusableCase ? { restoreOnFailure: { status: reusableCase.status, round: reusableCase.round }, requireSamePlan: true } : {}),
+        ...(reusableCase ? { observed: reusableCase, restoreOnFailure: { status: reusableCase.status, round: reusableCase.round }, requireSamePlan: true } : {}),
         trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? ` (${planPickNotes})` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress, linkedStops, openBlockers: priorOpenBlockers,
         validationContext: { kind: "plan", advisoryRubricIds: advisoryRubricIds(planRubrics.active) }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
-        // Another process can prepare the same round. Only the owner of the round may write the text that Oracle reads.
         onOwned: () => { mkdirSync(caseRoundDir(stateDir, caseId, round), { recursive: true }); writeFileSync(snapshotPath(caseId), planContent, "utf8"); },
         renderSpec: renderPlan,
         ...(round === 1 && headSha && !forcePlan && !authorNote && !isWorktreeTampered(repoRoot, headSha) ? {
