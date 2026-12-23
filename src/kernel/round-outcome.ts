@@ -81,6 +81,8 @@ export interface RoundOutcome {
   readonly softLanded: boolean;
   readonly confirmPending: boolean;
   readonly confirmed: boolean;
+  /** The round that waited for the owner, as `<case>/r<round>`. */
+  readonly confirmedFrom: string | null;
   readonly planHash: string | null;
   readonly planMaxRounds: number | null;
   readonly planRules: string | null;
@@ -144,6 +146,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     softLanded: p["soft_landed"] === true,
     confirmPending,
     confirmed: p["confirmed"] === true,
+    confirmedFrom: nonEmptyString(p["confirmed_from"]),
     planHash: nonEmptyString(p["plan_hash"]),
     planMaxRounds: typeof maxRounds === "number" && Number.isInteger(maxRounds) ? maxRounds : null,
     planRules: nonEmptyString(p["plan_rules"]),

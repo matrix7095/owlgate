@@ -8,13 +8,13 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
+import { isCommitAncestor, readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { decodeRoundOutcome, encodeConfirmedPlan, encodeRoundResult, isJudgedPlan, nonEmptyString } from "../../../kernel/round-outcome.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec,
-  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria, omittedBlockers, outstandingBlocker,
+  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria, omittedBlockers, outstandingBlocker, replayBlockers,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { computePlanSectionDiff, planWordsKept } from "../../../kernel/plan-sections.js";
@@ -35,7 +35,7 @@ import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../..
 import { isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
 import { inspectPlanGate, hasPlanReceipt, heldPlanAnswer, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { caseProject, collectPlanHistory } from "../../shared/plan-history.js";
-import { caseRoundDir, judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope, scopeBasis, scopeProblem, type ProjectScope } from "../../shared/project-scope.js";
+import { caseRoundDir, judgedUnderRules, judgedUnderScope, planConfirmationOn, readPlanRules, readPlanSnapshot, readProjectScope, scopeBasis, scopeProblem, type ProjectScope } from "../../shared/project-scope.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -49,6 +49,11 @@ import {
   stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
+const fileHolds = (path: string, text: string): boolean => { try { return readFileSync(path, "utf8") === text; } catch { return false; } };
+const sameBlockers = (open: readonly string[], stored: readonly FindingRecord[]): boolean => {
+  const ids = stored.filter((f) => f.severity === "blocker").map((f) => f.findingId);
+  return ids.length === open.length && open.every((id) => ids.includes(id));
+};
 const PLAN_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const loadOracleTemplate = (repoRoot: string, name: "oracle-plan.md" | "oracle-decide.md" | "oracle-arbitrate.md", scope?: ProjectScope): string =>
   loadPromptTemplate(repoRoot, name, `# OwlGate Oracle (${name})\nStay read-only, write valid JSON to conclusion_path, and run worker_done without stating a verdict.`, scope);
@@ -75,7 +80,8 @@ function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): Re
 /** At least this share of the words in the changed sections must survive before a rework can count as the same plan. Real reworks keep 80% or more. */
 const MIN_REWORK_WORDS_KEPT = 0.5;
 const SAME_PLAN_REQUIRED = 'a re-review must state "same_plan": true only if the goal, beneficiaries, actor, external effects and long-term duties are unchanged from the previous version, otherwise false';
-const BASIS_CHANGED = "The project scope or the plan rules on the default branch changed while Oracle was running. Its verdict was not recorded. Run the same command again.";
+const BASIS_CHANGED = "The project scope, the plan rules, the remote, the branch or the judged commit changed while Oracle was running. Its verdict was not recorded. Run the same command again.";
+const PLAN_FILE_CHANGED = "The plan file changed while Oracle was running. Oracle read the earlier text, so its approval was not recorded. Run the same command again to have the current text judged.";
 const REOPEN_REASON_REQUIRED = 'an earlier stop is linked to this plan, so "reopen_reason" must say which condition changed, which fact was wrong or how this approach differs';
 const OWNER_DECISION_NOTICE = "This plan quotes an owner decision. OwlGate checked its text, not its validity. Before you act or write outside the repository, confirm that it is still in force and covers this object and action. If you cannot, stop and ask the owner.";
 
@@ -101,6 +107,10 @@ async function dispatchOracleSession(input: {
   readonly openBlockers?: readonly PriorPlanFindingContext[];
   readonly validationContext: OracleValidationContext; readonly hydrateRaw?: (raw: unknown) => unknown;
   readonly recovery?: ReviewRecovery;
+  /** The case as it was when this round was prepared. */
+  readonly observed?: CaseRecord;
+  /** Runs once this process owns the round, before a worker starts. */
+  readonly onOwned?: () => void;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
 }): Promise<OracleDispatchResult> {
   const round = input.round ?? input.caseRecord.round ?? 1, startedAt = new Date().toISOString();
@@ -129,7 +139,8 @@ async function dispatchOracleSession(input: {
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.progress?.(trackingLine(input.caseRecord.caseId));
-  const busyCase = input.store.beginRunningCase(running, { agent: input.pick.agent });
+  const busyCase = input.store.beginRunningCase(running, { agent: input.pick.agent, observed: input.observed ?? null });
+  if (busyCase && input.store.getCase(busyCase)?.status !== "running") return { ok: false, busyCase, exitCode: 2, code: "CASE_CHANGED", message: "Another run changed this case meanwhile. Oracle was not started. Run the same command again." };
   if (busyCase) return { ok: false, busyCase, exitCode: 2, code: "PLAN_IN_PROGRESS",
     message: `This plan is already running. Inspect owlgate why ${busyCase} before retrying.` };
   await acquireWorktreeBadge(input.store, input.orca, {
@@ -145,6 +156,7 @@ async function dispatchOracleSession(input: {
     }).catch(() => {});
   };
   try {
+    input.onOwned?.();
     const session = await runWorkerSessionLoop<OracleConclusion>({
       orca: input.orca, startWorker: async (req) => await input.orca.workerStart(req), store: input.store,
       repoRoot: input.repoRoot, roundDir: join(input.stateDir, "cases", input.caseRecord.caseId, `round-${round}`),
@@ -583,7 +595,7 @@ export async function handleOracle(
       const lastSnapshot = latestPlan && last ? readPlanSnapshot(stateDir, latestPlan, last.record.round, last.outcome.planHash) : null;
       const planIdentity = { repo, repoRoot, branch, stateDir, ...(ctx.env ? { env: ctx.env } : {}) };
       const basisHolds = Boolean(last && lastSnapshot !== null && judgedUnderScope({ repoRoot, stateDir }, last.record, scope) && judgedUnderRules(last.outcome, rules));
-      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok && (!confirmOn || latestOutcome?.confirmed === true) &&
+      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok &&
         planStillHolds(planIdentity, roStore!, latestPlan, headSha)) {
         const storedSummary = latestOutcome?.summary ?? null;
         return {
@@ -640,7 +652,7 @@ export async function handleOracle(
       const unanswered = latestPlan?.status === "human" && !latestOutcome;
       const declined = latestPlan && roStore ? decodeRoundOutcome(roStore.listRounds(latestPlan.caseId).at(-1)?.result) : null;
       const reusableCase = latestPlan && (latestPlan.status === "revise" || unanswered) && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS &&
-        basisHolds && lastSnapshot !== null && !(declined?.samePlan === false && declined.planHash === planHash) &&
+        basisHolds && lastSnapshot !== null && sameBlockers(replayBlockers(judged.map((j) => j.outcome)).open, roStore!.listFindings(latestPlan.caseId, "open")) && !(declined?.samePlan === false && declined.planHash === planHash) &&
         keepsOwnerDecisions(lastSnapshot, planContent) && planWordsKept(lastSnapshot, planContent) >= MIN_REWORK_WORDS_KEPT ? latestPlan : null;
       if (reusableCase && roStore && !authorNote && collectPriorPlanHashes(roStore, reusableCase).has(planHash)) {
         return failOracle("oracle plan", "UNCHANGED_PLAN", `Plan file "${target!}" is unchanged from a prior round of ${reusableCase.caseId}. Revise the plan to address blockers or pass \`--note "<rationale>"\` before re-running.`, 2);
@@ -659,9 +671,7 @@ export async function handleOracle(
       const priorOpenBlockers = allPrior.filter((f) => f.status === "open" && f.severity === "blocker").map(toPriorPlan);
       const priorNonBlockers = allPrior.filter((f) => f.severity !== "blocker").map(toPriorPlan);
       const reservedFindingIds = [...new Set(allPrior.map((f) => f.findingId))];
-      const roundDir = join(stateDir, "cases", caseId, `round-${round}`);
-      mkdirSync(roundDir, { recursive: true });
-      writeFileSync(join(roundDir, "plan-snapshot.md"), planContent, "utf8");
+      const snapshotPath = (id: string) => join(caseRoundDir(stateDir, id, round), "plan-snapshot.md");
       const planDiff = reusableCase && lastSnapshot !== null ? computePlanSectionDiff(lastSnapshot, planContent) : null;
 
       const caseRec = makeCaseRecord({
@@ -673,7 +683,7 @@ export async function handleOracle(
       const planRubrics = resolveStageRubrics("plan", rules, round);
       const planPromptHash = hashPromptTemplate(planRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${planRubrics.fingerprintSource}` : template);
       const renderPlan = (conclusionPath: string, retryErrors?: readonly string[], specId = caseId) => buildOraclePlanSpec({
-          template, caseId: specId, round, planMaxRounds, planPath: planAbs, planHash, repo, branch, conclusionPath,
+          template, caseId: specId, round, planMaxRounds, planPath: snapshotPath(specId), planHash, repo, branch, conclusionPath,
           ...(priorOpenBlockers.length ? { priorFindings: priorOpenBlockers } : {}), ...(reservedFindingIds.length ? { reservedFindingIds } : {}),
           ...(planDiff ? { planDiff, previousPlanPath: join(caseRoundDir(stateDir, caseId, last!.record.round), "plan-snapshot.md") } : {}), ...(authorNote ? { authorNote } : {}),
           ...(history.length ? { history, linkedStop } : {}),
@@ -683,12 +693,13 @@ export async function handleOracle(
       const planPickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
-        ...(reusableCase ? { restoreOnFailure: { status: reusableCase.status, round: reusableCase.round }, requireSamePlan: true } : {}),
+        ...(reusableCase ? { observed: reusableCase, restoreOnFailure: { status: reusableCase.status, round: reusableCase.round }, requireSamePlan: true } : {}),
         trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? ` (${planPickNotes})` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress, linkedStops, openBlockers: priorOpenBlockers,
         validationContext: { kind: "plan", advisoryRubricIds: advisoryRubricIds(planRubrics.active) }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
+        onOwned: () => { mkdirSync(caseRoundDir(stateDir, caseId, round), { recursive: true }); writeFileSync(snapshotPath(caseId), planContent, "utf8"); },
         renderSpec: renderPlan,
         ...(round === 1 && headSha && !forcePlan && !authorNote && !isWorktreeTampered(repoRoot, headSha) ? {
           recovery: {
@@ -703,6 +714,15 @@ export async function handleOracle(
       });
       if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId: dispatched.busyCase ?? caseId });
 
+      /** The project and the branch, or its new name, are the same, and the judged commit is still in the history. */
+      const samePlace = (): boolean => {
+        try {
+          const { origin, common_dir } = readProjectSource(repoRoot), head = headSha && resolveHeadSha(repoRoot);
+          return origin === projectSource.origin && common_dir === projectSource.common_dir &&
+            (!headSha || !head || head === headSha || isCommitAncestor(repoRoot, headSha, head)) &&
+            (resolveCurrentBranch(repoRoot) === branch || isRenamedWorktreeLineage(repoRoot, caseRec, head));
+        } catch { return false; }
+      };
       const abandon = async (result: string, unusable = false) => {
         const at = new Date().toISOString();
         store.commitCase({ expected: dispatched.running, round: { ...dispatched.roundRecord, endedAt: at, result },
@@ -710,7 +730,7 @@ export async function handleOracle(
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: unusable ? "human" : "clear", round }).catch(() => {});
       };
       const nowScope = readProjectScope(repoRoot);
-      if ((nowScope.sha !== scope.sha && (!scope.key || nowScope.key !== scope.key)) || readPlanRules(repoRoot, nowScope, ctx.env).key !== planRules) {
+      if ((nowScope.sha !== scope.sha && (!scope.key || nowScope.key !== scope.key)) || readPlanRules(repoRoot, nowScope, ctx.env).key !== planRules || !samePlace()) {
         await abandon(encodeRoundResult({ summary: BASIS_CHANGED, ...links }));
         return failOracle("oracle plan", "PLAN_BASIS_CHANGED", BASIS_CHANGED, 2, { caseId });
       }
@@ -735,7 +755,11 @@ export async function handleOracle(
         await abandon(encodeRoundResult({ attention: "invalid_conclusion", summary: message, ...links }), true);
         return failOracle("oracle plan", "INVALID_ORACLE_CONCLUSION", message, 3, { caseId });
       }
-      const confirmAsk = oracleApproved && resolveOracleConfig(policy).confirm_plans;
+      if (oracleApproved && (readPlanSnapshot(stateDir, caseRec, round, planHash) === null || !fileHolds(planAbs, planContent))) {
+        await abandon(encodeRoundResult({ summary: PLAN_FILE_CHANGED, ...links }));
+        return failOracle("oracle plan", "PLAN_BASIS_CHANGED", PLAN_FILE_CHANGED, 2, { caseId });
+      }
+      const confirmAsk = oracleApproved && planConfirmationOn(repoRoot, ctx.env);
       const askOwner = oracleAsk || confirmAsk, approved = oracleApproved && !confirmAsk;
       const blockerFindings = findings.filter((f) => f.severity === "blocker");
       const ownerView = oracleAsk ? ownerQuestionView(conclusion) : confirmAsk ? confirmPlanQuestion(caseId, round, softLanded ? blockerFindings.length : 0) : null;

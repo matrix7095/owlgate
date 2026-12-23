@@ -4,17 +4,19 @@ import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { isCommitAncestor, readProjectSource, runGitRaw } from "../../adapters/git/index.js";
 import { decodeRoundOutcome, isJudgedPlan, type RoundOutcome } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
+import { replayBlockers } from "../../kernel/oracle-roles.js";
+import { confirmationState } from "../../kernel/plan-confirmation.js";
 import { parseProjectScope } from "../../kernel/project-scope.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
 import { isRenamedWorktreeLineage } from "./clean-sync.js";
 import { caseProject } from "./plan-history.js";
-import { judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
+import { judgedUnderRules, judgedUnderScope, planConfirmationOn, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
 
 const glob = new PicomatchGlobMatcher();
 type Ledger = Pick<StorePort, "getCase" | "getRound" | "listCases" | "listRounds">;
 type Guard = { kind: "required"; policySha: string; baseSha: string; headSha: string; patterns: readonly string[] };
 export type PlanGate = Guard | { kind: "off" | "clear" | "unknown" } | { kind: "owner"; reason?: string };
-export const PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review.";
+export const PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review. While oracle.confirm_plans is on, an approval counts only after the owner confirmed it.";
 export const OWNER_REQUIRED = "A project scope or plan policy change needs owner review. After the owner agrees in the conversation, add an `OwlGate-Scope-Approved: <owner's words>` trailer to the latest commit that sets the scope.";
 export const ownerRequired = (gate: { readonly reason?: string }): string =>
   gate.reason ? `The proposed project scope is not valid: ${gate.reason}. The scope on the default branch stays in force. Fix the proposed text before asking the owner to approve it.` : OWNER_REQUIRED;
@@ -147,16 +149,30 @@ export interface PlanIdentity {
 }
 
 /**
- * The latest answer to `plan`, or null unless it can be used again at `headSha`: it was given for this project on a commit that is still in
- * the history, it has its snapshot, its scope and its plan rules, and no later version of the same file was judged.
+ * The latest answer to `plan`, or null unless it can be used again at `headSha`. Its rounds must show that Oracle answered every open
+ * blocker. It was given for this project on a commit that is still in the history, it has its snapshot, its scope and its plan rules, and no
+ * later version of the same file was judged. A confirmed answer is checked through the round that waited for the owner.
  */
 export function heldPlanAnswer(input: PlanIdentity, db: Ledger, plan: CaseRecord, headSha: string | null): RoundOutcome | null {
   const round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot);
-  const path = plan.planPath && normalizeWorktreePath(plan.planPath), judgedAt = Date.parse(round?.endedAt ?? "");
-  const holds = !!round?.endedAt && !!outcome?.planHash && outcome.planHash === plan.planHash &&
-    (round.headSha === headSha || (!!round.headSha && !!headSha && isCommitAncestor(input.repoRoot, round.headSha, headSha))) &&
-    caseProject(input.repoRoot, readProjectSource(input.repoRoot), [round]) === "here" &&
-    readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) &&
+  const text = readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash);
+  if (!round?.endedAt || !outcome?.planHash || outcome.planHash !== plan.planHash || text === null) return null;
+  const judged = db.listRounds(plan.caseId).flatMap((record) => {
+    const answer = decodeRoundOutcome(record.result);
+    return isJudgedPlan(answer) && !answer.confirmed ? [{ record, answer }] : [];
+  });
+  const last = judged.at(-1);
+  if (!last || replayBlockers(judged.map((j) => j.answer)).unanswered.length > 0) return null;
+  const { record, answer } = last;
+  if (outcome.confirmed) {
+    const asked = readPlanSnapshot(input.stateDir, plan, record.round, answer.planHash);
+    if (!answer.confirmPending || outcome.confirmedFrom !== `${plan.caseId}/r${record.round}` || asked === null ||
+      confirmationState(asked, text, { caseId: plan.caseId, round: record.round }) !== "confirmed") return null;
+  } else if (record.round !== plan.round) return null;
+  const inHistory = (sha: string | null) => sha === headSha || (!!sha && !!headSha && isCommitAncestor(input.repoRoot, sha, headSha));
+  const path = plan.planPath && normalizeWorktreePath(plan.planPath), judgedAt = Date.parse(record.endedAt ?? "");
+  const holds = inHistory(round.headSha) && inHistory(record.headSha) && Number.isFinite(judgedAt) &&
+    caseProject(input.repoRoot, readProjectSource(input.repoRoot), [record]) === "here" && judgedUnderScope(input, round, scope) &&
     judgedUnderRules(outcome, readPlanRules(input.repoRoot, scope, input.env)) &&
     !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) =>
       other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path &&
@@ -164,9 +180,12 @@ export function heldPlanAnswer(input: PlanIdentity, db: Ledger, plan: CaseRecord
   return holds ? outcome : null;
 }
 
-/** True while the approval of `plan` can be used at `headSha`. */
-export const planStillHolds = (input: PlanIdentity, db: Ledger, plan: CaseRecord, headSha: string | null): boolean =>
-  plan.status === "approve" && heldPlanAnswer(input, db, plan, headSha)?.effectiveResult === "APPROVE";
+/** True while the approval of `plan` can be used at `headSha`. While the owner confirms plans, only a confirmed one can. */
+export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord, headSha: string | null): boolean {
+  if (plan.status !== "approve") return false;
+  const outcome = heldPlanAnswer(input, db, plan, headSha);
+  return outcome?.effectiveResult === "APPROVE" && (outcome.confirmed || !planConfirmationOn(input.repoRoot, input.env));
+}
 
 const PLAN_ID = /^plan-[0-9a-f]{8}$/;
 

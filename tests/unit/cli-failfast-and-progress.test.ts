@@ -130,7 +130,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       try {
         store.upsertCase({ caseId: "rev-arb01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         store.upsertFinding({ caseId: "rev-arb01", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker", file: "app.ts", line: 1, claim: "False blocker", acceptanceCriteria: "Fix it", rubricId: null, status: "open", dispute: null, rulingReason: null });
-        store.upsertCase(prevPlan); seedJudgedRound(store, repo, "plan-dead1", { result: "REVISE", plan_hash: prevPlan.planHash, plan_max_rounds: 2 });
+        store.upsertCase(prevPlan); seedJudgedRound(store, repo, "plan-dead1", { result: "REVISE", findings: [{ id: "P1", severity: "blocker", section: "1. Plan", claim: "Fix", acceptance_criteria: "Done", prior_id: null }], plan_hash: prevPlan.planHash, plan_max_rounds: 2 });
         store.upsertCase({ ...prevPlan, status: "running", round: 2 });
         store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", line: null, claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
         store.setSetting("round-owner:plan-dead1", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));

@@ -83,7 +83,7 @@ export function judgedUnderScope(
 
 export type PlanRules = { readonly ok: true; readonly key: string; readonly policy: OwlGatePolicy; readonly ref: string | null } | { readonly ok: false; readonly key: null; readonly error: string };
 
-/** The round limit and rubrics that judge a plan, from the default branch. The same rules are applied, recorded and compared. `confirm_plans` has its own check. */
+/** The round limit and rubrics that judge a plan, from the default branch. The same rules are applied, recorded and compared. `planConfirmationOn` reads `confirm_plans`. */
 export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJS.ProcessEnv): PlanRules {
   let ref = scope.sha, rubrics = "";
   if (!ref) { try { ref = resolveReviewBaseDetails(repoRoot, resolveHeadSha(repoRoot)).baseSha; } catch {} }
@@ -93,6 +93,12 @@ export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJ
   const { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {};
   const own = loadRubricCatalog({ repoMode: "none", ...(env ? { env } : {}) }).docs.filter((d) => d.namespace === "user" && resolveEffectiveRubricEnforcement(loaded.policy, d) !== "off" && d.roles.includes("oracle") && d.stages.includes("plan")).map((d) => [d.id, d.version, d.defaultEnforcement, d.body]);
   return { ok: true, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics, ...(own.length ? [own] : [])), policy: loaded.policy, ref };
+}
+
+/** True while the owner confirms every plan. An unreadable policy counts as on, so that no unconfirmed approval is used. */
+export function planConfirmationOn(repoRoot: string, env?: NodeJS.ProcessEnv): boolean {
+  const loaded = loadPolicy(repoRoot, env ? { env } : undefined);
+  return !loaded.ok || resolveOracleConfig(loaded.policy).confirm_plans;
 }
 
 /** An older round without a digest of its rules is compared by the round limit that it stored. With neither, nothing is proven. */
