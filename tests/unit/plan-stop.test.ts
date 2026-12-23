@@ -1,5 +1,8 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { enforcePlanConvergenceFreeze, validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
+import { wordOverlap } from "../../src/kernel/plan-sections.js";
 import { decodeRoundOutcome } from "../../src/kernel/round-outcome.js";
 import type { OracleConclusion } from "../../src/contracts/index.js";
 import { askOwner, blocker, planProject, planText, revise, verdict } from "../helpers/plan-project.js";
@@ -48,6 +51,17 @@ describe("NO_CHANGE ends a plan (B01)", () => {
     expect((await p.run(["status", "--short", "--all"])).data["worktrees"]).toEqual([expect.objectContaining({ state: "pass" })]);
     expect((await p.ask(V1, STOP)).caseId).not.toBe(caseId);
     expect((await p.run(["status", "--short", "--all"])).data["worktrees"]).toEqual([expect.objectContaining({ state: "no_change" })]);
+  });
+
+  it("does not take a decision whose chosen option is called NO_CHANGE for a stopped plan", async () => {
+    const p = project(), { caseId } = await p.ask(V1, STOP);
+    p.store((s) => {
+      const c = s.getCase(caseId)!, r = s.getRound(caseId, 1)!;
+      s.upsertCase({ ...c, caseId: "dec-00000001", kind: "decide", planPath: null, updatedAt: new Date(Date.now() + 1000).toISOString() });
+      s.upsertRound({ ...r, caseId: "dec-00000001", result: JSON.stringify({ kind: "decide", result: "DECIDE", option_id: "NO_CHANGE", rollback_plan: "Revert." }) });
+    });
+    const [row] = (await p.run(["status", "--short", "--all"])).data["worktrees"] as Record<string, unknown>[];
+    expect(row).toMatchObject({ caseId: "dec-00000001", state: "decided", next: null });
   });
 
   it("ends an earlier approval of the same file, also after many unrelated plans", async () => {
@@ -131,6 +145,31 @@ describe("a linked stop needs a reason before any approval (B03, B05)", () => {
     const reopened = await p.ask(V2.replace("export test", "export suite"), { ...APPROVE, ...reason }, "--force");
     expect(reopened).toMatchObject(confirm ? { exit: 3, result: "CONFIRM" } : { exit: 0, result: "APPROVE", trailer: `OwlGate-Plan: ${reopened.caseId}` });
     expect(p.store((s) => s.getRound(reopened.caseId, reopened.round!)!.result)).toContain(reason.reopen_reason);
+  });
+
+  it.each(SETTINGS)("also when only the first note named the stop, with plan_max_rounds %i and confirm_plans %s", async (rounds, confirm) => {
+    const p = project(policy(rounds, confirm)), other = planText("Expose the approval digest under a second key.", "Check the output by hand."), steps: [object, string?][] = rounds === 1
+      ? [[P1, "INVALID_ORACLE_CONCLUSION"]] : [[P1, "REVISE"], [revise([blocker("P1", "Tests", { prior_id: "P1" })]), "INVALID_ORACLE_CONCLUSION"]];
+    const stopped = await p.ask(V1, STOP), file = join(p.box, "b.md");
+    const ask = (text: string, answer: object | string, ...flags: string[]) => { writeFileSync(file, text); p.state.oracle = answer; return p.run(["oracle", "plan", file, ...flags]); };
+    let note = ["--note", `Follows ${stopped.caseId}.`], turn = 0;
+    for (const [answer, result] of steps) { expect(await ask(`${other}\nTry ${turn += 1}.\n`, answer, ...note)).toMatchObject({ result }); note = []; }
+    expect(await ask(`${other}\nTry again.\n`, APPROVE)).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(await ask(`${other}\nTry once more.\n`, "{broken")).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(await ask(`${other}\nTry a last time.\n`, APPROVE)).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(p.store((s) => s.listCases({ kind: "plan", status: "approve" }))).toEqual([]);
+    expect(await ask(`${other}\nDone.\n`, { ...APPROVE, ...reason })).toMatchObject(confirm ? { exit: 3, result: "CONFIRM" } : { exit: 0, result: "APPROVE" });
+  });
+
+  it("also after an edit that no longer resembles the stopped text", async () => {
+    const p = project(), text = (steps: string) => planText("Return inputHash next to planHash for scripts that read the approval output.", steps);
+    await p.ask(text("Run the unit tests."), STOP);
+    const file = join(p.box, "copy.md"), ask = (body: string, answer: object) => { writeFileSync(file, body); p.state.oracle = answer; return p.run(["oracle", "plan", file]); };
+    const stoppedText = text("Run the unit tests."), edited = text("Run the unit tests. Compare browser, desktop and tablet output by hand, then ask two readers about wording and colour.");
+    expect(wordOverlap(stoppedText, edited)).toBeLessThan(0.85);
+    const first = await ask(stoppedText, P1);
+    expect(first).toMatchObject({ result: "REVISE" });
+    expect(await ask(edited, APPROVE)).toMatchObject({ caseId: first.caseId, result: "INVALID_ORACLE_CONCLUSION" });
   });
 
   it("asks once for the reason while the worker is still there, and allows another stop or an owner question without one", async () => {

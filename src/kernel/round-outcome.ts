@@ -43,6 +43,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly plan_rules?: string | null;
   readonly project_scope?: ScopeBasis;
   readonly project_source?: ProjectSource;
+  readonly linked_stops?: readonly string[];
   readonly effective_result?: "APPROVE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
   readonly soft_landed?: true;
   readonly confirmed?: true;
@@ -89,6 +90,8 @@ export interface RoundOutcome {
   /** The condition for looking at a stopped plan again. */
   readonly revisitWhen: string | null;
   readonly projectSource: ProjectSource | null;
+  /** The earlier stops that this round was linked to. */
+  readonly linkedStops: readonly string[];
   /** The reviewer conclusion exactly as stored, for validating it again. */
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
   readonly baseSha: string | null;
@@ -120,7 +123,6 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
   const p = parseStored(raw);
   if (!p) return null;
   const { verdict, attention, project_source: source } = p, result = nonEmptyString(p["result"]), effective = nonEmptyString(p["effective_result"]);
-  // Versions before 4.12 stored a wait for confirmation as ASK_OWNER with a marker.
   const confirmPending = effective === "CONFIRM" || (effective === "ASK_OWNER" && p["confirm_pending"] === true && p["owner_question_kind"] === "confirm_plan");
   const maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
   return {
@@ -149,6 +151,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     samePlan: typeof p["same_plan"] === "boolean" ? p["same_plan"] : null,
     revisitWhen: nonEmptyString(p["revisit_when"]),
     projectSource: isPlainObject(source) && typeof source["common_dir"] === "string" ? { origin: nonEmptyString(source["origin"]), common_dir: source["common_dir"] } : null,
+    linkedStops: Array.isArray(p["linked_stops"]) ? p["linked_stops"].flatMap((id) => nonEmptyString(id) ?? []) : [],
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),

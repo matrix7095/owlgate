@@ -56,6 +56,30 @@ describe("which project an earlier stop belongs to (B04)", () => {
     }
   });
 
+  it("returns no stop, approval or blocker of another project with the same short name, branch, commit and file", async () => {
+    const p = planProject(cleanup);
+    p.git("remote", "add", "origin", "https://one.example.com/team/app.git");
+    const other = clone(p, "https://two.example.com/team/app.git"), secret = stopFor("Only project one may read this.");
+    const first = await askIn(p, p.root, "shared.md", TEXT, secret);
+    expect(await askIn(p, p.root, "shared.md", TEXT, secret)).toMatchObject({ dispatched: 0, data: { reused: true } });
+    const second = await askIn(p, other, "shared.md", TEXT, verdict("APPROVE"));
+    expect(second).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1, round: 1 });
+    expect(second.caseId).not.toBe(first.caseId);
+    expect(JSON.stringify(second)).not.toContain("Only project one");
+    expect(history(p)).toEqual([]);
+    expect(await askIn(p, p.root, "shared.md", TEXT, revise([blocker("P1", "Tests")]), "--force")).toMatchObject({ dispatched: 2 });
+    expect(await askIn(p, other, "shared.md", TEXT, STOP)).toMatchObject({ dispatched: 0, result: "APPROVE", caseId: second.caseId });
+    await askIn(p, other, "shared.md", TEXT, STOP, "--force");
+    expect(history(p)).toEqual([]);
+    expect(await askIn(p, clone(p, null), "shared.md", TEXT, STOP)).toMatchObject({ dispatched: 1, round: 1 });
+  });
+
+  it("does not reuse a stop that cannot show its project", async () => {
+    const p = planProject(cleanup), { caseId } = await p.ask(TEXT, STOP);
+    p.store((s) => { const round = s.getRound(caseId, 1)!; s.upsertRound({ ...round, result: JSON.stringify({ ...JSON.parse(round.result!), project_source: undefined }) }); });
+    expect(await p.ask(TEXT, STOP)).toMatchObject({ dispatched: 1 });
+  });
+
   it("keeps the reason after its worktree is gone, but no approval moves to another worktree", async () => {
     const p = planProject(cleanup), wt = join(p.box, "wt");
     p.git("worktree", "add", "-q", "-b", "side", wt);

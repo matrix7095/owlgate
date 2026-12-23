@@ -22,7 +22,7 @@ function summarize(p: WorktreePipelineView, current: string) {
     if (group === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
     return s.verdict === group;
   });
-  const state = group !== "pass" || !step ? group : step.conclusion === "NO_CHANGE" ? "no_change" : step.verdict;
+  const state = group !== "pass" || !step ? group : step.kind === "plan" && step.conclusion === "NO_CHANGE" ? "no_change" : step.verdict;
   return {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),
