@@ -31,6 +31,8 @@ export interface QuietWindowInput {
   readonly prBehindMain: number;
   readonly activeReleaseRuns: number;
   readonly latestReleaseRunUpdatedAt: string | null;
+  /** Link to the last macOS failure on a release head, or null when macOS has passed since or never ran. */
+  readonly macosFailureUrl: string | null;
   readonly quietMinutes: number;
   readonly nowMs: number;
   readonly requiredChecks?: readonly string[];
@@ -215,10 +217,24 @@ export function handleFailedReleaseCiCheck(
 export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
   "Verify (ubuntu-latest · Node 24)",
   "Verify (ubuntu-latest · Node 26)",
-  "Verify (macos-latest · Node 24)",
-  "Verify (windows-latest · Node 24)",
+  "verify-release (windows-latest)",
   "PR Governance (ADR & Changeset)",
 ];
+
+/** Not required, because GitHub often has no macOS machine free and then cancels the job. */
+export const MACOS_CHECK = "verify-release (macos-latest)";
+
+/** Reads release runs newest first. A cancelled macOS job got no machine or was replaced, so it says nothing. */
+export function lastMacosFailure(
+  runIds: readonly number[],
+  macosJobsNewestFirst: (runId: number) => ReadonlyArray<{ readonly conclusion: string | null; readonly html_url: string }>,
+): string | null {
+  for (const runId of runIds) {
+    const finished = macosJobsNewestFirst(runId).find((job) => job.conclusion === "success" || job.conclusion === "failure");
+    if (finished) return finished.conclusion === "failure" ? finished.html_url : null;
+  }
+  return null;
+}
 
 const FAILING_STATES = new Set([
   "FAILURE",
@@ -317,6 +333,7 @@ export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDe
     const conclusion = normalizeState(check.conclusion);
     const status = normalizeState(check.status);
     const state = normalizeState(check.state);
+    if (label === MACOS_CHECK && (conclusion === "CANCELLED" || status === "QUEUED")) continue;
     if (FAILING_STATES.has(conclusion) || FAILING_STATES.has(state)) {
       return {
         shouldMerge: false,
@@ -366,6 +383,14 @@ export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDe
         reason: `Required CI check "${required}" has not passed on Release PR #${input.pr.number}.`,
       };
     }
+  }
+
+  if (input.macosFailureUrl) {
+    return {
+      shouldMerge: false,
+      code: "MACOS_FAILED",
+      reason: `macOS tests last failed and have not passed since: ${input.macosFailureUrl}`,
+    };
   }
 
   const quietMs = Math.max(1, input.quietMinutes) * 60_000;
@@ -552,6 +577,7 @@ if (isMain) {
   let prBehindMain = 0;
   let activeReleaseRuns = 0;
   let latestReleaseRunUpdatedAt: string | null = null;
+  let macosFailureUrl: string | null = null;
 
   if (pr && repo) {
     const headCommit = ghJson<{ sha?: string; commit?: { committer?: { date?: string } } }>([
@@ -574,6 +600,21 @@ if (isMain) {
       `repos/${repo}/actions/workflows/release.yml/runs?status=completed&per_page=1`,
     ]);
     latestReleaseRunUpdatedAt = completed.workflow_runs?.[0]?.updated_at ?? null;
+    macosFailureUrl = lastMacosFailure(
+      ghJson<number[]>([
+        "api",
+        `repos/${repo}/actions/workflows/ci.yml/runs?branch=changeset-release/main&event=pull_request&per_page=50`,
+        "--jq",
+        "[.workflow_runs[].id]",
+      ]),
+      (runId) =>
+        ghJson([
+          "api",
+          `repos/${repo}/actions/runs/${runId}/jobs?filter=all&per_page=100`,
+          "--jq",
+          `[.jobs[] | select(.name == "${MACOS_CHECK}")] | sort_by(-.id) | map({conclusion, html_url})`,
+        ]),
+    );
   }
 
   const decision = evaluateQuietWindowMerge({
@@ -583,6 +624,7 @@ if (isMain) {
     prBehindMain,
     activeReleaseRuns,
     latestReleaseRunUpdatedAt,
+    macosFailureUrl,
     quietMinutes,
     nowMs: Date.now(),
   });
@@ -592,7 +634,7 @@ if (isMain) {
     writeGithubOutput("merged", mergeMode === "direct" ? "true" : "false");
   } else {
     writeGithubOutput("merged", "false");
-    if (decision.code === "CHECK_FAILED" && pr && repo) {
+    if ((decision.code === "CHECK_FAILED" || decision.code === "MACOS_FAILED") && pr && repo) {
       const retryResult = handleFailedReleaseCiCheck(
         {
           repo,
@@ -600,6 +642,8 @@ if (isMain) {
           headRefOid: pr.headRefOid,
           eventName: process.env["GITHUB_EVENT_NAME"],
           rerunToken: process.env["ACTIONS_RERUN_TOKEN"],
+          // After an earlier macOS failure the release needs a macOS result, so keep asking for a machine.
+          maxAttempts: decision.code === "MACOS_FAILED" ? 5 : undefined,
         },
         {
           listCiRuns: () => {
