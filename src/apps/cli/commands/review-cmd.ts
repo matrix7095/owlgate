@@ -434,7 +434,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       store, repoRoot, repo, branch, worktreePath, baseSha, headSha, hasExplicitBase, reusableCase?.caseId ?? null, changedPathSet,
       (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
-    const passedSha = store.listCases({ role: "reviewer", kind: "review", repo, worktreePath, status: "pass", limit: 10 })
+    const passedSha = store.listCases({ role: "reviewer", kind: "review", repo, worktreePath, status: "pass" })
       .find((c) => c.lastReviewedSha && c.lastReviewedSha !== headSha && isCommitAncestor(repoRoot, c.lastReviewedSha, headSha))?.lastReviewedSha ?? null;
     const named = proof ? proof.plan : findNamedPlan(identity, store, baseSha, headSha, passedSha);
     const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??

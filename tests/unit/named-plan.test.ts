@@ -120,6 +120,18 @@ describe("review attaches the plan that the commits name", () => {
     expect(p.specs.at(-1)).not.toContain(join("cases", a.caseId));
   });
 
+  it("finds the passed commits behind many newer reviews of other branches", async () => {
+    const { p, a, b, attached } = await twoPlans();
+    p.commit({ "src/a.ts": "one\n" }, a.trailer);
+    const first = await p.run(["review"]);
+    expect(first).toMatchObject({ exit: 0, result: "PASS" });
+    p.main({ "docs/x.md": "x\n" });
+    const elsewhere = p.git("rev-parse", "origin/main");
+    p.store((s) => { for (let i = 0; i < 12; i += 1) s.upsertCase({ ...s.getCase(first.caseId)!, caseId: `rev-${String(i).padStart(8, "0")}`, branch: "other", lastReviewedSha: elsewhere, updatedAt: new Date(Date.now() + 60_000 + i).toISOString() }); });
+    p.commit({ "src/a.ts": "two\n" });
+    expect(await attached()).toEqual([b.caseId]);
+  });
+
   it("keeps the named plan while the author fixes blockers", async () => {
     const { p, a, attached } = await twoPlans();
     p.commit({ "src/a.ts": "one\n" }, a.trailer);
