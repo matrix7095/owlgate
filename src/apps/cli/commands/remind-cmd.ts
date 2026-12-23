@@ -1,5 +1,5 @@
 import { trustedPlanRules, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
-import { readProjectScope } from "../../shared/project-scope.js";
+import { readProjectScope, scopeProblem } from "../../shared/project-scope.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -175,8 +175,8 @@ export function handleRemind(
         if (trustedPlanRules(repoRoot)) note = "\n- This project requires plan evidence on selected paths. Check `owlgate policy test --explain` and include the approved OwlGate-Plan trailer on each covered commit.";
       } catch { note = "\n- " + PLAN_UNAVAILABLE; }
       try {
-        const scope = readProjectScope(repoRoot).status;
-        if (scope === "missing" || scope === "invalid") note += "\n- This project has no valid Project Scope. Offer the owner to initialize it before improvement work.";
+        const scope = readProjectScope(repoRoot);
+        if (scopeProblem(scope)) note += `\n- The Project Scope on the default branch ${scope.status === "invalid" ? "is invalid" : "cannot be read"} and is not used. \`owlgate doctor --json\` shows the reason in \`data.scope\`.`;
       } catch {}
       if (confirmPlans) note += `\n- ${CONFIRM_NOTE}`;
       return emit(buildSessionStartPrimerText() + note, { kind: "primer", source });

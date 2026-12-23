@@ -36,8 +36,8 @@ export const GLOBAL_CLI_FLAGS: readonly CliFlagSpec[] = [
 export const CLI_COMMAND_GROUPS: readonly CliCommandGroup[] = ["Setup", "Plan & Policy", "Review & Resolve", "Delegation & Ops"];
 
 export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
-  init: cmd("init", "init", "Setup", "Generate .owlgate/policy.yaml and install the pre-push reminder", "owlgate init [--repo-root <dir>] [--json]", ["owlgate init", "owlgate init --json"], { flags: [F_REPO_ROOT] }),
-  doctor: cmd("doctor", "doctor", "Setup", "Check Orca version, available models, candidate chains, forge permissions, and hooks", "owlgate doctor [--repo-root <dir>] [--json]", ["owlgate doctor", "owlgate doctor --json"], { flags: [F_REPO_ROOT] }),
+  init: cmd("init", "init", "Setup", "Install the pre-push reminder and report the Project Scope", "owlgate init [--repo-root <dir>] [--json]", ["owlgate init", "owlgate init --json"], { flags: [F_REPO_ROOT] }),
+  doctor: cmd("doctor", "doctor", "Setup", "Check Orca version, available models, candidate chains, forge permissions, hooks and the Project Scope (read-only)", "owlgate doctor [--repo-root <dir>] [--json]", ["owlgate doctor", "owlgate doctor --json"], { flags: [F_REPO_ROOT] }),
   review: cmd("review", "review", "Review & Resolve", "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)", "owlgate review [--base <ref>] [--pr <id>] [--sync-only | --force] [--timeout <minutes>] [--from <handle>] [--repo-root <dir>] [--skip --reason <text>] [--json]", ["owlgate review", "owlgate review --base origin/main", 'owlgate review --skip --reason "Emergency hotfix authorized by owner"'], {
     maxPositionals: 1,
     flags: [sFlag("base", "<ref>", "Explicit comparison base commit or branch"), sFlag("pr", "<number|url>", "Pull request number or URL to resolve base branch"), bFlag("sync-only", "Publish an exact PASS without starting a review"), F_FORCE, F_TIMEOUT, F_FROM, F_REPO_ROOT, bFlag("skip", "Record an authorized manual review skip (requires --reason)"), sFlag("reason", "<text>", "Mandatory justification when running with --skip")],

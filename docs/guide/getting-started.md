@@ -14,13 +14,11 @@ Start with the [installation instructions](../../README.md#quick-start). To insp
 owlgate init
 ```
 
-`owlgate init` performs two actions:
-1. Creates a minimal `.owlgate/policy.yaml` with `version: 1` when needed. It preserves existing settings and can inherit the primary worktree policy.
-2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`. It reminds about unreviewed commits and never stops a push.
+`owlgate init` installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`. It reminds about unreviewed commits and never stops a push. With Lefthook, it adds one command to your Lefthook file for you to commit. It creates no policy file: settings come from the global and built-in defaults until you save a repository setting.
 
 It does not change branch rules. To make reviews mandatory, [require `owlgate/review` on your Git host](./forges.md#reminders-and-optional-enforcement).
 
-It also reports whether the default branch has a `## Project Scope` (`data.scope.status`). The simplest path is to ask your agent to set up OwlGate: it runs `owlgate init`, drafts the scope with you and commits it only after you agree. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
+It also reports whether the default branch has a `## Project Scope` (`data.scope`); `owlgate doctor` reports the same without writing. The simplest path is to ask your agent to set up OwlGate. It follows [Set up a project](./agent-workflow.md#set-up-a-project), drafts the scope with you and commits it only after you agree. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
 
 ## 2. Check Health
 
@@ -34,6 +32,7 @@ Verifies:
 - Installed agents & available models matching `roles.oracle` and `roles.reviewer`
 - Forge type, token availability, and no-commit-status notice for `generic-git`
 - Local `pre-push` hook status
+- Project Scope on the default branch (`data.scope`)
 
 ## 3. Preview Policy Without Dispatching
 
@@ -66,7 +65,7 @@ A manual override requires explicit authorization and a nonempty reason. It reco
 Policy settings merge across three layers (lowest to highest):
 1. Built-in default (`policy/default.yaml`)
 2. Global user overlay (`$XDG_CONFIG_HOME/owlgate/policy.yaml` / `~/.config/owlgate/policy.yaml` on Linux/macOS; `%APPDATA%\owlgate\policy.yaml` on Windows)
-3. Repository overlay (`.owlgate/policy.yaml` — `owlgate init` creates a minimal `version: 1` overlay so global defaults are inherited automatically)
+3. Repository overlay (`.owlgate/policy.yaml` — optional; unset fields inherit the layers below)
 
 ```bash
 # In an OwlGate checkout, adapt the sample plan before dispatch

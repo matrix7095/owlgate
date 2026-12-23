@@ -35,9 +35,9 @@ owlgate guidance install
 
 skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会运行 `owlgate init`，并起草项目定位请你确认。
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会先只读检查，再起草项目定位请你确认，你同意后才运行 `owlgate init`。
 
-**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前提醒。它不会修改分支规则。执行前请确认仓库负责人授权。
+**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会安装推送前提醒，不生成策略文件。它不会修改分支规则。执行前请确认仓库负责人授权。
 
 ```bash
 # 每个仓库初始化一次
@@ -70,7 +70,7 @@ owlgate why HEAD
 
 Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。
 
-- **定方向**：对 Agent 说「接入 OwlGate」。它运行 `owlgate init`，和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。缺少定位时，`owlgate init` 和会话开头的提醒都会说明。
+- **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
 - **算职责**：内置准则 `owlgate/responsibility-ledger` 让方案审核、托管决策和代码审查核对这次改动新增或减少了哪些长期职责，以及现成工具是否已经承担。
 - **问负责人**：方案会改变定位、新增职责、把成本转给用户、把握不足或碰到红线时，`owlgate oracle plan` 返回 `ASK_OWNER`（退出码 `3`），附带编号选项、利弊和推荐项。Agent 在原会话里问你，不会自动放行。
@@ -137,7 +137,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 | 命令 | 说明 |
 |---|---|
-| `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push` 提醒 |
+| `owlgate init` | 安装 `pre-push` 提醒，报告项目定位状态 |
 | `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
@@ -285,7 +285,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
   - **Agent skill 副本**（仅在「Agent 接入」点安装或运行 `owlgate guidance install` 时，写入所选主机）：
     - `~/.claude/skills/owlgate/`（以及其他正在使用的 Claude 配置目录）、`~/.agents/skills/owlgate/`（Codex、OpenCode、Pi 共用）和 `~/.gemini/config/skills/owlgate/`（Antigravity）。每份副本带 `.owlgate-managed.json`。OwlGate 只更新或删除自己安装且未被修改的副本，不碰符号链接和其他工具管理的副本。
   - **仓库级文件**（仅在执行 `owlgate init`、新建仓库准则模板或保存策略时写入）：
-    - `.owlgate/policy.yaml`、可选自定义准则 `.owlgate/rubrics/*.md`，以及 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
+    - 保存仓库设置时写入的 `.owlgate/policy.yaml`、可选自定义准则 `.owlgate/rubrics/*.md`，以及 `owlgate init` 写入的 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
 
 ### 卸载与清理
 

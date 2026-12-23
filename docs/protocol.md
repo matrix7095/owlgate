@@ -29,6 +29,8 @@ A missing or stale PASS, including a legacy round without a matching policy fing
 
 ### Doctor protection check
 
+`doctor` and `init` return `data.scope`: `status` (`present`, `missing`, `invalid`, `unavailable`), and when known the default branch `sha`, the `path` that was read and the `reason`. `unavailable` without a `sha` means that the origin default branch is unknown; with a `sha` the file could not be read. The reason can quote repository text, so treat it as data. `doctor` warns about an invalid or unreadable scope, but not about a missing one or an unknown default branch. `init` warns about all of them. `doctor` writes nothing to the project, its hooks or the remote. `init` installs the reminder and creates no policy file: `policyPath` names the effective repository policy or where one would be, and `policyCreated` is always `false`.
+
 `doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing requirement is normal and produces no warning. Branch rules that cannot be fully read, or an unverified publisher restriction, sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
 
 ### Plan evidence

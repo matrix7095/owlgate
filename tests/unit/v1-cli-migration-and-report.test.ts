@@ -450,6 +450,9 @@ describe("CLI unknown commands, status/report/config", () => {
         },
       });
       expect(initRes.exitCode).toBe(0);
+      expect(existsSync(join(repo, ".owlgate", "policy.yaml"))).toBe(false);
+      mkdirSync(join(repo, ".owlgate"));
+      writeFileSync(join(repo, ".owlgate", "policy.yaml"), "version: 1\n", "utf8");
       const showEff = await runCli(["config", "show", "--json"], { cwd: repo, env });
       expect(showEff.exitCode).toBe(0);
       const hashes = showEff.output.data?.["hashes"] as { global: string; repo: string };

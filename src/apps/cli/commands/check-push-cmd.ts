@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { readProjectScope } from "../../shared/project-scope.js";
+import { existsSync } from "node:fs";
+import { describeScope, readProjectScope, scopeProblem } from "../../shared/project-scope.js";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
@@ -105,36 +105,31 @@ export function handleCheckPush(
   return { ...ok, plainText: `${[...warnings, ...(reminders.length ? ["owlgate: Reminder only. This check does not stop the push."] : [])].join("\n")}\n` };
 }
 
+const SETUP_GUIDE = "https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#set-up-a-project";
+
 export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   if (!rootRes.ok) return errorOutput("init", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
   const { repoRoot } = rootRes;
   const defaultBranch = resolveDefaultBranch(repoRoot), ownPath = join(repoRoot, POLICY_REL_PATH);
   const primaryRoot = resolvePrimaryRepoRoot(repoRoot), primaryPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
-  let policyPath = ownPath, policyCreated = false;
+  let policyPath = ownPath;
   const warnings: string[] = [];
 
-  if (!existsSync(ownPath)) {
-    if (primaryPath && existsSync(primaryPath)) {
-      policyPath = primaryPath;
-      warnings.push(`Detected primary repo policy ${primaryPath}; current worktree inherits it automatically. To override on this branch, create ${ownPath}.`);
-    } else {
-      mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
-      writeFileSync(ownPath, "# OwlGate repository policy overlay.\n# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.\n# Run `owlgate config show` to inspect merged values and field sources.\nversion: 1\n", "utf8");
-      policyCreated = true;
-    }
+  if (!existsSync(ownPath) && primaryPath && existsSync(primaryPath)) {
+    policyPath = primaryPath;
+    warnings.push(`Detected primary repo policy ${primaryPath}; current worktree inherits it automatically. To override on this branch, create ${ownPath}.`);
   }
 
   const hook = installPrePushHook(repoRoot), forgeRes = await resolveForge(repoRoot, ctx);
-  const scope = readProjectScope(repoRoot);
+  const scope = describeScope(readProjectScope(repoRoot));
   if (scope.status === "missing" || scope.status === "invalid") {
-    warnings.push(`No valid Project Scope on the default branch (${scope.sha.slice(0, 7)}). Ask your agent to draft it with you (owlgate skill: Onboard a project) and commit it with an OwlGate-Scope-Approved trailer quoting you.`);
+    warnings.push(`No valid Project Scope on the default branch (${scope.sha?.slice(0, 7)}): ${scope.reason}. Ask your agent to draft it with you (${SETUP_GUIDE}) and commit it with an OwlGate-Scope-Approved trailer quoting you.`);
   } else if (scope.status === "unavailable") {
-    warnings.push("Cannot read the origin default branch, so the Project Scope is unchecked. Push or fetch the default branch first; for a new repository, draft the scope in the root AGENTS.md with your agent.");
+    warnings.push(`The Project Scope is unchecked: ${scope.reason}. For a new repository, draft the scope in the root AGENTS.md with your agent and push the default branch.`);
   }
   return okOutput("init", {
-    repoRoot, defaultBranch, policyPath, policyCreated, prePushHook: hook, forgeKind: forgeRes.forge.kind,
-    scope: scope.status === "present" ? { status: scope.status, path: scope.path, sha: scope.sha } : scope.status === "unavailable" ? { status: scope.status } : { status: scope.status, sha: scope.sha },
+    repoRoot, defaultBranch, policyPath, policyCreated: false, prePushHook: hook, forgeKind: forgeRes.forge.kind, scope,
   }, warnings);
 }
 
@@ -214,5 +209,8 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   checks["prePushHook"] = hook;
   if (!hook.installed) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
 
-  return okOutput("doctor", { repoRoot, checks, ok: warnings.length === 0 }, warnings);
+  const scope = readProjectScope(repoRoot), problem = scopeProblem(scope);
+  if (problem) warnings.push(problem);
+
+  return okOutput("doctor", { repoRoot, scope: describeScope(scope), checks, ok: warnings.length === 0 }, warnings);
 }

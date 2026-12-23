@@ -16,15 +16,30 @@ owlgate quotas --json
 owlgate policy test --explain --json
 ~~~
 
-In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes configuration and a pre-push reminder.
+In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
 
 The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
 
 The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
 
+## Set up a project
+
+This is the only setup procedure. It works with or without the OwlGate skill.
+
+1. **Look first and write nothing.** Run `owlgate version` and `owlgate doctor --json`. Read `data.scope`, `data.checks.policy` and `data.checks.prePushHook`. Check Lefthook, uncommitted work, and open branches or pull requests for an earlier draft. Continue that draft and do not ask its questions again.
+   - Before 5.0.0, `owlgate init` could change branch protection on the host. Without `data.scope` the client cannot report the scope. In both cases stay read-only, name what you could not check and ask the owner to upgrade.
+2. **Act on `data.scope.status`.**
+   - `present`: show the scope and reuse it. Draft nothing.
+   - `missing`: normal. Go on only when the owner asked for setup. In an ordinary task say nothing and continue the task.
+   - `invalid`: report `reason` and `path`. Repairs within existing permissions can continue, also without a valid scope.
+   - `unavailable`: the reason names what is missing. Local text is not a trusted scope. For a new repository, draft in the root `AGENTS.md` and push the default branch after the owner agrees. Otherwise fetch it and look again.
+3. **Draft from evidence.** Read the entry points, who uses them, who handles a failure and which features were refused before. Write the shortest scope: who uses the project, what it does and what belongs elsewhere. Label assumptions. Ask only questions whose answer changes the direction. Keep the draft in the conversation until the owner agrees. No answer means no change.
+4. **After the owner agrees**, run `owlgate init`. It installs the `pre-push` reminder and keeps existing settings and hooks. With Lefthook it adds one command to the Lefthook file. That is a project change: show it and commit it, also when nothing else changed. Then commit the scope with `OwlGate-Scope-Approved: <the owner's words>` and run `owlgate review`.
+5. **Write the hand-off in the original task**: repository and base commit, OwlGate version, how far delivery may go (research, reviewed pull request or merge), budget, what may be shared and who is notified, and how to stop. Setup permits none of these by itself. Delegation, a schedule and automatic delivery each need their own approval.
+
 ## Project scope
 
-The [operator skill](../../skills/owlgate/SKILL.md) helps the owner set one section in the root `AGENTS.md`. For example:
+The scope is one section in the root `AGENTS.md`. For example:
 
 ~~~md
 ## Project Scope
