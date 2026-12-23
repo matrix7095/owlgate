@@ -16,7 +16,8 @@ The optional wait on `OrcaCheckMessagesRequest` in `src/ports/orca.ts` uses
 `--peek --full --wait --types worker_done`. A wakeup triggers a fresh unfiltered
 ownership check before collection. Questions and mixed batches remain visible.
 `--full` adds the delivery time to each row, so one command answers both
-questions. The full inbox history is read only when a row has no time. Leave a
+questions. Before collecting, the full inbox history is read only when a row has
+no time. Leave a
 batch unread if delivery is confirmed or unknown, or if ownership and delivery
 checks took 1,300 ms or more. This leaves margin for the consuming command
 before the observed two-second reminder retry. It is a latency budget,
