@@ -148,7 +148,7 @@ describe("a linked stop needs a reason before any approval (B03, B05)", () => {
     expect(await p.ask(V2, P1, "--force")).toMatchObject(rounds === 1 ? { exit: 3, result: "INVALID_ORACLE_CONCLUSION" } : { exit: 1, result: "REVISE" });
     if (rounds === 2) expect(await p.ask(V2.replace("export test", "whole suite"), revise([blocker("P1", "Tests", { prior_id: "P1" })]))).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
     expect(p.store((s) => s.listCases({ kind: "plan", status: "approve" }))).toEqual([]);
-    const reopened = await p.ask(V2.replace("export test", "export suite"), { ...APPROVE, ...reason }, "--force");
+    const reopened = await p.ask(V2.replace("export test", "export suite"), { ...APPROVE, resolved_prior_ids: ["P1"], ...reason }, "--force");
     expect(reopened).toMatchObject(confirm ? { exit: 3, result: "CONFIRM" } : { exit: 0, result: "APPROVE", trailer: `OwlGate-Plan: ${reopened.caseId}` });
     expect(p.store((s) => s.getRound(reopened.caseId, reopened.round!)!.result)).toContain(reason.reopen_reason);
   });
@@ -160,11 +160,11 @@ describe("a linked stop needs a reason before any approval (B03, B05)", () => {
     const ask = (text: string, answer: object | string, ...flags: string[]) => { writeFileSync(file, text); p.state.oracle = answer; return p.run(["oracle", "plan", file, ...flags]); };
     let note = ["--note", `Follows ${stopped.caseId}.`], turn = 0;
     for (const [answer, result] of steps) { expect(await ask(`${other}\nTry ${turn += 1}.\n`, answer, ...note)).toMatchObject({ result }); note = []; }
-    expect(await ask(`${other}\nTry again.\n`, APPROVE)).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(await ask(`${other}\nTry again.\n`, { ...APPROVE, resolved_prior_ids: ["P1"] })).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
     expect(await ask(`${other}\nTry once more.\n`, "{broken")).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
-    expect(await ask(`${other}\nTry a last time.\n`, APPROVE)).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(await ask(`${other}\nTry a last time.\n`, { ...APPROVE, resolved_prior_ids: ["P1"] })).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
     expect(p.store((s) => s.listCases({ kind: "plan", status: "approve" }))).toEqual([]);
-    expect(await ask(`${other}\nDone.\n`, { ...APPROVE, ...reason })).toMatchObject(confirm ? { exit: 3, result: "CONFIRM" } : { exit: 0, result: "APPROVE" });
+    expect(await ask(`${other}\nDone.\n`, { ...APPROVE, resolved_prior_ids: ["P1"], ...reason })).toMatchObject(confirm ? { exit: 3, result: "CONFIRM" } : { exit: 0, result: "APPROVE" });
   });
 
   it("also after an edit that no longer resembles the stopped text", async () => {
@@ -175,7 +175,7 @@ describe("a linked stop needs a reason before any approval (B03, B05)", () => {
     expect(wordOverlap(stoppedText, edited)).toBeLessThan(0.85);
     const first = await ask(stoppedText, P1);
     expect(first).toMatchObject({ result: "REVISE" });
-    expect(await ask(edited, APPROVE)).toMatchObject({ caseId: first.caseId, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(await ask(edited, { ...APPROVE, resolved_prior_ids: ["P1"] })).toMatchObject({ caseId: first.caseId, result: "INVALID_ORACLE_CONCLUSION" });
   });
 
   it("asks once for the reason while the worker is still there, and allows another stop or an owner question without one", async () => {

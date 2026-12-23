@@ -37,8 +37,8 @@ delay cleanup. Older records without ownership evidence require separate review.
 A coordinator exiting during the first poll of an ordinary full review can
 pin a SHA-256 digest in the interrupted round. Register the store's owner
 cleanup listener first so it closes the round before pinning. It binds
-the dispatch, rendered instructions, effective policy, selection and original
-result. The case stays in error. A hard kill or missing file leaves no digest.
+the dispatch, rendered instructions, effective policy, selection, for a plan
+also its project, and the original result. The case stays in error. A hard kill or missing file leaves no digest.
 
 A subsequent ordinary review in that named branch and checkout may revalidate
 the immediately preceding interrupted round. It requires the same inputs,
