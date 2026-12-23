@@ -27,10 +27,10 @@ const failed = job({ conclusion: "failure" });
 
 describe("macosJobOutcome", () => {
   it("tells a job that never got a machine from one that ran and did not pass", () => {
-    expect(macosJobOutcome(noMachine)).toBe("never_ran");
-    expect(macosJobOutcome(job({ conclusion: "skipped", runner_id: null, steps: [] }))).toBe("never_ran");
-    expect(macosJobOutcome(job({ status: "queued", conclusion: null, runner_id: 0, steps: [] }))).toBe("never_ran");
-    expect(macosJobOutcome(job({ status: "in_progress", conclusion: null }))).toBe("never_ran");
+    expect(macosJobOutcome(noMachine)).toBe("no_result");
+    expect(macosJobOutcome(job({ conclusion: "skipped", runner_id: null, steps: [] }))).toBe("no_result");
+    expect(macosJobOutcome(job({ status: "queued", conclusion: null, runner_id: 0, steps: [] }))).toBe("no_result");
+    expect(macosJobOutcome(job({ status: "in_progress", conclusion: null }))).toBe("no_result");
 
     expect(macosJobOutcome(job())).toBe("passed");
     for (const conclusion of ["failure", "timed_out", "cancelled"]) {

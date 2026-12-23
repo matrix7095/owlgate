@@ -32,9 +32,9 @@ export interface MacosResult {
  * GitHub cancels a job it finds no machine for, and such a job has no runner and no steps. A job that did start and
  * then failed, timed out or was cancelled is a failure: a test that hangs also ends as "cancelled".
  */
-export function macosJobOutcome(job: MacosJob): "passed" | "failed" | "never_ran" {
+export function macosJobOutcome(job: MacosJob): "passed" | "failed" | "no_result" {
   const started = Boolean(job.runner_id) || (job.steps?.length ?? 0) > 0;
-  if (job.status !== "completed" || !started) return "never_ran";
+  if (job.status !== "completed" || !started) return "no_result";
   return job.conclusion === "success" ? "passed" : "failed";
 }
 
@@ -47,7 +47,7 @@ export function lastMacosResult(
     const attempts = jobsOf(runId).filter((job) => job.name === MACOS_JOB).sort((a, b) => b.id - a.id);
     for (const job of attempts) {
       const outcome = macosJobOutcome(job);
-      if (outcome === "never_ran") continue;
+      if (outcome === "no_result") continue;
       return { passed: outcome === "passed", sha: job.head_sha, url: job.html_url, finishedAt: job.completed_at ?? "" };
     }
   }
