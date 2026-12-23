@@ -2,30 +2,30 @@ import { fontFor, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./
 
 const COPY = {
   en: {
-    eyebrow: "PLAN REVIEW", title: "Five answers from Oracle",
-    subtitle: "Your agent sends a short plan before it edits code.",
+    eyebrow: "PLAN REVIEW", title: "Five answers to a plan",
+    subtitle: "The agent submits a short plan before it writes code.",
     plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
     rows: [
-      { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Keep the watchpoints while coding." },
-      { tag: "REVISE", exit: "exit 1", head: "Fix the blockers first", body: "Each blocker names its source." },
-      { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing, stop", body: "Says why and when to look again." },
-      { tag: "ASK_OWNER", exit: "exit 3", head: "Only you can decide", body: "Numbered options and a recommendation." },
-      { tag: "CONFIRM", exit: "exit 3", head: "Passed, waiting for your OK", body: "Shown when plan confirmation is on." },
+      { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it lists." },
+      { tag: "REVISE", exit: "exit 1", head: "Revise the plan first", body: "Each issue cites its evidence." },
+      { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing", body: "Gives the reason and when to reconsider." },
+      { tag: "ASK_OWNER", exit: "exit 3", head: "Your decision", body: "Numbered options and a recommendation." },
+      { tag: "CONFIRM", exit: "exit 3", head: "Approved, waiting for you", body: "Only if you asked to see plans first." },
     ],
-    footer: "Approval covers the plan. The commit still gets its own review before push.",
+    footer: "Approval covers the plan only. The commit gets its own review.",
   },
   "zh-CN": {
-    eyebrow: "方案审核", title: "Oracle 的五种答复",
-    subtitle: "编程助手改代码前，先交一份简短方案。",
+    eyebrow: "方案审核", title: "方案审核的五种答复",
+    subtitle: "Agent 写代码之前，先提交一份简短方案。",
     plan: "方案", planLines: ["缓存键加上", "主机和项目路径"], oracle: "Oracle",
     rows: [
-      { tag: "APPROVE", exit: "退出码 0", head: "可以动手", body: "写代码时留意提示的风险点。" },
-      { tag: "REVISE", exit: "退出码 1", head: "先改掉阻塞项", body: "每个阻塞项都注明来源。" },
-      { tag: "NO_CHANGE", exit: "退出码 1", head: "不值得做，就此停手", body: "写明理由和重新考虑的条件。" },
-      { tag: "ASK_OWNER", exit: "退出码 3", head: "需要你来拍板", body: "附编号选项和推荐做法。" },
-      { tag: "CONFIRM", exit: "退出码 3", head: "已通过，等你确认", body: "打开“方案先确认”时出现。" },
+      { tag: "APPROVE", exit: "退出码 0", head: "可以实现", body: "实现时留意列出的风险。" },
+      { tag: "REVISE", exit: "退出码 1", head: "先修改方案", body: "每个问题都注明依据。" },
+      { tag: "NO_CHANGE", exit: "退出码 1", head: "不值得做", body: "写明理由，以及重新考虑的条件。" },
+      { tag: "ASK_OWNER", exit: "退出码 3", head: "需要你决定", body: "附编号选项和推荐做法。" },
+      { tag: "CONFIRM", exit: "退出码 3", head: "已通过，等你确认", body: "仅在你要求先看方案时出现。" },
     ],
-    footer: "批准只针对方案。提交在推送前还要单独审查。",
+    footer: "批准只针对方案，代码提交后还会单独审查。",
   },
 };
 

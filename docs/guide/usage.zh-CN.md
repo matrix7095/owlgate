@@ -2,23 +2,15 @@
 
 [English](./usage.md)
 
-[README](../../README.zh-CN.md) 之外的全部内容：详细安装、三类任务、Orca 侧栏和完整命令索引。
-
-## 哪些任务需要我？
-
-打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
-
-![Orca 机器页示例，三个工作区里只有一个需要人工处理。](../media/host-zh.png)
-
-[查看筛选结果](../media/attention-zh.png) · [完整示例](./agent-workflow.zh-CN.md)
+[README](../../README.zh-CN.md) 是概览，这里是细节：安装和接入、发起一次改进、日常使用、完整命令索引。如果你是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
 
 ## 快速开始
 
-准备 Node.js 24 或更高版本，使用 Orca 1.4.292 或更高版本。配置一个编程助手（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`），在 Orca 终端或聊天会话中打开仓库。
+需要 Node.js 24 或更高版本、Orca 1.4.292 或更高版本，以及一个可用的编程 Agent（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`）。在 Orca 终端或聊天会话中打开你的仓库。
 
-**已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
+**已安装。** 运行 `owlgate version` 查看版本。`owlgate policy test --explain` 会显示当前改动命中哪条规则、可能由哪个模型审查。这只是预览，不会启动审查，也不会向代码平台写入状态。
 
-**首次安装。** 想同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)，按 [README](../../README.zh-CN.md#快速开始) 安装插件。只要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再核对版本。
+**首次安装。** 按 [README](../../README.zh-CN.md#快速开始) 安装插件，会同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)。只需要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再确认版本：
 
 ```sh
 npm install -g owlgate
@@ -27,7 +19,7 @@ owlgate version
 
 如果想固定版本，可以用 [README](../../README.zh-CN.md#快速开始) 里的发布包命令，或去 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest)。
 
-**让 Agent 接入。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装好 OwlGate skill 和会话提醒：
+**配置 Agent。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装上 OwlGate skill（给 Agent 的使用说明），新会话开始时会收到提醒：
 
 ```sh
 owlgate guidance install
@@ -35,9 +27,9 @@ owlgate guidance install
 
 skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会先只读检查，再起草项目定位请你确认，你同意后才运行 `owlgate init`。
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 先只读检查项目，再和你一起起草项目定位，说明项目做什么、不做什么。你同意后，它才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
-**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会安装推送前提醒，不生成策略文件。它不会修改分支规则。执行前请确认仓库负责人授权。
+**手动运行命令。** 按需执行下面的命令。`owlgate init` 会安装推送前提醒，不生成策略文件，也不修改分支规则。如果仓库由别人负责，请先征得同意。
 
 ```bash
 # 每个仓库初始化一次
@@ -52,23 +44,32 @@ owlgate review
 owlgate why HEAD
 ```
 
-遇到 `BLOCK`，修复问题、提交后再审。看到 `PASS`，核对代码平台上同一笔提交的检查状态。Orca 负责运行 Agent，[代码平台](./forges.md)负责执行必需检查和合并。
+`BLOCK` 表示有必须修复的问题：修复、提交，再审一次。`PASS` 表示通过，请在[代码平台](./forges.md)上确认结果对应的是同一笔提交。必需检查和合并由代码平台控制。
 
 在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
 ## 给 Agent 一个起点
 
-在使用 OwlGate 的项目中，可以让编程助手读取 [OwlGate Skill](../../skills/owlgate/SKILL.md)。第一次可以直接交给它这段任务。
+在你的仓库里打开 Agent 会话，说下面任意一句。该运行哪些命令，[OwlGate Skill](../../skills/owlgate/SKILL.md) 会告诉它。
 
-> 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。
+| 你想要 | 就说 |
+| --- | --- |
+| 接入一个项目 | 用 owlgate 技能为这个项目设置 OwlGate。 |
+| 发起一次改进 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
+| 只预览，不做改动 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
+| 每份方案都先过目 | 以后先出方案，等我确认再改。 |
 
-想在编程助手改代码前先看方案，就对它说：“以后先出方案，等我确认再改。”它会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
+最后一句会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
 
 开发 OwlGate 本身时，遵循 [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](../protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
 
 ## 让改动符合项目定位
 
-Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。所有改进走[同一条流程](./agent-workflow.zh-CN.md#改进一个项目)。
+项目定位是一段简短说明：这个项目做什么、不做什么。确定之后，只有修改定位或调整 Agent 的自主范围时才需要你。你提出的需求和 Agent 提出的改进，按同一套标准判断。
+
+**发起一次改进**：直接告诉 Agent，或者把[这张表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 不会自己发起。每次都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，结论也可能是“不需要改动”。
+
+**随时可以介入**：`owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
 
 - **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
@@ -81,15 +82,19 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 ## 方案审核
 
-动手前，把目标、限制和验证方法交给 Oracle。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
+方案是写代码之前的一份简短说明：要改什么、有哪些限制、怎样验证。审核方案的 Agent 叫 Oracle，它判断改动是否值得做。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
 
 在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `NO_CHANGE` 就停手：这个方案不值得做，答复里写明理由和重新考虑的条件。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
 
-![方案审核的五种答复。APPROVE 可以开始实现，REVISE 退回阻塞项，NO_CHANGE 就此停手，ASK_OWNER 请负责人选择，CONFIRM 等负责人确认。](../media/plan-results-zh.png)
+![方案审核的五种答复。APPROVE 可以实现，REVISE 需要先修改方案，NO_CHANGE 不值得做，ASK_OWNER 需要负责人决定，CONFIRM 已通过并等待负责人确认。](../media/plan-results-zh.png)
 
 ## 代码审查
 
-提交修复并确认工作区干净后，运行 `owlgate review --json`。Reviewer 检查提交差异。作者修复阻塞项，再提交并复审。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
+![PR #178 的真实案例。Claude 批准方案，Codex 拦下把 --skip false 当成跳过的提交，修复后复审通过。](../media/review-zh.gif)
+
+**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 解析命令参数的方式。`--skip false` 本应表示不跳过审查，改动之后却和 `--skip` 一样跳过了。Codex 拦下提交，作者修好解析逻辑，Codex 复审通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
+
+作者往往难以发现自己代码里的问题，所以由另一个 Agent 审查。它叫 Reviewer，只读取已提交的改动。提交后确认工作区干净，再运行 `owlgate review --json`。如果有必须修复的问题，作者修复、提交，再审一次。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
 
 后面的审查会看得更少。看多少由这个分支上一次的结果决定，JSON 结果的 `data.scope.kind` 会写明：
 
@@ -105,13 +110,21 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 ## 智能托管
 
-**别让一个小决定卡住一整晚。** 凌晨一点二十，编程助手遇到了一个选择。复用现有函数，还是另写一个？在你授权的时段内，助手可以请 Oracle 比较两种做法，选定后继续写测试。
+**别让一个小决定卡住一整晚。** 凌晨一点二十，Agent 遇到一个选择：复用现有函数，还是另写一个？如果你开启了托管，它可以请 Oracle 比较两种做法，选定后继续工作。高风险或依据不足的决定会留给你。
 
-![夜间托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](../media/delegation-zh.gif)
+![夜间托管示例。用户给一个仓库开启 8 小时托管。遇到小选择时，Oracle 选择复用现有函数，Agent 继续写测试。](../media/delegation-zh.gif)
 
-先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
+先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。托管只覆盖你授权的仓库和时长，到期自动停止。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
 
 [下载选项示例](../../skills/owlgate/examples/options.yaml) · [查看 8 小时托管设置](../media/lease-zh.png) · [托管指南](./overnight-autopilot.md)
+
+## 哪些任务需要我？
+
+打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
+
+![Orca 机器页示例，三个工作区里只有一个需要人工处理。](../media/host-zh.png)
+
+[查看筛选结果](../media/attention-zh.png) · [完整示例](./agent-workflow.zh-CN.md)
 
 ## 在 Orca 里分工协作
 
@@ -138,7 +151,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 | 命令 | 说明 |
 |---|---|
 | `owlgate init` | 安装 `pre-push` 提醒，报告项目定位状态 |
-| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
+| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限、钩子和项目定位。不改动项目 |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 仅经用户明确授权时跳过当前提交的审查（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
@@ -292,7 +305,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 1. 在每台主机的「Agent 接入」点「全部移除」，或运行 `owlgate guidance uninstall`，移除会话提醒和 OwlGate 安装的 skill 副本。然后在 Orca 中卸载插件（执行 `orca plugin uninstall owlgate` 或在插件管理界面卸载）。
 2. 在本机（以及曾通过面板安装过 CLI 的配对远端主机）仅清理校验过归属标记的普通文件 PATH shim、OwlGate 同步子目录与可选状态目录（绝不删除符号链接或非插件管理的文件）：
 
-**Linux / macOS：**
+**Linux / macOS**：
 
 ```bash
 # 1. 仅当 ~/.local/bin/owlgate 是普通文件（非符号链接）且包含归属标记行时才删除
@@ -317,7 +330,7 @@ done
 rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy/rubrics ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
 ```
 
-**Windows（PowerShell）：**
+**Windows（PowerShell）**：
 
 ```powershell
 $ogDir = Join-Path $env:LOCALAPPDATA "owlgate"
@@ -383,6 +396,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 
 ## 文档索引
 
+- [Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)
 - [架构与代码导航](../../ARCHITECTURE.md)
 - [品牌与文档规范](../design/identity.md)
 - [快速上手](./getting-started.md)

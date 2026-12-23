@@ -364,7 +364,7 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   if (input.guides) {
-    // The README shows the two walkthroughs; the Host view and model routing may live in the usage guide.
+    // The README shows one real improvement round; the other walkthroughs and views may live in the usage guide.
     // Guide links (../media/, ../../skills/) are read as repository paths.
     const fromGuide = (text: string) => text.replaceAll("](../media/", "](./docs/media/").replaceAll("](../../", "](./");
     for (const [name, text, guide, suffix] of [
@@ -376,9 +376,10 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
         .filter((match) => match[1]?.trim()).map((match) => match[2]));
       const readmeImages = imagesIn(text);
       const anyImages = new Set([...readmeImages, ...(guide !== undefined ? imagesIn(fromGuide(guide)) : [])]);
-      const demos = [[`review${suffix}.gif`, readmeImages, name], [`delegation${suffix}.gif`, readmeImages, name],
-        [`host${suffix}.png`, anyImages, guide === undefined ? name : `${name} or its usage guide`],
-        [`model-routing${suffix}.png`, anyImages, guide === undefined ? name : `${name} or its usage guide`]] as const;
+      const either = guide === undefined ? name : `${name} or its usage guide`;
+      const demos = [[`improve${suffix}.gif`, readmeImages, name],
+        ...[`review${suffix}.gif`, `delegation${suffix}.gif`, `host${suffix}.png`, `model-routing${suffix}.png`]
+          .map((demo) => [demo, anyImages, either] as const)] as const;
       for (const [demo, images, where] of demos) {
         const path = `docs/media/${demo}`;
         if (!images.has(path)) errors.push(`${where} needs a localized demo with alt text: ${path}`);

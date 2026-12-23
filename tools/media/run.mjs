@@ -17,7 +17,7 @@ import { createRequire } from "node:module";
 import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coverSvg } from "./cover.mjs";
-import { delegationDemo, reviewDemo } from "./demos.mjs";
+import { delegationDemo, improveDemo, reviewDemo } from "./demos.mjs";
 import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
 import { CJK, CJK_FAMILIES } from "./owl.mjs";
@@ -42,6 +42,7 @@ const bilingual = (name, make) => [
   { out: `docs/media/${name.replace(/\.(png|gif)$/, "-zh.$1")}`, lang: "zh-CN" },
 ].map(({ out, lang }) => ({ out, scale: 2, ...make(lang) }));
 export const SOURCES = [
+  ...bilingual("improve.gif", (lang) => ({ frames: () => improveDemo(lang) })),
   ...bilingual("review.gif", (lang) => ({ frames: () => reviewDemo(lang) })),
   ...bilingual("delegation.gif", (lang) => ({ frames: () => delegationDemo(lang) })),
   ...bilingual("plan-results.png", (lang) => ({ svg: () => planResultsSvg(lang) })),
@@ -52,7 +53,7 @@ export const SOURCES = [
   ...["review", "attention", "delegation"].map((name) => ({ out: `assets/screenshots/${name}.png`, svg: () => screenshotSvg(name), scale: 1 })),
 ];
 
-const SITE_PAGES = ["index", "plan", "review", "models", "index-zh", "plan-zh", "review-zh", "models-zh"];
+const SITE_PAGES = ["index", "agents", "improve", "plan", "review", "models"].flatMap((name) => [name, `${name}-zh`]);
 
 function loadTool(name) {
   for (const base of [ROOT, CACHE]) {
