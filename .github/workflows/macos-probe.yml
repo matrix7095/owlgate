@@ -1,0 +1,84 @@
+name: macOS probe (temporary)
+
+# GitHub often has no macOS machine free, so these tests never hold up a pull request. They run on main once a day:
+# every slot asks for a machine until the tests have passed, then the rest of the day is skipped.
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [ci/macos-after-merge]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  due:
+    name: Check whether macOS is due
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/macos-check.ts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Look up the last macOS result
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/macos-check.ts due
+
+  test:
+    name: macOS tests (Node 24)
+    needs: due
+    if: needs.due.outputs.due == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    # The report job decides whether the run is red, because GitHub also fails a run whose job never got a machine.
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fail on purpose
+        run: exit 1
+
+  report:
+    name: Report the macOS result
+    needs: [due, test]
+    if: always() && needs.due.outputs.due == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/macos-check.ts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Fail only when the tests really failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/macos-check.ts report
