@@ -1,6 +1,6 @@
 {
   "name": "owlgate",
-  "version": "5.2.3",
+  "version": "5.2.4",
   "packageManager": "pnpm@12.29.0",
   "description": "Have another agent check your commits before you push. Code review, plan review and overnight delegation for Claude Code, Codex and Antigravity in Orca.",
   "keywords": [
