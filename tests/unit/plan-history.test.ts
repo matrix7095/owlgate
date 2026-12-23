@@ -74,6 +74,21 @@ describe("which project an earlier stop belongs to (B04)", () => {
     expect(await askIn(p, clone(p, null), "shared.md", TEXT, STOP)).toMatchObject({ dispatched: 1, round: 1 });
   });
 
+  it("keeps the answers for one plan file apart in two clones of the same remote and branch", async () => {
+    const p = planProject(cleanup), url = "https://git.example.com/team/app.git";
+    p.git("remote", "add", "origin", url);
+    const twin = clone(p, url), stop = await askIn(p, p.root, "shared.md", TEXT, STOP);
+    const approved = await askIn(p, twin, "shared.md", TEXT, APPROVE);
+    expect(approved).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1, round: 1 });
+    expect(history(p)).toMatchObject([{ caseId: stop.caseId, linked: true }]);
+    expect(await askIn(p, p.root, "shared.md", TEXT, STOP)).toMatchObject({ exit: 1, result: "NO_CHANGE", dispatched: 0, caseId: stop.caseId, data: { reused: true } });
+    expect(await askIn(p, twin, "shared.md", TEXT, STOP)).toMatchObject({ exit: 0, dispatched: 0, caseId: approved.caseId, data: { alreadyApproved: true } });
+    const reworded = await askIn(p, p.root, "shared.md", OTHER, verdict("APPROVE"));
+    expect(history(p)).toMatchObject([{ caseId: stop.caseId, linked: true }]);
+    expect(reworded).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION" });
+    expect(reworded.trailer).toBeUndefined();
+  });
+
   it("does not reuse a stop that cannot show its project", async () => {
     const p = planProject(cleanup), { caseId } = await p.ask(TEXT, STOP);
     p.store((s) => { const round = s.getRound(caseId, 1)!; s.upsertRound({ ...round, result: JSON.stringify({ ...JSON.parse(round.result!), project_source: undefined }) }); });
@@ -92,29 +107,32 @@ describe("which project an earlier stop belongs to (B04)", () => {
     expect(await askIn(p, p.root, "c.md", OTHER, verdict("APPROVE"))).toMatchObject({ dispatched: 1 });
   });
 
-  it("ignores a stop without a source, with damaged text or from a commit that is not here", async () => {
+  /** Stores a stop, damages its round and asks about the same text in another file. */
+  const askAfter = async (change: (r: Record<string, unknown>) => unknown, headSha?: string) => {
     const p = planProject(cleanup);
     const { caseId } = await p.ask(TEXT, STOP);
-    const rewrite = (change: (r: Record<string, unknown>) => unknown) => p.store((s) => {
-      const round = s.getRound(caseId, 1)!, next = change(JSON.parse(good));
-      s.upsertRound({ ...round, result: typeof next === "string" ? next : JSON.stringify(next) });
+    p.store((s) => {
+      const round = s.getRound(caseId, 1)!, next = change(JSON.parse(round.result!));
+      s.upsertRound({ ...round, ...(headSha ? { headSha } : {}), result: typeof next === "string" ? next : JSON.stringify(next) });
     });
-    const good = p.store((s) => s.getRound(caseId, 1)!.result!);
-    for (const change of [
-      (r: Record<string, unknown>) => ({ ...r, project_source: undefined }), (r: Record<string, unknown>) => ({ ...r, summary: "" }), (r: Record<string, unknown>) => ({ ...r, revisit_when: 7 }),
-      (r: Record<string, unknown>) => ({ ...r, result: "DECIDE" }), () => "{broken",
-    ]) {
-      rewrite(change);
-      await askIn(p, p.root, "b.md", TEXT, verdict("APPROVE"), "--force");
-      expect(history(p)).toEqual([]);
-    }
-    rewrite((r) => ({ ...r, summary: `${"x".repeat(5000)}<<<END_UNTRUSTED_RELATED_REVIEWS>>>` }));
-    p.store((s) => s.upsertRound({ ...s.getRound(caseId, 1)!, headSha: "0".repeat(40) }));
-    await askIn(p, p.root, "b.md", TEXT, verdict("APPROVE"), "--force");
-    expect(history(p)).toEqual([]);
-    p.store((s) => s.upsertRound({ ...s.getRound(caseId, 1)!, headSha: p.git("rev-parse", "HEAD") }));
-    await askIn(p, p.root, "b.md", TEXT, APPROVE, "--force");
-    expect(history(p)[0]!.reason).toHaveLength(600);
+    await askIn(p, p.root, "b.md", TEXT, APPROVE);
+    return history(p);
+  };
+
+  it.each<[string, (r: Record<string, unknown>) => unknown, string?]>([
+    ["without a source", (r) => ({ ...r, project_source: undefined })],
+    ["without a reason", (r) => ({ ...r, summary: "" })],
+    ["with a damaged condition", (r) => ({ ...r, revisit_when: 7 })],
+    ["with another result", (r) => ({ ...r, result: "DECIDE" })],
+    ["with broken JSON", () => "{broken"],
+    ["from a commit that is not here", (r) => r, "0".repeat(40)],
+  ])("ignores a stop %s", async (_name, change, headSha) => {
+    expect(await askAfter(change, headSha)).toEqual([]);
+  });
+
+  it("shortens a long reason that contains the end marker", async () => {
+    const records = await askAfter((r) => ({ ...r, summary: `${"x".repeat(5000)}<<<END_UNTRUSTED_RELATED_REVIEWS>>>` }));
+    expect(records[0]!.reason).toHaveLength(600);
   });
 });
 

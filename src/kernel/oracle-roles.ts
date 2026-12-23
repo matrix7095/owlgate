@@ -198,15 +198,26 @@ const continuesBlocker = (f: OraclePlanFinding, resolvedIds: readonly string[] |
   f.prior_id && !resolvedIds?.includes(f.prior_id) && isOpen(f.prior_id) ? f.prior_id : null;
 
 const OUTSTANDING_NOTE = " [outstanding prior blocker not listed in resolved_prior_ids]";
+export const outstandingBlocker = (b: PriorPlanFindingContext): OraclePlanFinding =>
+  ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id });
 type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; readonly claim?: unknown; readonly prior_id?: unknown };
+
+/** The earlier blockers that are still open although this answer neither resolved, repeated nor continued them. */
+export function omittedBlockers<T extends { readonly id: string }>(conclusion: OracleConclusion, open: readonly T[]): readonly T[] {
+  const findings = conclusion.findings ?? [];
+  const answered = new Set([...(conclusion.resolved_prior_ids ?? []), ...findings.map((f) => f.id), ...findings.filter((f) => f.severity === "blocker").map((f) => f.prior_id)]);
+  return open.filter((b) => !answered.has(b.id));
+}
 
 /**
  * True when Oracle itself raised every blocker in `planMaxRounds` rounds, followed back through `prior_id`. A round that left the blocker
- * out does not count. `earlier` holds the stored findings of the judged rounds, oldest first; the freeze has removed their invalid links.
+ * out does not count, but an `open` blocker that this answer left out must have reached the limit too. `earlier` holds the stored findings
+ * of the judged rounds, oldest first; the freeze has removed their invalid links.
  */
-export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly earlier: readonly (readonly RaisedFinding[])[]; readonly planMaxRounds: number }): boolean {
+export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly earlier: readonly (readonly RaisedFinding[])[]; readonly open: readonly { readonly id: string }[]; readonly planMaxRounds: number }): boolean {
   const raised = (f: RaisedFinding) => f.severity === "blocker" && !String(f.claim).endsWith(OUTSTANDING_NOTE);
-  return (conclusion.findings ?? []).filter((f) => f.severity === "blocker").every((f) => {
+  const omitted = omittedBlockers(conclusion, input.open).map((b) => ({ severity: "blocker", claim: OUTSTANDING_NOTE, prior_id: b.id }));
+  return [...(conclusion.findings ?? []).filter((f) => f.severity === "blocker"), ...omitted].every((f) => {
     let prior: unknown = f.prior_id, rounds = raised(f) ? 1 : 0;
     for (const findings of input.earlier.toReversed()) {
       const link = prior ? findings.find((g) => g.id === prior && raised(g)) : undefined;
@@ -229,11 +240,11 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
   };
   const usedIds = new Set([...reservedIds, ...rawFindings.map((f) => f.id)]), reusedIds: { readonly from: string; readonly to: string }[] = [];
   const priorOf = (f: OraclePlanFinding) => f.severity === "blocker" ? continuesBlocker(f, conclusion.resolved_prior_ids, (id) => activePriorBlockerIds.has(id)) : null;
-  // One earlier blocker supports one finding, first of all the one that kept its ID, also when that one was lowered.
   const claimed = new Set(rawFindings.filter((f) => activePriorBlockerIds.has(f.id) && (f.severity !== "blocker" || f.id === priorOf(f))).map((f) => f.id)), nonBlockerIds = new Set(input.priorNonBlockers.map((nb) => nb.id));
   const findings = rawFindings.map((f) => {
     const prior = priorOf(f);
-    if (f.severity !== "blocker" || (prior && (f.id === prior || !claimed.has(prior)))) { if (prior) claimed.add(prior); return f; }
+    if (f.severity !== "blocker" || prior === f.id) return f;
+    if (prior && !claimed.has(prior)) { claimed.add(prior); reusedIds.push({ from: f.id, to: prior }); return { ...f, id: prior }; }
     if (!activePriorBlockerIds.has(f.id)) {
       return !f.prior_id || nonBlockerIds.has(f.prior_id) ? f : { ...f, prior_id: null };
     }
@@ -248,13 +259,12 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     applyDowngrade: (f) => ({ ...f, severity: "major", claim: `${f.claim} [downgraded: prior non-blocker cannot escalate to blocker on plan re-review]` }),
     withId: (f, id) => ({ ...f, id }),
   });
-  // Only a blocker that was still open passes its rounds on. The link to a lower finding was needed for the promotion check alone.
   const nextFindings = core.nextFindings.map((f) => f.severity === "blocker" && f.prior_id && !activePriorBlockerIds.has(f.prior_id) ? { ...f, prior_id: null } : f);
   const { downgraded } = core, rekeyedIds = [...reusedIds, ...core.rekeyedIds];
   if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion: { ...conclusion, findings: nextFindings }, downgraded: [], rekeyedIds: [] };
   const effectiveFindings = restoreUnresolvedBlockers(
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
-    (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
+    outstandingBlocker,
   );
   const result = conclusion.result === "ASK_OWNER" || conclusion.result === "NO_CHANGE" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";
   return { conclusion: { ...conclusion, result, findings: effectiveFindings }, downgraded, rekeyedIds };

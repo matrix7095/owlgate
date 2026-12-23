@@ -62,6 +62,13 @@ describe("review attaches the plan that the commits name", () => {
     expect(await attached()).toEqual([b.caseId]);
   });
 
+  it("does not take the latest approved plan of another worktree on the same branch", async () => {
+    const { p, a, b, attached } = await twoPlans();
+    p.store((s) => s.upsertCase({ ...s.getCase(b.caseId)!, worktreePath: "/elsewhere" }));
+    p.commit({ "src/a.ts": "changed\n" });
+    expect(await attached()).toEqual([a.caseId]);
+  });
+
   it("attaches no plan when the named one is unknown", async () => {
     const { p, attached } = await twoPlans();
     p.commit({ "src/a.ts": "changed\n" }, "OwlGate-Plan: plan-00000000");

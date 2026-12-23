@@ -44,14 +44,16 @@ describe("review reuse checks the scope at every entry (A13, A14, A16)", () => {
     expect(push.output.data?.["reminders"]).toMatchObject([{ code: "UNREVIEWED_HEAD" }]);
   });
 
-  it("reviews the full range instead of an increment or a carried PASS after a scope change", async () => {
+  it("reviews the full range instead of an increment after a scope change", async () => {
     const inc = await reviewed();
     inc.p.commit({ "src/a.ts": "changed again\n" });
     expect(await inc.p.run(["review"])).toMatchObject({ data: { scope: { kind: "incremental" } } });
     inc.p.scope(NARROW);
     inc.p.commit({ "src/a.ts": "changed once more\n" });
     expect(await inc.p.run(["review"])).toMatchObject({ dispatched: 1, data: { scope: { kind: "full" } } });
+  });
 
+  it("reviews the full range instead of carrying a PASS after a scope change", async () => {
     const sync = async (change: (p: ReturnType<typeof project>) => void) => {
       const { p } = await reviewed();
       change(p);

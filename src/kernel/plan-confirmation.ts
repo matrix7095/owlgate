@@ -6,9 +6,16 @@ const CONFIRM_LINE = /^\s*OwlGate-Confirm:\s*(plan-[0-9a-f]{8})\/r(\d+)\s+(appro
 
 const lines = (text: string): string[] => text.replace(/\r\n/g, "\n").trimEnd().split("\n");
 
-/** The text of every `## Owner decision` section, in order. */
+/** The text of every `## Owner decision` section with its subheadings, in order. */
 export const ownerDecisions = (plan: string): string =>
-  parsePlanMarkdownSections(plan).filter((s) => s.pathKey.split(" > ").some((p) => p.replace(/#\d+$/, "") === DECISION)).map((s) => s.body).join("\n").trim();
+  parsePlanMarkdownSections(plan).filter((s) => s.pathKey.split(" > ").some((p) => p.replace(/#\d+$/, "") === DECISION))
+    .map((s) => s.normalizedHeading === DECISION ? s.body : `${"#".repeat(s.level)} ${s.heading}\n${s.body}`).join("\n").trim();
+
+/** True when `plan` still has the earlier decisions, line by line, and at most adds lines after them. */
+export function keepsOwnerDecisions(earlier: string, plan: string): boolean {
+  const before = ownerDecisions(earlier);
+  return !before || `${ownerDecisions(plan)}\n`.startsWith(`${before}\n`);
+}
 
 /**
  * Compares a plan file with the exact snapshot that waits for the owner. `changed`: earlier text was edited, or more than
