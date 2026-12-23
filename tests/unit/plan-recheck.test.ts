@@ -1,0 +1,121 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { blocker, planProject, planText, revise, verdict } from "../helpers/plan-project.js";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
+type Project = ReturnType<typeof planProject>;
+const project = (opts?: Parameters<typeof planProject>[1]) => planProject(cleanup, opts);
+const limit = (n: number, confirm = false) => `oracle:\n  plan_max_rounds: ${n}\n  confirm_plans: ${confirm}\n`;
+const version = (n: number, tail = "") => planText("Read the local log and print one line.", `Run the unit tests and check that no job is scheduled in case ${n}.`, tail);
+const APPROVE = verdict("APPROVE"), P1 = blocker("P1", "Tests"), P2 = blocker("P2", "Tests");
+const again = (id: string) => blocker(id, "Tests", { prior_id: id });
+const pause = (p: Project) => p.store((s) => s.setSetting("paused", "1"));
+const editRound = (p: Project, caseId: string, change: object) => p.store((s) => {
+  const round = s.getRound(caseId, 1)!;
+  s.upsertRound({ ...round, result: JSON.stringify({ ...JSON.parse(round.result!), ...change }) });
+});
+
+describe("the round limit counts every open blocker", () => {
+  it.each([false, true])("keeps a plan in rework while an open blocker was left out (confirm_plans: %s)", async (confirm) => {
+    const p = project({ policy: limit(2, confirm) });
+    await p.ask(version(1), revise([P1]));
+    expect(await p.ask(version(2), revise([again("P1"), P2]))).toMatchObject({ exit: 1, round: 2 });
+    const third = await p.ask(version(3), revise([again("P1")]));
+    expect(third).toMatchObject({ exit: 1, result: "REVISE", round: 3, data: { softLanded: false } });
+    expect(third.trailer).toBeUndefined();
+    expect(p.store((s) => s.listFindings(third.caseId, "open")).map((f) => f.findingId).sort()).toEqual(["P1", "P2"]);
+  });
+
+  it.each([["resolved", revise([again("P1")], ["P2"])], ["raised again", revise([again("P1"), again("P2")])]])("applies the limit once the other blocker was %s", async (_name, answer) => {
+    const p = project();
+    await p.ask(version(1), revise([P1]));
+    await p.ask(version(2), revise([again("P1"), P2]));
+    expect(await p.ask(version(3), answer)).toMatchObject({ exit: 0, result: "APPROVE", data: { softLanded: true } });
+  });
+});
+
+describe("a pause stops every new dispatch", () => {
+  it("starts no second Oracle after an unusable answer, and continues the case after resume", async () => {
+    const p = project(), { caseId } = await p.ask(version(1), revise([P1]));
+    p.state.during = () => { p.state.during = null; pause(p); };
+    const stopped = await p.ask(version(2), JSON.stringify(APPROVE));
+    expect(stopped).toMatchObject({ exit: 3, result: "INVALID_ORACLE_CONCLUSION", dispatched: 1, caseId, error: { message: expect.stringContaining("paused") } });
+    expect(stopped.trailer).toBeUndefined();
+    expect(p.store((s) => s.getCase(caseId)?.status)).toBe("human");
+    await p.run(["resume"]);
+    expect(await p.ask(version(2), verdict("APPROVE", { resolved_prior_ids: ["P1"] }))).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1, caseId });
+  });
+
+  it("keeps the reason of a failed worker when the pause came before its retry", async () => {
+    const p = project();
+    let starts = 0;
+    p.ctx.orca.workerStart = async () => { starts += 1; return { status: "ready", recoverableStartUnknown: false, dispatchId: "first", terminal: "term_a", notes: [] }; };
+    p.ctx.orca.workerRead = async () => ({ ok: true, dispatchId: "first", workerState: "failed", dispatchState: "failed", outcome: "failed", attention: [] });
+    p.ctx.orca.workerRelease = async ({ dispatchId }) => { pause(p); return { ok: true, dispatchId, state: "released" }; };
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ exit: 10, result: "ORCA_WORKER_FAILED" });
+    expect(starts).toBe(1);
+    expect(p.store((s) => s.listCases({ status: "running" }))).toEqual([]);
+  });
+
+  it.each([["review", ["review"]], ["plan", ["oracle", "plan"]]])("starts no %s when the pause came before the first start", async (_name, args) => {
+    const p = project(), list = p.ctx.orca.listModels!;
+    p.commit({ "src/a.ts": "changed\n" });
+    writeFileSync(p.plan, version(1));
+    const command = args.length > 1 ? [...args, p.plan] : args;
+    p.ctx.orca.listModels = async (agent) => { pause(p); return await list(agent); };
+    const res = await p.run(command);
+    expect(res).toMatchObject({ exit: 2, result: "PAUSED", dispatched: 0 });
+    expect(res.statuses).not.toContain("success");
+    expect(p.store((s) => s.listCases({ status: "running" }))).toEqual([]);
+    p.ctx.orca.listModels = list;
+    await p.run(["resume"]);
+    expect(await p.run(command)).toMatchObject({ exit: 0, dispatched: 1 });
+  });
+});
+
+describe("an approval is reused only while it still counts as evidence", () => {
+  it("judges a plan again after another branch of this worktree judged a later version of the file", async () => {
+    const p = project({ policy: 'oracle:\n  require_plan_for: ["guard/**"]\n' });
+    await p.ask(version(1), APPROVE);
+    p.git("switch", "-qc", "other");
+    await p.ask(version(2), revise([P1]));
+    p.git("switch", "-q", "feature");
+    const second = await p.ask(version(1), APPROVE);
+    p.commit({ "guard/input.ts": "changed\n" }, second.trailer);
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, result: "PASS", dispatched: 1 });
+    expect(second).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1 });
+  });
+
+  it.each([[false, 1, 0], [false, 2, 1], [true, 1, 0], [true, 2, 1]])("compares the stored round limit of an older round (confirm_plans: %s, limit now %i)", async (confirm, now, dispatched) => {
+    const p = project({ policy: limit(1, confirm) }), { caseId } = await p.ask(version(1), revise([P1]));
+    editRound(p, caseId, { plan_rules: undefined });
+    p.main({ "docs/x.md": "x\n", ".owlgate/policy.yaml": `version: 1\n${limit(now, confirm)}` });
+    expect(await p.ask(version(1), revise([P1]))).toMatchObject({ dispatched });
+  });
+});
+
+describe("what counts as the same basis", () => {
+  const decision = (text: string) => version(1, `\n## Owner decision\n${text}\n`);
+  it.each([
+    ["a longer last line", "Only project A", "Only project A and B", 1],
+    ["another subheading", "Go ahead.\n### Until Friday\nOnly project A", "Go ahead.\n### Until Sunday\nOnly project A", 1],
+    ["a new line", "Only project A", "Only project A\nUse the short text.", 2],
+  ])("handles an owner decision with %s", async (_name, before, after, round) => {
+    const p = project();
+    await p.ask(decision(before), revise([P1]));
+    expect(await p.ask(decision(after).replace("case 1", "case 2"), revise([P1]))).toMatchObject({ round, dispatched: 1 });
+  });
+
+  it.each([["plan", "oracle", 1], ["review", "reviewer", 0]])("compares the owner's own rubrics for the stage %s", async (stage, role, dispatched) => {
+    const p = project(), dir = join(p.box, "rubrics");
+    const rubric = (enforcement: string) => writeFileSync(join(dir, "own.md"), `---\nid: user/own\nversion: 1\ndescription: Own rule.\nroles: [${role}]\nstages: [${stage}]\npaths: ["**/*"]\ndefault_enforcement: ${enforcement}\n---\n\nName the caller.\n`);
+    mkdirSync(dir);
+    rubric("advisory");
+    await p.ask(version(1), APPROVE);
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ dispatched: 0 });
+    rubric("blocking");
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ exit: 0, dispatched });
+  });
+});

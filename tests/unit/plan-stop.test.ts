@@ -36,6 +36,12 @@ describe("NO_CHANGE ends a plan (B01)", () => {
     expect(await p.ask(V1, STOP)).toMatchObject({ dispatched: 1, round: 1 });
   });
 
+  it.each([["reason", "summary", ""], ["reason", "summary", "  "], ["condition", "revisit_when", null], ["condition", "revisit_when", " "]])("judges the same plan again when the stored %s (%s) is %j", async (_name, field, value) => {
+    const p = project(), { caseId } = await p.ask(V1, STOP);
+    p.store((s) => { const round = s.getRound(caseId, 1)!; s.upsertRound({ ...round, result: JSON.stringify({ ...JSON.parse(round.result!), [field]: value }) }); });
+    expect(await p.ask(V1, STOP)).toMatchObject({ exit: 1, result: "NO_CHANGE", dispatched: 1, data: { summary: STOP.summary, revisitWhen: CONDITION } });
+  });
+
   it("is shown as stopped by status, why and report, never as an approval or an open question", async () => {
     const p = project();
     const { caseId } = await p.ask(V1, STOP);

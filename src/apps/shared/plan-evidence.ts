@@ -7,7 +7,7 @@ import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from
 import { parseProjectScope } from "../../kernel/project-scope.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
 import { isRenamedWorktreeLineage } from "./clean-sync.js";
-import { judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
+import { judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
 
 const glob = new PicomatchGlobMatcher();
 type Ledger = Pick<StorePort, "getCase" | "getRound" | "listCases" | "listRounds">;
@@ -151,7 +151,7 @@ export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord
   const path = plan.planPath && normalizeWorktreePath(plan.planPath), approvedAt = Date.parse(round?.endedAt ?? "");
   return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" &&
     readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) &&
-    (!outcome.planRules || outcome.planRules === readPlanRules(input.repoRoot, scope, input.env).key) &&
+    judgedUnderRules(outcome, readPlanRules(input.repoRoot, scope, input.env)) &&
     !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) =>
       other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path &&
       db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));

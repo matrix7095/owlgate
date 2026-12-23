@@ -555,12 +555,15 @@ export async function watchCompletion(
   }
 }
 
+export const PAUSED = "owlgate dispatches are paused; run `owlgate resume`.";
+
 export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
 export type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined };
 export type WorkerSessionResult<TConclusion> =
   | (SessionBase & { readonly ok: true; readonly recoveredFrom?: string; readonly conclusion: TConclusion; readonly sessionId: string | null })
   | { readonly ok: false; readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }
   | { readonly ok: false; readonly kind: "budget_exhausted" }
+  | { readonly ok: false; readonly kind: "paused" }
   | (SessionBase & { readonly ok: false; readonly kind: "tampered" | "timeout" })
   | (SessionBase & { readonly ok: false; readonly kind: "worker_failed"; readonly failure: string })
   | (SessionBase & { readonly ok: false; readonly kind: "question"; readonly questionBody: string })
@@ -645,6 +648,10 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (effectiveDeadlineMs - Date.now() <= 0) {
       if (lastBase) return { ok: false, kind: "timeout", ...lastBase };
       return { ok: false, kind: "budget_exhausted" };
+    }
+    if (input.store.getSetting("paused") === "1") {
+      if (!lastBase) return { ok: false, kind: "paused" };
+      return retryErrors ? { ok: false, kind: "invalid", errors: [...retryErrors, PAUSED], ...lastBase } : { ok: false, kind: "worker_failed", failure: "failed", ...lastBase };
     }
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
     const rendered = input.renderSpec(conclusionPath, retryErrors);

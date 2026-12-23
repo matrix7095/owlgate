@@ -19,7 +19,7 @@ import {
 } from "../../../kernel/oracle-roles.js";
 import { computePlanSectionDiff, planWordsKept } from "../../../kernel/plan-sections.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
-import { confirmationState, confirmLine, confirmNextHint, confirmPlanQuestion, oracleVerdictLabel, ownerDecisions } from "../../../kernel/plan-confirmation.js";
+import { confirmationState, confirmLine, confirmNextHint, confirmPlanQuestion, keepsOwnerDecisions, oracleVerdictLabel, ownerDecisions } from "../../../kernel/plan-confirmation.js";
 import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { DEFAULT_REVIEW_CONFIG, pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
@@ -33,9 +33,9 @@ import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
-import { inspectPlanGate, hasPlanReceipt, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
+import { inspectPlanGate, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { caseProject, collectPlanHistory } from "../../shared/plan-history.js";
-import { caseRoundDir, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope, scopeBasis, scopeProblem, type ProjectScope } from "../../shared/project-scope.js";
+import { caseRoundDir, judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope, scopeBasis, scopeProblem, type ProjectScope } from "../../shared/project-scope.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -45,7 +45,7 @@ import type { ReviewRecovery } from "./review-recovery.js";
 import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadPromptTemplate,
-  makeCaseRecord, mergeFindings, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
+  makeCaseRecord, mergeFindings, parseTimeoutFlag, PAUSED, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
@@ -160,10 +160,10 @@ async function dispatchOracleSession(input: {
     const endIso = new Date().toISOString();
     if (!session.ok) {
       const timeout = { status: "error" as const, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
-      if (session.kind === "dispatch_failed" || session.kind === "budget_exhausted") {
+      if (session.kind === "dispatch_failed" || session.kind === "budget_exhausted" || session.kind === "paused") {
         persistFail("error", endIso);
         await settleBadge("clear");
-        return session.kind === "budget_exhausted" ? { ok: false, exitCode: 10, code: timeout.code, message: timeout.message }
+        return session.kind === "paused" ? { ok: false, exitCode: 2, code: "PAUSED", message: PAUSED } : session.kind === "budget_exhausted" ? { ok: false, exitCode: 10, code: timeout.code, message: timeout.message }
           : { ok: false, exitCode: 10, code: "ORCA_DISPATCH_FAILED", message: session.errorMessage ?? `Failed to start Oracle worker (${session.notes.join("; ")})` };
       }
       const fail = {
@@ -221,7 +221,7 @@ export async function runOracleArbitration(input: {
     ({ exitCode, oracleCaseId, reviewCaseId, outcome: "error", rulings: [], arbitrationsCount, message });
 
   const isPaused = () => input.store.getSetting("paused") === "1";
-  if (isPaused()) return arbErr(2, "owlgate dispatches are paused; run `owlgate resume`.");
+  if (isPaused()) return arbErr(2, PAUSED);
   const reviewCase = input.store.getCase(input.reviewCaseId);
   if (!reviewCase) return arbErr(2, `Review case "${input.reviewCaseId}" not found.`);
   if (reviewCase.branch) {
@@ -467,7 +467,7 @@ async function prepareOracleDispatch(
   | { readonly ok: false; readonly result: ReturnType<typeof failOracle> }
 > {
   const err = (code: string, msg: string, ec = 2) => ({ ok: false as const, result: failOracle(command, code, msg, ec) });
-  if (store?.getSetting("paused") === "1") return err("PAUSED", "owlgate dispatches are paused; run `owlgate resume`.");
+  if (store?.getSetting("paused") === "1") return err("PAUSED", PAUSED);
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   if (!loaded.ok) return err("POLICY_CONFIG_ERROR", loaded.error);
   if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG);
@@ -560,8 +560,8 @@ export async function handleOracle(
       try { headSha = resolveHeadSha(repoRoot); } catch {}
       const roStore = hasDb ? getStore(isFake || Boolean(fromTerminal)) : null, projectSource = readProjectSource(repoRoot);
       const matchesPlan = (c: CaseRecord) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlan && caseProject(repoRoot, projectSource, roStore!.listRounds(c.caseId)) !== "elsewhere";
-      if (roStore?.getSetting("paused") === "1") return failOracle("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
-      const onBranch = roStore?.listCases({ role: "oracle", kind: "plan", repo, branch }).filter(matchesPlan) ?? [];
+      if (roStore?.getSetting("paused") === "1") return failOracle("oracle plan", "PAUSED", PAUSED, 2);
+      const onBranch = roStore?.listCases({ role: "oracle", kind: "plan", repo, branch, worktreePath }).filter(matchesPlan) ?? [];
       const planCases = onBranch.length ? onBranch
         : roStore?.listCases({ role: "oracle", kind: "plan", repo, worktreePath }).filter((c) => matchesPlan(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? [];
       const latestPlan = planCases[0] ?? null;
@@ -578,8 +578,9 @@ export async function handleOracle(
       }) : [];
       const last = judged.at(-1), latestOutcome = latestPlan && last?.record.round === latestPlan.round ? last.outcome : null;
       const lastSnapshot = latestPlan && last ? readPlanSnapshot(stateDir, latestPlan, last.record.round, last.outcome.planHash) : null;
-      const basisHolds = Boolean(last && lastSnapshot !== null && judgedUnderScope({ repoRoot, stateDir }, last.record, scope) && (!last.outcome.planRules || last.outcome.planRules === planRules));
-      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok && basisHolds && (!confirmOn || latestOutcome?.confirmed === true)) {
+      const basisHolds = Boolean(last && lastSnapshot !== null && judgedUnderScope({ repoRoot, stateDir }, last.record, scope) && judgedUnderRules(last.outcome, rules));
+      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok && (!confirmOn || latestOutcome?.confirmed === true) &&
+        planStillHolds({ repo, repoRoot, branch, stateDir, ...(ctx.env ? { env: ctx.env } : {}) }, roStore!, latestPlan)) {
         const storedSummary = latestOutcome?.summary ?? null;
         return {
           ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${latestPlan.caseId}`, planPath: planAbs, planHash, summary: storedSummary }, warn.list),
@@ -587,7 +588,7 @@ export async function handleOracle(
         };
       }
 
-      if (!forcePlan && !authorNote && latestPlan?.status === "decided" && latestOutcome?.effectiveResult === "NO_CHANGE" && latestOutcome.projectSource && latestPlan.planHash === planHash &&
+      if (!forcePlan && !authorNote && latestPlan?.status === "decided" && latestOutcome?.effectiveResult === "NO_CHANGE" && latestOutcome.projectSource && nonEmptyString(latestOutcome.summary) && nonEmptyString(latestOutcome.revisitWhen) && latestPlan.planHash === planHash &&
         latestPlan.lastReviewedSha === headSha && basisHolds && latestOutcome.planRules === planRules) {
         const { caseId, round } = latestPlan, { summary, revisitWhen } = latestOutcome;
         return {
@@ -636,7 +637,7 @@ export async function handleOracle(
       const declined = latestPlan && roStore ? decodeRoundOutcome(roStore.listRounds(latestPlan.caseId).at(-1)?.result) : null;
       const reusableCase = latestPlan && (latestPlan.status === "revise" || unanswered) && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS &&
         basisHolds && lastSnapshot !== null && !(declined?.samePlan === false && declined.planHash === planHash) &&
-        ownerDecisions(planContent).startsWith(ownerDecisions(lastSnapshot)) && planWordsKept(lastSnapshot, planContent) >= MIN_REWORK_WORDS_KEPT ? latestPlan : null;
+        keepsOwnerDecisions(lastSnapshot, planContent) && planWordsKept(lastSnapshot, planContent) >= MIN_REWORK_WORDS_KEPT ? latestPlan : null;
       if (reusableCase && roStore && !authorNote && collectPriorPlanHashes(roStore, reusableCase).has(planHash)) {
         return failOracle("oracle plan", "UNCHANGED_PLAN", `Plan file "${target!}" is unchanged from a prior round of ${reusableCase.caseId}. Revise the plan to address blockers or pass \`--note "<rationale>"\` before re-running.`, 2);
       }
@@ -720,7 +721,7 @@ export async function handleOracle(
       const conclusion = capped.conclusion, findings = conclusion.findings ?? [];
       const oracleAsk = conclusion.result === "ASK_OWNER", stopped = conclusion.result === "NO_CHANGE";
       const softLanded = conclusion.result === "REVISE" && blockersReachedRoundCap(conclusion, {
-        earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], planMaxRounds,
+        earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], open: priorOpenBlockers, planMaxRounds,
       });
       const oracleApproved = conclusion.result === "APPROVE" || softLanded;
       if (oracleApproved && linkedStop && !nonEmptyString(conclusion.reopen_reason)) {
@@ -792,7 +793,7 @@ export async function handleOracle(
         return failOracle("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
       }
       if (existsSync(dbPath) && getStore(false).getSetting("paused") === "1") {
-        return failOracle("oracle decide", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
+        return failOracle("oracle decide", "PAUSED", PAUSED, 2);
       }
       const store = getStore(true), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
       await flushRecoveredOrphans();

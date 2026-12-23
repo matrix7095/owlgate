@@ -40,7 +40,7 @@ import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   discoverAvailableModels, resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
-  makeRoundRecord, mergeFindings, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveModelCatalogStateDir, resolveOrcaPort, resolvePolicyDiffForRange,
+  makeRoundRecord, mergeFindings, parseTimeoutFlag, PAUSED, resolveAuthor, resolveForgeSafe, resolveModelCatalogStateDir, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveReviewBaseDetails, runWorkerSessionLoop, stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, type SessionBase, writeCommitStatusSafe,
 } from "./review-helpers.js";
 
@@ -435,7 +435,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
     const named = proof ? proof.plan : findNamedPlan(identity, store, baseSha, headSha);
-    const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
+    const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, worktreePath, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
     const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved)) ? latestApproved : null;
     const planAdvisoryWatchpoints = approvedPlan
@@ -624,13 +624,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         }
       };
       const sessionDeadlineMs = waitedForSlot ? slotDeadlineMs : (Date.now() + totalBudgetMs);
-      const failUnstarted = async (code: string, message: string, text: string, details: Record<string, unknown>) => {
+      const failUnstarted = async (code: string, message: string, text: string, details: Record<string, unknown>, exitCode = 10) => {
         if (!releaseAcquiredSlot()) return await superseded();
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
         badgeSettled = true;
         await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription(text, caseId)).catch(() => {});
         forgeFinalized = true;
-        return failReview(code, message, 10, { caseId, round, ...details });
+        return failReview(code, message, exitCode, { caseId, round, ...details });
       };
       const timedOut = () => failUnstarted("REVIEW_TIMEOUT", `Reviewer timed out after ${timeoutMinutes}m.`, `Review timed out (${timeoutMinutes}m)`, { dispatchId: "" });
       if (waitedForSlot && Date.now() >= sessionDeadlineMs) return await timedOut();
@@ -695,6 +695,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         timing.enter();
         const endIso = new Date().toISOString();
         if (session.kind === "budget_exhausted") return await timedOut();
+        if (session.kind === "paused") return await failUnstarted("PAUSED", PAUSED, "OwlGate is paused", {}, 2);
         if (session.kind === "dispatch_failed") return await failUnstarted("ORCA_DISPATCH_FAILED",
           session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, "Review dispatch failed", { notes: session.notes });
         const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
