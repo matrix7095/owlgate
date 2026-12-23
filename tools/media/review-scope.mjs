@@ -5,25 +5,25 @@ import { fontFor, backdrop, card, INK, MONO, owlMark, text } from "./owl.mjs";
 const COPY = {
   en: {
     eyebrow: "CODE REVIEW", title: "Each review reads only what it needs",
-    subtitle: "How much it reads depends on how the last review of the branch ended.",
+    subtitle: "OwlGate picks the range from the last result on the branch.",
     steps: [
-      { kind: "full", head: "First review", body: ["Everything that changed", "on the branch."], verdict: "BLOCK" },
-      { kind: "re_review", head: "After the fix", body: ["The problems from last time", "and the commits that fix them."], verdict: "PASS" },
+      { kind: "full", head: "First review", body: ["Every change since", "the base commit."], verdict: "BLOCK" },
+      { kind: "re_review", head: "After the fix", body: ["The old blockers and", "the commits that fix them."], verdict: "PASS" },
       { kind: "incremental", head: "New work after PASS", body: ["Only what changed", "since that PASS."], verdict: "PASS" },
       { kind: "already_passed", head: "Same commit again", body: ["Nothing left to read.", "No new review starts."], verdict: "PASS" },
     ],
-    read: "read", skipped: "not read again", blocker: "must fix",
+    read: "read", skipped: "not read again", blocker: "blocker",
   },
   "zh-CN": {
     eyebrow: "代码审查", title: "每次审查，只看该看的部分",
-    subtitle: "看多少，要看这个分支上一次审查的结果。",
+    subtitle: "看多少，由这个分支上一次的审查结果决定。",
     steps: [
-      { kind: "full", head: "第一次审查", body: ["这个分支上的", "全部改动。"], verdict: "BLOCK" },
-      { kind: "re_review", head: "修完再审", body: ["上次挑出的问题，", "和修好它们的提交。"], verdict: "PASS" },
+      { kind: "full", head: "第一次审查", body: ["从基线算起的", "全部改动。"], verdict: "BLOCK" },
+      { kind: "re_review", head: "修完再审", body: ["之前的阻塞项，", "和修复它们的提交。"], verdict: "PASS" },
       { kind: "incremental", head: "通过后又有新改动", body: ["只看上次通过之后", "新增的部分。"], verdict: "PASS" },
       { kind: "already_passed", head: "同一笔提交再运行", body: ["没有要看的内容，", "不会开新的审查。"], verdict: "PASS" },
     ],
-    read: "这次要看", skipped: "不用再看", blocker: "必须修",
+    read: "这次要看", skipped: "不用再看", blocker: "阻塞项",
   },
 };
 

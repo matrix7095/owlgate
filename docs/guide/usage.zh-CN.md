@@ -2,15 +2,15 @@
 
 [English](./usage.md)
 
-[README](../../README.zh-CN.md) 只讲了大概，细节都在这里：怎么装，怎么让 Agent 改第一次，平时怎么用，有哪些命令。你要是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
+[README](../../README.zh-CN.md) 是概览，这里是细节：安装和接入、发起一次改进、日常使用、完整命令索引。如果你是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
 
 ## 快速开始
 
-你需要 Node.js 24 或更高版本，Orca 1.4.292 或更高版本，还有一个能用的编程 Agent（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`）。在 Orca 的终端或聊天里打开你的仓库。
+需要 Node.js 24 或更高版本、Orca 1.4.292 或更高版本，以及一个可用的编程 Agent（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`）。在 Orca 终端或聊天会话中打开你的仓库。
 
-**已经装过？** 运行 `owlgate version` 看看版本。`owlgate policy test --explain` 会告诉你，眼下的改动按哪条规则走、可能由哪个模型来审。这只是试跑，不会真的开始审查，也不会往代码平台上写东西。
+**已安装。** 运行 `owlgate version` 查看版本。`owlgate policy test --explain` 会显示当前改动命中哪条规则、可能由哪个模型审查。这只是预览，不会启动审查，也不会向代码平台写入状态。
 
-**第一次装？** 按 [README](../../README.zh-CN.md#快速开始) 装插件，命令行和 [Orca 侧栏](#orca-插件面板)就都有了。只要命令行，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，装完看一眼版本：
+**首次安装。** 按 [README](../../README.zh-CN.md#快速开始) 安装插件，会同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)。只需要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再确认版本：
 
 ```sh
 npm install -g owlgate
@@ -19,7 +19,7 @@ owlgate version
 
 如果想固定版本，可以用 [README](../../README.zh-CN.md#快速开始) 里的发布包命令，或去 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest)。
 
-**让 Agent 认识它。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。它找到的每个 Agent 都会装上 OwlGate 的使用说明（skill），开新会话时还会收到提醒：
+**配置 Agent。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装上 OwlGate skill（给 Agent 的使用说明），新会话开始时会收到提醒：
 
 ```sh
 owlgate guidance install
@@ -27,9 +27,9 @@ owlgate guidance install
 
 skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 先把项目看一遍，再和你商量着写下“项目定位”，也就是几句话：这个项目做什么，不做什么。你同意后，它才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 先只读检查项目，再和你一起起草项目定位，说明项目做什么、不做什么。你同意后，它才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
-**想自己敲命令也行。** 做到哪一步，就用哪条。`owlgate init` 会装一个推送前的提醒，不生成规则文件，也不改分支规则。仓库要是别人负责，先问过再运行。
+**手动运行命令。** 按需执行下面的命令。`owlgate init` 会安装推送前提醒，不生成策略文件，也不修改分支规则。如果仓库由别人负责，请先征得同意。
 
 ```bash
 # 每个仓库初始化一次
@@ -44,7 +44,7 @@ owlgate review
 owlgate why HEAD
 ```
 
-看到 `BLOCK`，说明有问题必须修：修好，提交，再审一次。看到 `PASS` 就是通过了，再到[代码平台](./forges.md)上看一眼，确认结果对应的是同一笔提交。必需检查和合并都归代码平台管。
+`BLOCK` 表示有必须修复的问题：修复、提交，再审一次。`PASS` 表示通过，请在[代码平台](./forges.md)上确认结果对应的是同一笔提交。必需检查和合并由代码平台控制。
 
 在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
@@ -55,8 +55,8 @@ owlgate why HEAD
 | 你想要 | 就说 |
 | --- | --- |
 | 接入一个项目 | 用 owlgate 技能为这个项目设置 OwlGate。 |
-| 让它改进一次 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
-| 只看看，什么都别动 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
+| 发起一次改进 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
+| 只预览，不做改动 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
 | 每份方案都先过目 | 以后先出方案，等我确认再改。 |
 
 最后一句会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
@@ -65,9 +65,9 @@ owlgate why HEAD
 
 ## 让改动符合项目定位
 
-项目定位就是几句话：这个项目做什么，不做什么。写好一次就行，以后只有想改主意，或者想让 Agent 多做一点、少做一点时，才需要你出面。你自己提的需求也一样要过这一关，和 Agent 自己找到的活没有区别。
+项目定位是一段简短说明：这个项目做什么、不做什么。确定之后，只有修改定位或调整 Agent 的自主范围时才需要你。你提出的需求和 Agent 提出的改进，按同一套标准判断。
 
-**让 Agent 改进一次**：直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你在用的定时工具。OwlGate 自己不会开头。每次都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，最后也可能是“这次不用改”。
+**发起一次改进**：直接告诉 Agent，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 不会自己发起。每次都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，结论也可能是“不需要改动”。
 
 **随时可以介入**：`owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
 
@@ -82,19 +82,19 @@ owlgate why HEAD
 
 ## 方案审核
 
-方案就是动手前写的一小段说明：想改什么，有什么限制，改完怎么验证。看方案的那个 Agent 叫 Oracle，它回答值不值得做。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
+方案是写代码之前的一份简短说明：要改什么、有哪些限制、怎样验证。审核方案的 Agent 叫 Oracle，它判断改动是否值得做。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
 
 在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `NO_CHANGE` 就停手：这个方案不值得做，答复里写明理由和重新考虑的条件。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
 
-![方案审核的五种答复。APPROVE 可以动手，REVISE 先把几处改好，NO_CHANGE 不值得做，ASK_OWNER 得由你来定，CONFIRM 可以做但先等你点头。](../media/plan-results-zh.png)
+![方案审核的五种答复。APPROVE 可以实现，REVISE 需要先修改方案，NO_CHANGE 不值得做，ASK_OWNER 需要负责人决定，CONFIRM 已通过并等待负责人确认。](../media/plan-results-zh.png)
 
 ## 代码审查
 
-![PR #178 的真实案例。Claude 同意了想法，Codex 查出写着不跳过却照样跳过的代码，拦了下来，修好后再查一遍才通过。](../media/review-zh.gif)
+![PR #178 的真实案例。Claude 批准方案，Codex 拦下把 --skip false 当成跳过的提交，修复后复审通过。](../media/review-zh.gif)
 
-**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 读命令的方式。改完之后，明明写着“不跳过”（`--skip false`），它却照样跳过审查。Codex 看出来了，拦下这次提交。作者修好，Codex 再看一遍，通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
+**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 解析命令参数的方式。`--skip false` 本应表示不跳过审查，改动之后却和 `--skip` 一样跳过了。Codex 拦下提交，作者修好解析逻辑，Codex 复审通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
 
-写代码的 Agent 往往看不出自己的错，所以换一个 Agent 来看。它叫 Reviewer，只看你提交的改动。提交后确认工作区干净，再运行 `owlgate review --json`。查出必须修的问题，作者修好、提交，再审一次。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
+作者往往难以发现自己代码里的问题，所以由另一个 Agent 审查。它叫 Reviewer，只读取已提交的改动。提交后确认工作区干净，再运行 `owlgate review --json`。如果有必须修复的问题，作者修复、提交，再审一次。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
 
 后面的审查会看得更少。看多少由这个分支上一次的结果决定，JSON 结果的 `data.scope.kind` 会写明：
 
@@ -110,9 +110,9 @@ owlgate why HEAD
 
 ## 智能托管
 
-**别让一个小决定卡住一整晚。** 凌晨一点二十，你睡着了，Agent 碰上一个选择：用现成的函数，还是新写一个？你睡前打开过托管的话，它可以请 Oracle 比较一下，选定了接着往下写。风险大的、拿不准的，留到你醒来再定。
+**别让一个小决定卡住一整晚。** 凌晨一点二十，Agent 遇到一个选择：复用现有函数，还是另写一个？如果你开启了托管，它可以请 Oracle 比较两种做法，选定后继续工作。高风险或依据不足的决定会留给你。
 
-![夜间托管示例。睡前给一个仓库打开 8 小时托管。半夜碰上小选择，OwlGate 选了现成的函数，Agent 接着写测试。](../media/delegation-zh.gif)
+![夜间托管示例。用户给一个仓库开启 8 小时托管。遇到小选择时，Oracle 选择复用现有函数，Agent 继续写测试。](../media/delegation-zh.gif)
 
 先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。托管只覆盖你授权的仓库和时长，到期自动停止。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
 

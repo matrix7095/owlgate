@@ -2,34 +2,34 @@ import { fontFor, agentIcon, backdrop, card, INK, owlMark, text } from "./owl.mj
 
 const COPY = {
   en: {
-    tag: "Example setup", title: "Three models, three jobs", subtitle: "Two computers, one project path. How do we tell them apart?",
+    tag: "Example setup", title: "Three models in Orca", subtitle: "How do we keep two hosts with the same path distinct?",
     steps: [
-      { icon: "antigravity", model: "Gemini 4 Carbon", role: "Plan", line: "Look at the computer and the path together." },
-      { icon: "claude", model: "Fable 5.2", role: "Plan review", line: "What if the old computer answers after the switch?" },
-      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "Code review", line: "Check that a late answer can't replace a newer one." },
+      { icon: "antigravity", model: "Gemini 4 Carbon", role: "Plan", line: "Key the cache by host ID and project path." },
+      { icon: "claude", model: "Fable 5.2", role: "Plan review", line: "What if the old host responds after the switch?" },
+      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "Code review", line: "Check that late responses cannot replace newer data." },
     ],
     policy: "Policy", policyNote: "First choices only", prefer: "Prefer cross-family",
     roles: [
       { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
       { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
     ],
-    policyFoot: "Your settings and quota also decide.",
-    footer: "OwlGate passes the work along inside Orca. You copy nothing between windows.",
+    policyFoot: "Selection depends on policy and quota.",
+    footer: "OwlGate routes reviews through Orca. No need to copy plans, diffs or feedback between sessions.",
   },
   "zh-CN": {
-    tag: "示例配置", title: "三个模型，各干一样活", subtitle: "两台电脑上，项目放在同一个路径，怎样才不会搞混？",
+    tag: "示例配置", title: "在 Orca 里分工协作", subtitle: "两台主机上的项目路径相同，怎样防止面板读错缓存？",
     steps: [
-      { icon: "antigravity", model: "Gemini 4 Carbon", role: "起草方案", line: "把“哪台电脑”和“哪个路径”放在一起认。" },
-      { icon: "claude", model: "Fable 5.2", role: "方案审核", line: "刚换到新电脑，旧电脑的结果才到，怎么办？" },
-      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "代码审查", line: "看看迟到的结果会不会盖掉新的。" },
+      { icon: "antigravity", model: "Gemini 4 Carbon", role: "起草方案", line: "按主机 ID 和项目路径区分缓存。" },
+      { icon: "claude", model: "Fable 5.2", role: "方案审核", line: "切换主机后，旧请求的结果晚到了怎么办？" },
+      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "代码审查", line: "核对代码和测试，确认旧响应不会覆盖新数据。" },
     ],
     policy: "策略", policyNote: "仅展示首选模型", prefer: "优先跨家族",
     roles: [
       { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
       { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
     ],
-    policyFoot: "实际用谁，还要看你的设置和剩余额度。",
-    footer: "OwlGate 在 Orca 里替你传话，不用在几个窗口之间复制粘贴。",
+    policyFoot: "实际选择取决于策略、可用性和额度。",
+    footer: "OwlGate 通过 Orca 派发审查，开发者不用在多个会话间复制方案、代码和反馈。",
   },
 };
 

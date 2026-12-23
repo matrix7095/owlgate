@@ -2,11 +2,11 @@
 
 > [中文文档](./README.zh-CN.md)
 
-**You set the direction. Agents do the improving.**
+**You set the direction. Agents make the improvements.**
 
-Let coding agents loose on a project and two things tend to go wrong. They build things nobody needs, and then they grade their own homework. With OwlGate, the first question is whether a change is worth making. Once the code is written, a different agent looks for mistakes. Where the project is heading is still your call.
+Coding agents that improve a project on their own tend to cause two problems: they build features nobody needs, and the author is the only one who checks the code. OwlGate reviews the plan before any code is written. It asks whether the change is worth making and fits the project scope, your short statement of what the project does and does not do. After the commit, a different agent reviews the code. Changing the direction of the project stays your decision.
 
-It lives in Orca, the app where your coding agents run. Start with this command:
+OwlGate is a plugin for Orca, the app that runs your coding agents. To install it:
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -14,17 +14,17 @@ orca plugin install matrix7095/owlgate
 
 [Set it up](#quick-start) · [I am an agent](#for-agents) · [Plugin page](https://orca.dev/plugins/matrix7095/owlgate)
 
-**Once, an agent found a job nobody had given it.** After 15 of 21 checks a useless message woke it up again. It suggested that OwlGate pick the message up first. OwlGate said that was worth doing, and it changed about seven lines. Another agent checked them. Then it waited until the owner merged [PR #357](https://github.com/matrix7095/owlgate/pull/357).
+**A real case: an agent found and fixed a problem on its own.** In this repository, 15 of 21 reviews and plan reviews ended with a message that woke the agent again, although it needed no action. The agent proposed that OwlGate collect this message earlier. The plan was approved in the first round, the fix took about seven lines of product code, and another agent's review passed. The agent stopped at the pull request, and the owner merged it: [PR #357](https://github.com/matrix7095/owlgate/pull/357).
 
-![Real case from PR #357. An agent has an idea, OwlGate says it is worth doing, another agent checks the code and the owner merges it.](./docs/media/improve.gif)
+![Real case from PR #357. An agent finds a problem and writes a plan, OwlGate approves it, another agent reviews the code and the owner merges it.](./docs/media/improve.gif)
 
 | Who | Does what |
 | --- | --- |
-| **You** | Say what the project does and what it stays out of. How much agents may do alone is up to you too. |
-| **Your agents** | Look for something worth improving, change it, test it. They start when you ask, or when your scheduler does. |
-| **OwlGate** | Writes no code. It answers "go", "fix this first" or "don't bother", or it leaves the question to you. Finished code goes to another agent for a check. |
+| **You** | Define the project scope and how far agents may go on their own: up to a pull request, for example, or including the merge. |
+| **Your agents** | Look for improvements, write the plan, implement and test it. You start them, or your own scheduler does. |
+| **OwlGate** | Reviews each plan and answers: approved, revise, not worth doing, or your decision. Has another agent review the commit. Writes no code itself. |
 
-"Don't bother" is worth hearing. That is code you never have to look after, and you get the reason.
+"Not worth doing" is a normal result. The answer gives the reason and says when to reconsider.
 
 ## Quick Start
 
@@ -32,8 +32,8 @@ Needs Node.js 24+ and Orca 1.4.292+ with a coding agent, such as Claude Code, Co
 
 1. Run `orca plugin install matrix7095/owlgate`. Orca shows the source, the access OwlGate asks for and a fingerprint. If you trust it, run the approval command Orca prints.
 2. Press `Mod+Alt+G` to open OwlGate. Press **Install CLI** if the panel asks for it, then **Install all** under **Settings → Host & System → Agent Setup**.
-3. In your repository, tell your agent: *Use the owlgate skill to set up OwlGate in this project.* It looks around, then works out a few lines with you on what the project does and does not do. It writes nothing until you agree.
-4. Then: *Improve this project with OwlGate and stop at a reviewed pull request.* It picks one thing and leaves a pull request for you to merge, or tells you that nothing needs changing.
+3. In your repository, tell your agent: *Use the owlgate skill to set up OwlGate in this project.* It inspects the project without changing it, then drafts the project scope with you. It writes nothing until you agree.
+4. Then: *Improve this project with OwlGate and stop at a reviewed pull request.* It picks one improvement and leaves a pull request for you to merge, or reports that no change is worth making.
 
 <details>
 <summary>Only the CLI, or a pinned release</summary>
@@ -65,9 +65,9 @@ Changing OwlGate itself? Start with [AGENTS.md](./AGENTS.md).
 
 ## What is proven so far
 
-- **You can use it now:** ask if a change is worth making, and have another agent check the code. That check stopped a real bug in [PR #178](https://github.com/matrix7095/owlgate/pull/178).
-- **It worked once:** an agent found its own job, did it and waited for the owner, in [PR #357](https://github.com/matrix7095/owlgate/pull/357).
-- **Nobody knows yet:** if a scheduled run gets all the way through with no one watching, and if the changes still help months later. OwlGate only reminds and keeps records. It can't stop an agent that skips a step.
+- **Available now:** plan review and code review. In [PR #178](https://github.com/matrix7095/owlgate/pull/178) a review caught a real bug.
+- **Done once:** an improvement that an agent started and completed on its own, [PR #357](https://github.com/matrix7095/owlgate/pull/357).
+- **Not verified yet:** whether a scheduled run completes the whole workflow unattended, and whether improvements still pay off months later. OwlGate reminds and records. It cannot force an agent to follow the workflow.
 
 ## Learn more
 

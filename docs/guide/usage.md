@@ -2,15 +2,15 @@
 
 [简体中文](./usage.zh-CN.md)
 
-The [README](../../README.md) gives you the idea. The details are here: how to set it up, how to get a first improvement, how to use it day to day and what every command does. If you are an agent, read [How agents work with OwlGate](./agent-workflow.md) instead.
+The [README](../../README.md) is the overview. This guide has the details: installation and setup, requesting an improvement, daily use and the full CLI reference. If you are an agent, read [How agents work with OwlGate](./agent-workflow.md) instead.
 
 ## Quick Start
 
-You need Node.js 24 or later, Orca 1.4.292 or later and a coding agent that works there (`claude`, `codex`, `opencode`, `pi` or `antigravity`). Open your repository in an Orca terminal or chat.
+You need Node.js 24 or later, Orca 1.4.292 or later and a configured coding agent (`claude`, `codex`, `opencode`, `pi` or `antigravity`). Open your repository in an Orca terminal or chat.
 
-**Already installed?** Run `owlgate version`. Then `owlgate policy test --explain` tells you which rule your current changes fall under and which models could review them. It is only a preview: no review starts, and nothing is written to your Git host.
+**Already installed?** Run `owlgate version`. `owlgate policy test --explain` shows which rule your current changes match and which models could review them. This is a preview: it starts no review and publishes no status to your Git host.
 
-**New here?** Install the plugin as shown in the [README](../../README.md#quick-start) and you get the command line and the [Orca sidebar](#orca-plugin-panel) together. For the command line alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the version:
+**New installation.** Install the plugin as shown in the [README](../../README.md#quick-start). This gives you the CLI and the [Orca sidebar](#orca-plugin-panel). For the CLI alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the version:
 
 ```sh
 npm install -g owlgate
@@ -19,7 +19,7 @@ owlgate version
 
 For a pinned install, use the release command in the [README](../../README.md#quick-start) or a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest).
 
-**Introduce it to your agents.** Do this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Every agent it finds gets the OwlGate skill, which is its manual, and a reminder at the start of a session:
+**Set up your agents.** Run this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Each detected agent gets the OwlGate skill (its instructions) and a reminder when a session starts:
 
 ```sh
 owlgate guidance install
@@ -27,9 +27,9 @@ owlgate guidance install
 
 The skill ships with the CLI (4.10 or later) and follows its version. A copy that you edited or that another tool manages stays unchanged. To manage it with the skills CLI instead, run `npx skills add matrix7095/owlgate --skill owlgate -g` first.
 
-Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent looks around first. Then it works out the "project scope" with you, a few lines on what this project does and what it does not. It runs `owlgate init` only after you agree. The steps are in [Set up a project](./agent-workflow.md#set-up-a-project).
+Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent inspects the project without changing it, then drafts the project scope with you: what the project does and does not do. It runs `owlgate init` only after you agree. The steps are in [Set up a project](./agent-workflow.md#set-up-a-project).
 
-**Prefer to type it yourself?** Run each step when you get there. `owlgate init` installs a reminder that speaks up before a push. It creates no policy file and does not change branch rules. If someone else owns the repository, ask them first.
+**Or run the commands yourself.** Use the ones that apply. `owlgate init` installs a pre-push reminder. It creates no policy file and does not change branch rules. If someone else owns the repository, get their agreement first.
 
 ```bash
 # Once per repository
@@ -44,7 +44,7 @@ owlgate review
 owlgate why HEAD
 ```
 
-`BLOCK` means something must be fixed: fix it, commit and ask for another review. `PASS` means it is through. Then look at your [Git host](./forges.md) and make sure the result belongs to that same commit. Required checks and merging are up to the Git host.
+`BLOCK` means there are issues that must be fixed: fix them, commit and review again. `PASS` means the review passed. Check on your [Git host](./forges.md) that the result belongs to the same commit. The Git host controls required checks and merging.
 
 On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. OwlGate does not require it. Branch rules that cannot be fully read produce a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
 
@@ -55,8 +55,8 @@ Say one of these in an agent session in your repository. The [OwlGate skill](../
 | You want | Say |
 | --- | --- |
 | Set up a project | Use the owlgate skill to set up OwlGate in this project. |
-| One improvement | Improve this project with OwlGate and stop at a reviewed pull request. |
-| Just a look, nothing touched | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
+| An improvement | Improve this project with OwlGate and stop at a reviewed pull request. |
+| A preview without changes | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
 | To see every plan first | From now on, show me the plan and wait for my confirmation before editing. |
 
 The last one turns on `oracle.confirm_plans`. Say "stop confirming plans" to turn it off.
@@ -65,9 +65,9 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 ## Keep work within project scope
 
-The project scope is a few lines: what this project does and what it does not. You settle it once. After that you are needed only when you change your mind, or want agents to do more or less on their own. Your own requests get the same question as ideas that an agent finds.
+The project scope is a short statement of what the project does and does not do. Once it is settled, you are needed only to change it or to adjust how far agents may go on their own. Your own requests are judged by the same standard as improvements that an agent proposes.
 
-**Get one improvement.** Just ask, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate never starts by itself. The agent follows [the same steps](./agent-workflow.md#improve-a-project) every time, and sometimes the answer is "nothing to change".
+**Request an improvement.** Ask your agent, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate does not start one itself. Every improvement follows [the same procedure](./agent-workflow.md#improve-a-project), and the result can be that no change is needed.
 
 **Step in when you like.** `owlgate pause` stops new plan and code reviews, and `owlgate resume` allows them again. A worker that is already running finishes.
 
@@ -82,19 +82,19 @@ Teams can [require plan evidence on selected paths](./agent-workflow.md#required
 
 ## Plan review
 
-A plan is a short note written before the code: what to change, what limits apply and how to check the result. The agent that reads it is called Oracle, and it says whether the change is worth making. In the [sample plan](../../skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
+A plan is a short description written before the code: what to change, which constraints apply and how to verify the result. Oracle, the agent that reviews it, judges whether the change is worth making. In the [sample plan](../../skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
 
 Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `NO_CHANGE`, stop: the plan is not worth doing, and the answer says why and when to look again. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
 
-![Plan review answers. APPROVE means go ahead, REVISE means fix a few points first, NO_CHANGE means don't bother, ASK_OWNER leaves the choice to you and CONFIRM waits for your OK.](../media/plan-results.png)
+![The five answers of a plan review. APPROVE means implement it, REVISE means change the plan first, NO_CHANGE means it is not worth doing, ASK_OWNER needs the owner's decision and CONFIRM means approved and waiting for the owner.](../media/plan-results.png)
 
 ## Pre-push code review
 
-![Real case from PR #178. Claude says yes to the idea. Codex stops code that skips even when told not to, and passes it after the fix.](../media/review.gif)
+![Real case from PR #178. Claude approves the plan, Codex blocks a commit that treats --skip false as skip, and the fix passes a second review.](../media/review.gif)
 
-**A bug it caught in this repository.** In [PR #178](https://github.com/matrix7095/owlgate/pull/178), Antigravity changed how OwlGate reads its commands. Afterwards you could write "don't skip" (`--skip false`) and it skipped the review anyway. Codex noticed and stopped the commit. The author fixed it, Codex looked again, and only then was it merged. The pull request names both cases, `plan-91430eca` and `rev-8105e16b`. The author's agent and the blocked first round come from our local review records.
+**A bug it caught in this repository.** In [PR #178](https://github.com/matrix7095/owlgate/pull/178), Antigravity changed how OwlGate parses its command flags. `--skip false` should mean that the review is not skipped, but after the change it behaved like `--skip`. Codex blocked the commit, the author fixed the parser, and the change was merged after Codex passed the fix. The pull request names both cases, `plan-91430eca` and `rev-8105e16b`. The author's agent and the blocked first round come from our local review records.
 
-An agent often misses its own mistakes, so a different one looks. It is called Reviewer and reads only the changes you committed. With your change committed and the worktree clean, run `owlgate review --json`. If it finds something that must be fixed, the author fixes it, commits and asks for another review. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
+Authors often miss problems in their own code, so a different agent reviews it. This agent is called Reviewer and reads only committed changes. With your change committed and the worktree clean, run `owlgate review --json`. If there are issues that must be fixed, the author fixes them, commits and runs the review again. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
 
 A later review reads less. The last result on the branch decides the range, and the JSON result names it in `data.scope.kind`:
 
@@ -110,9 +110,9 @@ When you push, the push check only reminds. An unreviewed commit still goes out,
 
 ## Overnight delegation
 
-**Keep work moving overnight.** It is 1:20 a.m. and you are asleep. Your agent has to choose: use a function that already exists, or write a new one? If you turned delegation on before bed, it can ask Oracle to compare the two and then carry on. Anything risky or unclear waits until you are up.
+**Keep work moving overnight.** At 1:20 a.m. your agent has to choose between reusing a function and writing a new one. If you turned on delegation, it can ask Oracle to compare both options and then continue. High-risk decisions, or ones without enough evidence, wait for you.
 
-![Example. The owner turns delegation on for eight hours in one repository. When a small choice comes up at night, OwlGate picks the existing function and the agent goes on writing tests.](../media/delegation.gif)
+![Example. The owner turns on delegation for eight hours in one repository. When a small choice comes up, Oracle picks the existing function and the agent continues writing tests.](../media/delegation.gif)
 
 Check `owlgate presence status` first. During authorized delegation, the running agent submits at least two reversible options with `owlgate oracle decide <file>`. Follow the selection only on `DECIDE`. Delegation covers the repository and the hours you grant, then it stops. Unclear or high-risk choices stay with you. In the morning, run `owlgate report`.
 

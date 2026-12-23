@@ -2,30 +2,30 @@ import { fontFor, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./
 
 const COPY = {
   en: {
-    eyebrow: "PLAN REVIEW", title: "Ask before you build: five answers",
-    subtitle: "First the agent writes down what to change, and why.",
+    eyebrow: "PLAN REVIEW", title: "Five answers to a plan",
+    subtitle: "The agent submits a short plan before it writes code.",
     plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
     rows: [
-      { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it points out." },
-      { tag: "REVISE", exit: "exit 1", head: "Fix this first", body: "Each point says what it is based on." },
-      { tag: "NO_CHANGE", exit: "exit 1", head: "Don't bother", body: "Says why, and when to ask again." },
-      { tag: "ASK_OWNER", exit: "exit 3", head: "Only you can decide", body: "Numbered options and a suggestion." },
-      { tag: "CONFIRM", exit: "exit 3", head: "Fine, waiting for your OK", body: "Only if you asked to see plans first." },
+      { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it lists." },
+      { tag: "REVISE", exit: "exit 1", head: "Revise the plan first", body: "Each issue cites its evidence." },
+      { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing", body: "Gives the reason and when to reconsider." },
+      { tag: "ASK_OWNER", exit: "exit 3", head: "Your decision", body: "Numbered options and a recommendation." },
+      { tag: "CONFIRM", exit: "exit 3", head: "Approved, waiting for you", body: "Only if you asked to see plans first." },
     ],
-    footer: "This is about the idea only. The code gets its own check later.",
+    footer: "Approval covers the plan only. The commit gets its own review.",
   },
   "zh-CN": {
-    eyebrow: "方案审核", title: "动手前问一句，会有五种答复",
-    subtitle: "Agent 先写一小段方案：想改什么，为什么。",
+    eyebrow: "方案审核", title: "方案审核的五种答复",
+    subtitle: "Agent 写代码之前，先提交一份简短方案。",
     plan: "方案", planLines: ["缓存键加上", "主机和项目路径"], oracle: "Oracle",
     rows: [
-      { tag: "APPROVE", exit: "退出码 0", head: "可以动手", body: "写的时候，留意它提到的风险。" },
-      { tag: "REVISE", exit: "退出码 1", head: "先把这几处改好", body: "每一处都写明依据。" },
-      { tag: "NO_CHANGE", exit: "退出码 1", head: "别做了，不值得", body: "写明理由，还有什么时候值得再提。" },
-      { tag: "ASK_OWNER", exit: "退出码 3", head: "这个得你来定", body: "给你几个选项和一个建议。" },
-      { tag: "CONFIRM", exit: "退出码 3", head: "可以做，等你点头", body: "你要求先过目时才会出现。" },
+      { tag: "APPROVE", exit: "退出码 0", head: "可以实现", body: "实现时留意列出的风险。" },
+      { tag: "REVISE", exit: "退出码 1", head: "先修改方案", body: "每个问题都注明依据。" },
+      { tag: "NO_CHANGE", exit: "退出码 1", head: "不值得做", body: "写明理由，以及重新考虑的条件。" },
+      { tag: "ASK_OWNER", exit: "退出码 3", head: "需要你决定", body: "附编号选项和推荐做法。" },
+      { tag: "CONFIRM", exit: "退出码 3", head: "已通过，等你确认", body: "仅在你要求先看方案时出现。" },
     ],
-    footer: "这里只看想法。代码写完，还要单独检查一遍。",
+    footer: "批准只针对方案，代码提交后还会单独审查。",
   },
 };
 
