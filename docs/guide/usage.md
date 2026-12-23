@@ -67,7 +67,7 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 The project scope is a short statement of what the project does and does not do. Once it is settled, you are needed only to change it or to adjust how far agents may go on their own. Your own requests are judged by the same standard as improvements that an agent proposes.
 
-**Request an improvement.** Ask your agent, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate does not start one itself. Every improvement follows [the same procedure](./agent-workflow.md#improve-a-project), and the result can be that no change is needed.
+**Request an improvement.** Ask your agent, or give the sentence from [this table](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate does not start one itself. Every improvement follows [the same procedure](./agent-workflow.md#improve-a-project), and the result can be that no change is needed.
 
 **Step in when you like.** `owlgate pause` stops new plan and code reviews, and `owlgate resume` allows them again. A worker that is already running finishes.
 
