@@ -16,6 +16,8 @@ import {
   DEFAULT_REQUIRED_CHECKS,
   evaluateQuietWindowMerge,
   handleFailedReleaseCiCheck,
+  lastMacosFailure,
+  MACOS_CHECK,
   rerunFailedWorkflowRun,
   type QuietWindowInput,
   type ReleasePullRequestInfo,
@@ -59,6 +61,7 @@ function makeBaseInput(overrides: Partial<QuietWindowInput> = {}): QuietWindowIn
     prBehindMain: 0,
     activeReleaseRuns: 0,
     latestReleaseRunUpdatedAt: "2026-12-07T08:06:00Z",
+    macosFailureUrl: null,
     quietMinutes: 20,
     nowMs: Date.parse("2026-12-07T08:30:00Z"),
     ...overrides,
@@ -271,6 +274,47 @@ describe("evaluateQuietWindowMerge", () => {
     ).toMatchObject({ shouldMerge: false, code: "RELEASE_RUN_QUIET_WINDOW_ACTIVE" });
   });
 
+  it("needs Windows to pass, and lets only macOS tests that really ran hold the release", () => {
+    const windows = "verify-release (windows-latest)";
+    const decide = (name: string, status: string, conclusion: string | null) => {
+      const others = makeBasePr().statusCheckRollup.filter((check) => check.name !== name);
+      return evaluateQuietWindowMerge(
+        makeBaseInput({ pr: makeBasePr({ statusCheckRollup: [...others, { name, status, conclusion }] }) }),
+      );
+    };
+    expect(decide(windows, "COMPLETED", "SUCCESS").shouldMerge).toBe(true);
+    expect(decide(windows, "COMPLETED", "FAILURE")).toMatchObject({ code: "CHECK_FAILED" });
+    expect(decide(windows, "COMPLETED", "CANCELLED")).toMatchObject({ code: "CHECK_FAILED" });
+    expect(decide(windows, "QUEUED", null)).toMatchObject({ code: "CHECK_PENDING" });
+    expect(decide(windows, "COMPLETED", "SKIPPED")).toMatchObject({ code: "MISSING_REQUIRED_CHECK" });
+
+    // GitHub reports a macOS job it found no machine for as completed and cancelled.
+    expect(decide(MACOS_CHECK, "COMPLETED", "CANCELLED").shouldMerge).toBe(true);
+    expect(decide(MACOS_CHECK, "QUEUED", null).shouldMerge).toBe(true);
+    expect(decide(MACOS_CHECK, "COMPLETED", "SUCCESS").shouldMerge).toBe(true);
+    expect(decide(MACOS_CHECK, "IN_PROGRESS", null)).toMatchObject({ code: "CHECK_PENDING" });
+    expect(decide(MACOS_CHECK, "COMPLETED", "FAILURE")).toMatchObject({ code: "CHECK_FAILED" });
+  });
+
+  it("keeps holding the release after a macOS failure until macOS passes", () => {
+    const job = (conclusion: string | null) => ({ conclusion, html_url: `https://example.com/${conclusion}` });
+    const runs: Record<number, Array<ReturnType<typeof job>>> = {
+      1: [job("failure")],
+      2: [job("cancelled")],
+      3: [job(null), job("cancelled")],
+      4: [job("success"), job("failure")],
+    };
+    const last = (...ids: number[]) => lastMacosFailure(ids, (id) => runs[id] ?? []);
+    expect(last(3, 2, 1)).toBe("https://example.com/failure");
+    expect(last(4, 3, 2, 1)).toBeNull();
+    expect(last(3, 2)).toBeNull();
+    expect(last(9)).toBeNull();
+
+    const held = evaluateQuietWindowMerge(makeBaseInput({ macosFailureUrl: last(3, 2, 1) }));
+    expect(held).toMatchObject({ shouldMerge: false, code: "MACOS_FAILED" });
+    expect(held.reason).toContain("https://example.com/failure");
+  });
+
   it("retries failed rolling-release CI once and surfaces visible failure when retries are exhausted or non-CI checks fail", () => {
     const sha = "a".repeat(40);
     expect(
@@ -445,6 +489,7 @@ describe("release workflow wiring", () => {
     const autoMergeDoc = YAML.parse(autoMergeYml) as {
       permissions?: Record<string, string>;
       jobs?: {
+        "wait-quiet-window"?: { if?: string };
         "auto-merge-release"?: {
           permissions?: Record<string, string>;
           if?: string;
@@ -456,10 +501,19 @@ describe("release workflow wiring", () => {
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'failure'");
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'timed_out'");
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'cancelled'");
+    // A macOS job without a machine fails the CI run, so the wait must follow a failed run too.
+    expect(autoMergeDoc.jobs?.["wait-quiet-window"]?.if).toContain("conclusion == 'failure'");
     expect(autoMergeYml).toContain("ACTIONS_RERUN_TOKEN: ${{ secrets.GITHUB_TOKEN }}");
 
     const ciDoc = YAML.parse(ciYml) as {
       jobs?: {
+        "verify-release"?: {
+          name?: string;
+          if?: string;
+          strategy?: { matrix?: { os?: string[] } };
+          "timeout-minutes"?: number;
+          steps?: Array<{ run?: string; "timeout-minutes"?: number }>;
+        };
         verify?: {
           strategy?: {
             matrix?: {
@@ -483,11 +537,26 @@ describe("release workflow wiring", () => {
         expect(entry.fetch_depth).toBe(1);
       }
     }
-    const expectedCiChecks = [
+    // Without a name of its own, GitHub names each job of the matrix "verify-release (<os>)".
+    const release = ciDoc.jobs?.["verify-release"];
+    expect(release?.name).toBeUndefined();
+    const runsFor = (github: { event_name: string; head_ref?: string }): boolean =>
+      (new Function("github", `return ${release?.if}`) as (context: typeof github) => boolean)(github);
+    const ciChecks = (headRef: string) => [
       ...includeList.map((entry) => `Verify (${entry.os} · Node ${entry.node})`),
+      ...(runsFor({ event_name: "pull_request", head_ref: headRef })
+        ? (release?.strategy?.matrix?.os ?? []).map((os) => `verify-release (${os})`)
+        : []),
       "PR Governance (ADR & Changeset)",
     ];
-    expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);
+    const linuxChecks = ["Verify (ubuntu-latest · Node 24)", "Verify (ubuntu-latest · Node 26)", "PR Governance (ADR & Changeset)"];
+    expect(ciChecks("fix/something")).toEqual(linuxChecks);
+    expect(ciChecks("changeset-release/main").filter((name) => name !== MACOS_CHECK)).toEqual(DEFAULT_REQUIRED_CHECKS);
+    expect(ciChecks("changeset-release/main")).toContain(MACOS_CHECK);
+    expect(runsFor({ event_name: "push" })).toBe(false);
+    // Hung tests must fail on the step's limit. The job's limit would cancel them, which reads as "no machine" on macOS.
+    const testStep = release?.steps?.find((step) => step.run === "pnpm run test");
+    expect(release?.["timeout-minutes"]).toBeGreaterThan(testStep?.["timeout-minutes"] ?? Infinity);
 
     const schemaRepo = mkdtempSync(join(tmpdir(), "owlgate-schema-depth-"));
     try {
