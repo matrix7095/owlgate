@@ -175,7 +175,7 @@ owlgate oracle decide skills/owlgate/examples/options.yaml --json
 
 - 不写命令和凭据。OwlGate 不读取这些文件，不提醒，也不据此拦截。
 - 先运行 `git check-ignore .owlgate/checks/<id>.json`。文件被忽略时，把承诺留在原任务。进入默认分支后才算登记。
-- 从默认分支读取：先 `git ls-tree -r --name-only origin/HEAD -- .owlgate/checks`，再 `git show origin/HEAD:.owlgate/checks/<id>.json`。
+- 从默认分支读取：先 `git ls-tree -r --name-only origin/HEAD -- .owlgate/checks`，再 `git show origin/HEAD:.owlgate/checks/<id>.json`。缺少 `origin/HEAD` 时，先运行 `git remote set-head origin --auto`。
 - 结案前用 `git diff --no-renames --name-status <首次提交>..origin/HEAD -- .owlgate/checks` 比较两端的文件，并读最初的承诺。移动、删除、改 ID、放宽标准或延期，都要有新的测量和独立复核。
 - 浅克隆缺少最初版本、没有样本、检查被跳过或文件损坏时，写未确认。文件不见了不等于结案。
 - 到期后，收益属实就保留。证据相反就缩小或撤回。样本不足就继续写未确认。纠正也走同样的方案审核和代码审查。
