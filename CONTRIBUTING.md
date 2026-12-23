@@ -33,7 +33,7 @@ pnpm install --frozen-lockfile
 pnpm run verify
 ```
 
-Pull requests are tested on Linux and Windows. macOS is tested on `main` [once a day](docs/guide/maintainer-workflow.md#macos-checks). If your change depends on macOS, run the **macOS** workflow on your branch from the Actions tab.
+Pull requests are tested on Linux. Windows and macOS run [before a release](docs/guide/maintainer-workflow.md#windows-and-macos-checks). If your change depends on one of them, start the **CI** workflow on your branch from the Actions tab.
 
 Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build script during installation.
 

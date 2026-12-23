@@ -22,7 +22,7 @@ jobs:
       vars.ENABLE_RELEASE_PUBLISH == 'true' &&
       github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
       github.event.workflow_run.head_branch == 'changeset-release/main'
     concurrency:
       group: release-auto-merge-wait-${{ github.ref }}
@@ -70,9 +70,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: |
-            tools/release-window.ts
-            tools/macos-check.ts
+          sparse-checkout: tools/release-window.ts
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js

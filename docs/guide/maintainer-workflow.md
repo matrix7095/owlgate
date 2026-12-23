@@ -33,14 +33,15 @@ Do **not** cut a separate manual release branch after every merged feature PR; p
 
 1. Feature PRs only merge code and their `.changeset/*.md` entry into `main`.
 2. `.github/workflows/release.yml` maintains a **single rolling `Version Packages` PR** (`changeset-release/main`). `pnpm run version-packages:ci` applies changesets, synchronizes both README install examples, the plugin manifest, CLI version, release tag and golden test, then rebuilds both shipped bundles and runs `pnpm run verify`.
-3. `.github/workflows/release-auto-merge.yml` reacts to release CI and checks every 15 minutes as a fallback. The default quiet window is 20 minutes. The release head must be current, checks must pass and the last [macOS result](#macos-checks) must not be a failure. The workflow pins the merge to its verified SHA. Keep `ENABLE_RELEASE_PUBLISH` and token settings under maintainer control.
+3. `.github/workflows/release-auto-merge.yml` reacts to release CI and checks every 15 minutes as a fallback. The default quiet window is 20 minutes. The release head must be current and checks must pass, [Windows and macOS](#windows-and-macos-checks) included. The workflow pins the merge to its verified SHA. Keep `ENABLE_RELEASE_PUBLISH` and token settings under maintainer control.
 4. After merge, `tools/publish-github-release.ts` verifies the committed bundle, pushes the version tag and attaches the CLI and checksum to the GitHub release. npm publication requires separate configuration. If automated publishing is disabled, maintainers can prepare the rolling PR with `pnpm run version-packages`. After merging, an authorized maintainer must publish from the verified release commit and confirm the tag before announcing the install URL.
 
-## macOS checks
+## Windows and macOS checks
 
-GitHub often has no macOS machine free, so pull requests and releases do not wait for one. `.github/workflows/macos.yml` tests `main` once a day instead.
+Pull requests wait only for Linux. Windows and macOS run on the rolling release pull request, so a bug that shows on only one of them is found before the release and not before the merge.
 
-- **It retries by itself**: every three hours a scheduled run looks at the last macOS result on `main` and starts the tests, unless they passed within the last day. Tests that got no machine are started again at the next slot.
-- **A red scheduled run means the tests failed**: the rolling release waits until macOS passes. Merge the fix and the next slot tests it, or run the workflow on `main` by hand.
-- **No machine is not a failure**: GitHub also shows such a test run in red, as a cancelled job with no steps. It does not hold a release.
-- **The trade-off**: a bug that only shows on macOS is found a day or more after the merge, and now and then after a release.
+- **Windows** must pass before a release goes out.
+- **macOS** holds a release only when its tests fail. GitHub often has no macOS machine free and cancels the job after about 15 minutes. The release then goes ahead, and the next release tries again.
+- **After a macOS failure**, the release waits until macOS passes, also when a newer release head gets no machine. The workflow then asks for a machine up to five times. After that, re-run the failed job by hand.
+
+A macOS job without a machine still turns the CI run on the release pull request red.
