@@ -68,7 +68,7 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 ## Keep work within project scope
 
-Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it.
+Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it. Every improvement follows [one workflow](./agent-workflow.md#improve-a-project).
 
 - **Set the direction.** Ask your agent to onboard the project. It drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. See [Set up a project](./agent-workflow.md#set-up-a-project). `owlgate doctor` reports the scope; ordinary sessions do not ask for one.
 - **Lock the direction.** Once the scope is on the default branch, `owlgate review` stops on a change to it (the section or its linked file) until the owner agrees in the conversation, and the push check reminds about it. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.

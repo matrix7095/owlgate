@@ -29,14 +29,15 @@ Apply these same rules to OwlGate. Prefer reuse, simplification, removal or no c
 2. Identify the caller, the decision it needs, the action it may take and the evidence that proves success. State the smallest relevant check before editing. Follow the plan gate below.
 3. For CLI changes start at `src/apps/cli/command-spec.ts` and the [JSON protocol](docs/protocol.md). For plugin changes read the [panel system](docs/design/panel-design-system.md). For public copy and assets follow [identity](docs/design/identity.md) and the [showcase playbook](docs/guide/maintaining-showcase.md).
 4. Preserve the owner's model, effort and delegation settings. An active OwlGate worker (`OWLGATE_ACTIVE=1`) follows its assigned read-only task and must never recursively start a review or Oracle session.
-5. For agent-facing changes, show which human handoff the feature removes and where the owner must still decide. Keep the [workflow examples](docs/guide/agent-workflow.md) executable and label previews, sample data and measured results separately.
+5. Improvement work, asked for by the owner or found by an agent, follows [Improve a project](docs/guide/agent-workflow.md#improve-a-project).
+6. For agent-facing changes, show which human handoff the feature removes and where the owner must still decide. Keep the [workflow examples](docs/guide/agent-workflow.md) executable and label previews, sample data and measured results separately.
 
 ## Before coding non-trivial changes
 
-Before editing source code for any non-trivial change (new features, multi-file edits, cross-module refactors, `contracts/schemas/*`, SQLite table schemas, cross-repo protocols, or core review/policy workflows; skip for pure docs, test-only tweaks, typo fixes, or one-line changes):
+Before editing source code for any non-trivial change (new features, multi-file edits, cross-module refactors, `contracts/schemas/*`, SQLite table schemas, cross-repo protocols, or core review/policy workflows; skip for pure docs, test-only tweaks, typo fixes, or one-line changes that move no responsibility):
 
 1. Write a concise design plan outside the repo (or in an ignored path) covering problem, constraints, design, and verification.
-2. Run `owlgate oracle plan <plan-file.md>` before implementing. Plan review is bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`): on `REVISE` (`exit 1`), address ONLY the listed blockers (optionally pass `--note "<rationale>"` for accepted trade-offs) and re-run. Once blockers clear or the round cap is reached, `owlgate oracle plan` returns `APPROVE` (`exit 0`, automatically soft-landing any unresolved items as advisory watchpoints forwarded to `owlgate review`).
+2. Run `owlgate oracle plan <plan-file.md>` before implementing. Plan review is bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`): on `REVISE` (`exit 1`), address ONLY the listed blockers (optionally pass `--note "<rationale>"` for accepted trade-offs) and re-run. On `NO_CHANGE` (`exit 1`), stop: report `data.summary` and `data.revisitWhen`, and do not implement or reword the plan. `APPROVE` is `exit 0`. At the round cap, only a blocker that Oracle itself raised in that many rounds becomes an advisory watchpoint for `owlgate review`; a new blocker still returns `REVISE`.
 
 ## Before merging a branch
 

@@ -33,9 +33,11 @@ Follow [Set up a project](https://github.com/matrix7095/owlgate/blob/main/docs/g
 
 ## Apply the same checks to requests and research
 
+Improvement work, asked for by the owner or found by an agent, follows [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) ([简体中文](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.zh-CN.md#改进一个项目)). These rules also hold without the page:
+
 1. Keep the shareable original request (mark redactions) or reproducible observation in the plan, along with its source, scope baseline SHA, success criteria and non-goals. Branch edits cannot authorize themselves.
 2. Drop unsolicited extras without creating follow-up work. If an explicit request conflicts with scope, pause that part. Explain the new responsibility, offer an in-scope alternative and ask whether to retain scope, grant a bounded exception, revise it permanently or drop the request. Preserve explicit constraints and all safety checks.
-3. For external research, test one hypothesis against the same baseline inputs. Prefer simplification, reuse or no change when gains do not cover maintenance. Scheduling, budgets and research stay with the external agent. No OwlGate learning configuration is required.
+3. For external research, test one hypothesis against the same baseline inputs. Prefer simplification, reuse or no change when gains do not cover maintenance. Scheduling, budgets and research stay with the external agent. A one-line change that moves a responsibility still needs `owlgate oracle plan`.
 4. Verify local choices directly. For a real delegated choice, include evidence and rollback in the option descriptions and the union of affected paths, commands and change types in the options file. Never start or extend your own delegation.
 5. Before committing, compare actual changes with the request. Remove unrelated work of your own. For necessary new callers document the failure path and repeat applicable authorization and plan checks. Verify the scope even on a reused pass. Report results, added maintenance, reversions and any remaining owner decision.
 

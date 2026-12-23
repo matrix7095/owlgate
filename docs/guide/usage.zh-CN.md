@@ -68,7 +68,7 @@ owlgate why HEAD
 
 ## 让改动符合项目定位
 
-Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。
+Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。所有改进走[同一条流程](./agent-workflow.zh-CN.md#改进一个项目)。
 
 - **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
