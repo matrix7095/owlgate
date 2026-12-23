@@ -64,7 +64,7 @@ Changing OwlGate itself? Start with [AGENTS.md](./AGENTS.md).
 ## What is proven so far
 
 - **Works today:** judging plans and reviewing commits. In [PR #178](https://github.com/matrix7095/owlgate/pull/178) a review blocked a real bug.
-- **Shown once:** a round that an agent started itself, PR #357.
+- **Shown once:** a round that an agent started itself, [PR #357](https://github.com/matrix7095/owlgate/pull/357).
 - **Not shown yet:** a scheduled round with nobody there, and a benefit that lasts for months. OwlGate reminds and records. It cannot make an agent follow the workflow.
 
 ## Learn more

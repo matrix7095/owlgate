@@ -6,29 +6,29 @@ The owner sets the direction. An agent finds an improvement, makes it and tests 
 
 ## Start here
 
-| What you have | Go to | You are done when |
-| --- | --- | --- |
-| A project you have never seen | [Set up a project](./agent-workflow.md#set-up-a-project) | The owner agreed to a scope and the hand-off is written. Without an answer, nothing has changed. |
-| A request, a defect or your own idea | [Improve a project](./agent-workflow.md#improve-a-project) | The result is recorded: delivered, no change, failed, missed or not verified. |
-| A plan or a commit to check | [Plan review](./agent-workflow.md#1-plan-review-before-coding) or [code review](./agent-workflow.md#2-pre-push-code-review) | You acted on the answer, as listed below. |
-| A small choice while the owner is away | [Overnight delegation](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) | The answer is `DECIDE`, or the choice waits. |
-| Only the question "what would happen?" | [Start with a preview](./agent-workflow.md#start-with-a-preview) | You showed the preview. It starts nothing. |
+| Your task | You are done when |
+| --- | --- |
+| [Set up a project](./agent-workflow.md#set-up-a-project) that you have never seen | The owner agreed to a scope and the hand-off is written. Without an answer, nothing has changed. |
+| [Improve a project](./agent-workflow.md#improve-a-project): a request, a defect or your own idea | The result is recorded: delivered, no change, failed, missed or not verified. |
+| Check a [plan](./agent-workflow.md#1-plan-review-before-coding) or a [commit](./agent-workflow.md#2-pre-push-code-review) | You acted on the answer, as listed below. |
+| Settle [a small choice](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) while the owner is away | The answer is `DECIDE`, or the choice waits. |
+| [Preview](./agent-workflow.md#start-with-a-preview) what would happen | You showed the preview. It starts nothing. |
 
 ### Read the answer
 
 Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for an error. The exit code is not enough: `1` has several meanings, and a skipped review also exits `0`.
 
-| Answer | Exit | What you do |
-| --- | --- | --- |
-| `APPROVE` | 0 | Make the change. Add `data.commitTrailer` to its commits. This approves the plan, not the code. |
-| `REVISE` | 1 | Fix the named blockers and submit the same file again. |
-| `NO_CHANGE` | 1 | Stop. The plan is not worth doing now, and that is a valid result. Report `data.summary` and `data.revisitWhen`. Do not reword it. |
-| `ASK_OWNER` | 3 | Stop. Show the owner the options in `data.askOwner`. |
-| `CONFIRM` | 3 | The plan passed, but the owner wants to see it first. Show it with `data.options` and wait. |
-| `PASS` | 0 | Compare `data.headSha` with your commit. Continue as far as you are allowed. |
-| `BLOCK` | 1 | Fix the findings, commit and review again. |
-| `data.status: skipped` | 0 | No agent looked at the commit. Report a skip, never a pass. |
-| `SCOPE_OWNER_REQUIRED` | 3 | The commit changes the project scope or the plan policy. Wait for the owner's words. |
+| Answer | What you do |
+| --- | --- |
+| `APPROVE`<br>exit 0 | Make the change. Add `data.commitTrailer` to its commits. This approves the plan, not the code. |
+| `REVISE`<br>exit 1 | Fix the named blockers and submit the same file again. |
+| `NO_CHANGE`<br>exit 1 | Stop. The plan is not worth doing now, and that is a valid result. Report `data.summary` and `data.revisitWhen`. Do not reword it. |
+| `ASK_OWNER`<br>exit 3 | Stop. Show the owner the options in `data.askOwner`. |
+| `CONFIRM`<br>exit 3 | The plan passed, but the owner wants to see it first. Show it with `data.options` and wait. |
+| `PASS`<br>exit 0 | Compare `data.headSha` with your commit. Continue as far as you are allowed. |
+| `BLOCK`<br>exit 1 | Fix the findings, commit and review again. |
+| `data.status: skipped`<br>exit 0 | No agent looked at the commit. Report a skip, never a pass. |
+| `SCOPE_OWNER_REQUIRED`<br>exit 3 | The commit changes the project scope or the plan policy. Wait for the owner's words. |
 
 ### Leave these to the owner
 
@@ -163,11 +163,11 @@ owlgate policy test --explain --json
 
 In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
 
-The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
-
 The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
 
 ## 1. Plan review before coding
+
+The paths in steps 1 to 3 assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.
 

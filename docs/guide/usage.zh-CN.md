@@ -67,9 +67,9 @@ owlgate why HEAD
 
 方向只要定一次。之后你只需要决定两件事：方向要不要变，Agent 能做到哪一步。你自己提的需求和 Agent 的发现，按同一套标准判断。
 
-**跑一轮改进。** 直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 自己不会发起。每一轮都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，也可以以“不改”结束。
+**跑一轮改进**：直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 自己不会发起。每一轮都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，也可以以“不改”结束。
 
-**随时可以介入。** `owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
+**随时可以介入**：`owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
 
 - **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
@@ -305,7 +305,7 @@ owlgate why HEAD
 1. 在每台主机的「Agent 接入」点「全部移除」，或运行 `owlgate guidance uninstall`，移除会话提醒和 OwlGate 安装的 skill 副本。然后在 Orca 中卸载插件（执行 `orca plugin uninstall owlgate` 或在插件管理界面卸载）。
 2. 在本机（以及曾通过面板安装过 CLI 的配对远端主机）仅清理校验过归属标记的普通文件 PATH shim、OwlGate 同步子目录与可选状态目录（绝不删除符号链接或非插件管理的文件）：
 
-**Linux / macOS：**
+**Linux / macOS**：
 
 ```bash
 # 1. 仅当 ~/.local/bin/owlgate 是普通文件（非符号链接）且包含归属标记行时才删除
@@ -330,7 +330,7 @@ done
 rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy/rubrics ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
 ```
 
-**Windows（PowerShell）：**
+**Windows（PowerShell）**：
 
 ```powershell
 $ogDir = Join-Path $env:LOCALAPPDATA "owlgate"

@@ -55,17 +55,17 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.4.ta
 
 先读 [Agent 使用指引](./skills/owlgate/SKILL.md)，再按手上的事选一套步骤：
 
-- **没见过的项目：** [接入一个项目](./docs/guide/agent-workflow.zh-CN.md#接入一个项目)。先运行 `owlgate doctor --json`，它不改项目里的任何东西。
-- **负责人的需求、缺陷，或你自己的发现：** [改进一个项目](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)。
-- **该停就停：** 收到 `NO_CHANGE`、`ASK_OWNER` 或 `CONFIRM`，或者许可到此为止。[每种答复怎么办](./docs/guide/agent-workflow.zh-CN.md#看懂答复)。
+- **没见过的项目**：[接入一个项目](./docs/guide/agent-workflow.zh-CN.md#接入一个项目)。先运行 `owlgate doctor --json`，它不改项目里的任何东西。
+- **负责人的需求、缺陷，或你自己的发现**：[改进一个项目](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)。
+- **该停就停**：收到 `NO_CHANGE`、`ASK_OWNER` 或 `CONFIRM`，或者许可到此为止。[每种答复怎么办](./docs/guide/agent-workflow.zh-CN.md#看懂答复)。
 
 要修改 OwlGate 本身，从 [AGENTS.md](./AGENTS.md) 开始。
 
 ## 目前做到哪一步
 
-- **现在就能用：** 审方案、审提交。在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，审查拦下过一个真实的 bug。
-- **做成过一次：** Agent 自己发起的改进，就是 PR #357。
-- **还没证明：** 没人在场的定时任务能走完全程，以及几个月后收益还在。OwlGate 只提醒和记录，没法强迫 Agent 照流程走。
+- **现在就能用**：审方案、审提交。在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，审查拦下过一个真实的 bug。
+- **做成过一次**：Agent 自己发起的改进，就是 [PR #357](https://github.com/matrix7095/owlgate/pull/357)。
+- **还没证明**：没人在场的定时任务能走完全程，以及几个月后收益还在。OwlGate 只提醒和记录，没法强迫 Agent 照流程走。
 
 ## 了解更多
 

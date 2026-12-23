@@ -11,10 +11,10 @@ header a,nav a,.routes a{color:inherit;text-decoration:none}header a:hover,nav a
 .brand{margin-right:auto;gap:10px;font-size:23px;font-weight:750;letter-spacing:-1px}
 .brand img{width:39px;height:39px}
 button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;cursor:pointer;padding:6px 12px}button:hover{background:var(--paper)}
-.hero{display:grid;grid-template-columns:1fr 44%;gap:6%;padding:68px 0 62px;align-items:center}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 40%;gap:5%;padding:68px 0 62px;align-items:center}
 h1,h2,h3{line-height:1.16;letter-spacing:-.035em;text-wrap:balance}
 h1{font-size:clamp(34px,4vw,54px);margin:0 0 24px}
-.hero h1{font-size:clamp(44px,5vw,70px);letter-spacing:-.04em}
+.hero h1{font-size:clamp(40px,4.5vw,58px);letter-spacing:-.045em}
 .hero strong{color:var(--gold)}
 .hero p,.intro{color:var(--sub);font-size:19px}
 .hero{isolation:isolate}.roles{position:relative}.roles::before{content:"";position:absolute;inset:-12% -10%;z-index:-1;background:radial-gradient(closest-side,var(--glow),transparent);pointer-events:none}
@@ -45,7 +45,7 @@ h1{font-size:clamp(34px,4vw,54px);margin:0 0 24px}
 nav{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:3px;align-self:start;position:sticky;top:30px;font-size:15px}
 nav a{padding:7px 12px;color:var(--sub);border-radius:6px}
 nav [aria-current]{background:var(--paper);color:var(--gold);font-weight:bold}
-article{min-width:0;overflow-wrap:anywhere}article h2{margin:1.7em 0 .6em;font-size:28px}
+article{min-width:0;overflow-wrap:anywhere}article th,article td{overflow-wrap:break-word}article td code{overflow-wrap:anywhere}article h2{margin:1.7em 0 .6em;font-size:28px}
 article img{display:block;max-width:100%;border-radius:12px;margin:24px 0;box-shadow:0 10px 26px #0000001f}
 article>p,li{max-width:74ch}
 code,pre{font: .9em/1.55 ui-monospace,monospace}
@@ -57,10 +57,10 @@ details{margin:20px 0;border-top:1px solid var(--line);padding:15px 0}summary{cu
 table{display:block;max-width:100%;overflow:auto;border-collapse:collapse;font-size:.92em}td,th{padding:10px;border:1px solid var(--line);text-align:left;vertical-align:top}
 footer{border-top:1px solid var(--line);padding:24px 0 42px;font-size:14px;color:var(--sub)}
 footer span{margin-right:auto}
-@media(max-width:850px){.hero,.routes,.grid,.doors{grid-template-columns:minmax(0,1fr);gap:26px}.round ol{grid-template-columns:1fr;gap:22px}.round li{padding:4px 0 0 54px;min-height:40px}.round li:not(:last-child)::after{top:42px;bottom:-18px;left:17px;right:auto;width:2px;height:auto}.round,.doors{padding:34px 0 32px}.doors{gap:16px}.hero{padding:36px 0}nav{position:static;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px}nav a{padding:5px 8px}.grid{margin-top:22px}.routes{gap:16px}header,footer{gap:14px}.hero h1{font-size:44px}.hero p,.intro{font-size:17px}}
+@media(max-width:850px){.hero,.routes,.grid,.doors{grid-template-columns:minmax(0,1fr);gap:26px}.round ol{grid-template-columns:1fr;gap:22px}.round li{padding:4px 0 0 54px;min-height:40px}.round li:not(:last-child)::after{top:42px;bottom:-18px;left:17px;right:auto;width:2px;height:auto}.round,.doors{padding:34px 0 32px}.doors{gap:16px}.hero{padding:36px 0}.roles::before{inset:-12% 0}nav{position:static;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:20px}nav a{padding:5px 8px}.grid{margin-top:22px}.routes{gap:16px}header,footer{gap:14px}.hero h1{font-size:44px}.hero p,.intro{font-size:17px}}
 @media(max-width:540px){header .wide{display:none}header{gap:12px}.brand{font-size:21px;gap:6px}.brand img{width:32px;height:32px}header button{padding:4px 8px}.hero h1{font-size:39px}.routes h2{font-size:22px}body{font-size:16px}}
 nav details{margin:0;padding:0;border:none;width:100%}
 nav summary{margin:0 0 12px 10px;color:var(--sub);font-size:14px}
 nav details a{display:block;margin-bottom:2px}
 @media(max-width:850px){nav summary{margin:0}nav details a{display:inline-block}}
-@media(max-width:540px){nav{padding-bottom:12px}.grid{gap:12px;margin-top:16px}article th,article td{min-width:148px;overflow-wrap:normal}article td code{overflow-wrap:anywhere}}
+@media(max-width:540px){nav{padding-bottom:12px}.grid{gap:12px;margin-top:16px}article th,article td{min-width:128px}}
