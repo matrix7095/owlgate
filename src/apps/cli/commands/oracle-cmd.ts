@@ -708,7 +708,7 @@ export async function handleOracle(
       const conclusion = capped.conclusion, findings = conclusion.findings ?? [];
       const oracleAsk = conclusion.result === "ASK_OWNER";
       const softLanded = !oracleAsk && conclusion.result === "REVISE" && blockersReachedRoundCap(conclusion, {
-        openIds: new Set(priorOpenBlockers.map((f) => f.id)), earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], planMaxRounds,
+        earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], planMaxRounds,
       });
       const oracleApproved = !oracleAsk && (conclusion.result === "APPROVE" || softLanded);
       const confirmAsk = oracleApproved && resolveOracleConfig(policy).confirm_plans;

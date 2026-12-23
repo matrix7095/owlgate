@@ -168,6 +168,20 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
     expect(await shared.ask(V2, revise([blocker("P1", "Tests", again), blocker("P2", "Tests", again)]))).toMatchObject({ exit: 1, result: "REVISE", round: 2 });
   });
 
+  it.each([
+    ["a blocker that the same round resolved", [blocker("P5", "Tests", { prior_id: "P1" })], ["P1"], ["P5"]],
+    ["a blocker that another finding continues", [blocker("P5", "Tests", { prior_id: "P1" }), blocker("P1", "Tests", { prior_id: "P1" })], [], ["P5", "P1"]],
+  ])("does not inherit rounds through %s, also one round later", async (_label, second, resolved, ids) => {
+    for (const confirm of [false, true]) {
+      const p = project({ policy: `oracle:\n  plan_max_rounds: 3\n  confirm_plans: ${confirm}\n` });
+      await p.ask(V1, P1);
+      expect(await p.ask(V2, revise(second, resolved))).toMatchObject({ exit: 1, round: 2 });
+      const r3 = await p.ask(V2.replace("no job", "no background job"), revise(ids.map((id) => blocker(id, "Tests", { prior_id: id }))));
+      expect(r3).toMatchObject({ exit: 1, result: "REVISE", round: 3, data: { softLanded: false, advisoryWatchpointIds: [] } });
+      expect(r3.trailer).toBeUndefined();
+    }
+  });
+
   it("applies the round limit of the default branch, not of the working tree, and starts over when it changes", async () => {
     const limit = (n: number) => ({ ".owlgate/policy.yaml": `version: 1\noracle:\n  plan_max_rounds: ${n}\n` });
     const p = project({ policy: "oracle:\n  plan_max_rounds: 1\n" });

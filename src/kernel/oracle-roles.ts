@@ -191,13 +191,12 @@ type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; reado
 
 /**
  * True when Oracle itself raised every blocker in `planMaxRounds` rounds, followed back through `prior_id`. A round that left the blocker
- * out does not count, and one earlier blocker supports only one finding. `earlier` holds the findings of the judged rounds, oldest first.
+ * out does not count. `earlier` holds the stored findings of the judged rounds, oldest first; the freeze has removed their invalid links.
  */
-export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly openIds: ReadonlySet<string>; readonly earlier: readonly (readonly RaisedFinding[])[]; readonly planMaxRounds: number }): boolean {
-  const claimed = new Set<string>(), raised = (f: RaisedFinding) => f.severity === "blocker" && !String(f.claim).endsWith(OUTSTANDING_NOTE);
+export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly earlier: readonly (readonly RaisedFinding[])[]; readonly planMaxRounds: number }): boolean {
+  const raised = (f: RaisedFinding) => f.severity === "blocker" && !String(f.claim).endsWith(OUTSTANDING_NOTE);
   return (conclusion.findings ?? []).filter((f) => f.severity === "blocker").every((f) => {
-    let prior: unknown = continuesBlocker(f, conclusion.resolved_prior_ids, (id) => input.openIds.has(id)), rounds = raised(f) ? 1 : 0;
-    if (typeof prior === "string") { if (claimed.has(prior)) prior = null; else claimed.add(prior); }
+    let prior: unknown = f.prior_id, rounds = raised(f) ? 1 : 0;
     for (const findings of input.earlier.toReversed()) {
       const link = prior ? findings.find((g) => g.id === prior && raised(g)) : undefined;
       if (link) { rounds += 1; prior = link.prior_id; }
@@ -218,8 +217,18 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     return Boolean(norm) && !planDiff.changedHeadingKeys.has(norm) && planDiff.unchangedHeadingKeys.has(norm);
   };
   const usedIds = new Set([...reservedIds, ...rawFindings.map((f) => f.id)]), reusedIds: { readonly from: string; readonly to: string }[] = [];
+  const priorOf = (f: OraclePlanFinding) => f.severity === "blocker" ? continuesBlocker(f, conclusion.resolved_prior_ids, (id) => activePriorBlockerIds.has(id)) : null;
+  // One earlier blocker supports one finding, first of all the one that kept its ID.
+  const claimed = new Set(rawFindings.filter((f) => f.id === priorOf(f)).map((f) => f.id)), nonBlockerIds = new Set(input.priorNonBlockers.map((nb) => nb.id));
+  let unlinked = false;
   const findings = rawFindings.map((f) => {
-    if (f.severity !== "blocker" || !activePriorBlockerIds.has(f.id) || continuesBlocker(f, conclusion.resolved_prior_ids, (id) => activePriorBlockerIds.has(id))) return f;
+    const prior = priorOf(f);
+    if (f.severity !== "blocker" || (prior && (f.id === prior || !claimed.has(prior)))) { if (prior) claimed.add(prior); return f; }
+    if (!activePriorBlockerIds.has(f.id)) {
+      if (!f.prior_id || nonBlockerIds.has(f.prior_id)) return f;
+      unlinked = true;
+      return { ...f, prior_id: null };
+    }
     const id = allocateFreshId(f.id, input.round, usedIds);
     reusedIds.push({ from: f.id, to: id });
     return { ...f, id, prior_id: null };
@@ -232,7 +241,7 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     withId: (f, id) => ({ ...f, id }),
   });
   const { nextFindings, downgraded } = core, rekeyedIds = [...reusedIds, ...core.rekeyedIds];
-  if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
+  if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion: unlinked ? { ...conclusion, findings } : conclusion, downgraded: [], rekeyedIds: [] };
   const effectiveFindings = restoreUnresolvedBlockers(
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
     (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
