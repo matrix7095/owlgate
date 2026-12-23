@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
-import { withProjectScope } from "./project-scope.js";
+import { withProjectScope, type ProjectScope } from "../../shared/project-scope.js";
 import type { ReviewerFinding } from "../../../contracts/index.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
@@ -179,10 +179,10 @@ export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string, op
 }
 
 
-export const loadPromptTemplate = (repoRoot: string, fileName: string, fallback: string): string => {
+export const loadPromptTemplate = (repoRoot: string, fileName: string, fallback: string, scope?: ProjectScope): string => {
   const packaged = resolvePackagedAsset("prompts", fileName);
   const template = packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
-  return ["oracle-plan.md", "oracle-decide.md", "reviewer.md"].includes(fileName) ? withProjectScope(repoRoot, template) : template;
+  return ["oracle-plan.md", "oracle-decide.md", "reviewer.md"].includes(fileName) ? withProjectScope(repoRoot, template, scope) : template;
 };
 export function resolveApprovedPlanPath(stateDir: string, plan: CaseRecord): string | null {
   if (!plan.planPath) return null;
@@ -199,8 +199,8 @@ export function resolveApprovedPlanPath(stateDir: string, plan: CaseRecord): str
 }
 
 export const hashPromptTemplate = (template: string): string => createHash("sha256").update(template).digest("hex").slice(0, 12);
-export const loadReviewerPromptTemplate = (repoRoot: string): string =>
-  loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done without stating a verdict.");
+export const loadReviewerPromptTemplate = (repoRoot: string, scope?: ProjectScope): string =>
+  loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done without stating a verdict.", scope);
 
 const FAKE_OPTIONAL_ORCA_METHODS = new Set(["workerSucceeded", "checkMessages", "listModelsDetailed", "workerKeepOpen", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
 

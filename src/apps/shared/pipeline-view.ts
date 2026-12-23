@@ -326,7 +326,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
   return rounds.map((r, idx) => {
     const isLast = idx === rounds.length - 1, sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
     const outcome = decodeRoundOutcome(r.result), verdict = deriveStepVerdict(c, r, isLast, outcome, sessionAlive, hasLinkedArb);
-    const attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review"
+    const attention = isLast && r.round === c.round && verdict === "human" && (c.kind === "review" || c.kind === "plan")
       ? outcome?.attention : null;
     const startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN;
     const durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;

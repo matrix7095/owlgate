@@ -37,6 +37,9 @@ function summarize(p: WorktreePipelineView, current: string) {
 function nextAction(state: string, step?: PipelineStepView): string | null {
   if (step?.unconfirmedSince) return "Orca status unconfirmed since " + step.unconfirmedSince + ". Inspect before retrying.";
   if (state === "tampered") return "Inspect HEAD and local changes before retrying.";
+  if (step?.kind === "plan" && step.attention) return step.attention === "reviewer_question"
+    ? "Read Oracle's question in the round. Answer it in the plan or with --note, then run owlgate oracle plan on the same file again."
+    : "Oracle's answer was not usable. Run owlgate oracle plan on the same file again. The plan does not need an edit.";
   if (state === "error" || step?.attention === "invalid_conclusion") return "Inspect the failed round before retrying.";
   if (state === "human") {
     if (step?.attention === "reviewer_question") return "Answer the reviewer in Orca.";

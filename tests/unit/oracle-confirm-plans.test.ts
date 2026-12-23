@@ -6,11 +6,9 @@ import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { createHash } from "node:crypto";
-import { isPlanConfirmed, planBody } from "../../src/kernel/plan-confirmation.js";
+import { confirmationState } from "../../src/kernel/plan-confirmation.js";
 import { formatFindingsForDisplay } from "../../src/kernel/roles.js";
 
-const planBodyHash = (plan: string) => createHash("sha256").update(planBody(plan)).digest("hex");
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 
@@ -57,29 +55,34 @@ function project(opts: { confirm?: boolean; soft?: boolean; verdict?: () => obje
   return { ctx, plan, specs, cli, text: (...args: string[]) => runCli(args, ctx), decide, commit, caseStatus, globalPolicy, cwd, stateDir };
 }
 
-describe("plan body binding", () => {
-  it("ignores the Owner decision section and requires an explicit approve with the owner's words", () => {
-    const withDecision = `${PLAN}\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 approve\n> Go ahead.\n`;
-    expect(planBodyHash(withDecision)).toBe(planBodyHash(PLAN));
-    const pending = { caseId: "plan-0000000a", round: 1, bodyHash: planBodyHash(PLAN) };
-    expect(isPlanConfirmed(withDecision, pending, planBodyHash(withDecision))).toBe(true);
-    expect(isPlanConfirmed(`${PLAN}\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 approve\n`, pending, pending.bodyHash)).toBe(false);
-    expect(isPlanConfirmed(withDecision, { ...pending, round: 2 }, pending.bodyHash)).toBe(false);
-    const edited = withDecision.replace("Check input.", "Check output.");
-    expect(isPlanConfirmed(edited, pending, planBodyHash(edited))).toBe(false);
+describe("pending snapshot binding", () => {
+  const pending = { caseId: "plan-0000000a", round: 1 }, APPROVED = "OwlGate-Confirm: plan-0000000a/r1 approve\n> Go ahead.";
+  it("needs the exact snapshot followed by one approve with the owner's words", () => {
+    const withDecision = `${PLAN}\n## Owner decision\n${APPROVED}\n`;
+    expect(confirmationState(PLAN, withDecision, pending)).toBe("confirmed");
+    expect(confirmationState(PLAN, withDecision.replaceAll("\n", "\r\n"), pending)).toBe("confirmed");
+    expect(confirmationState(PLAN, `${PLAN}\n\n`, pending)).toBe("waiting");
+    expect(confirmationState(PLAN, withDecision, { ...pending, round: 2 })).toBe("waiting");
+    for (const edited of [withDecision.replace("Check input.", "Check output."), `${PLAN}More text.\n`, `${PLAN}\n## Notes\n${APPROVED}\n`, `${withDecision}\n## Extra work\nUpload logs.\n`, `${PLAN}\n## Owner decision\n> Also upload logs.\n${APPROVED}\n`]) {
+      expect(confirmationState(PLAN, edited, pending), edited).toBe("changed");
+    }
   });
 
   it.each([
-    ["fenced example only", "```\nOwlGate-Confirm: plan-0000000a/r1 approve\n> example\n```", false],
-    ["prior answer plus a bare line", 'Owner: "option 2"\nOwlGate-Confirm: plan-0000000a/r1 approve', false],
-    ["approve then drop", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\nOwlGate-Confirm: plan-0000000a/r1 drop\n> no, stop", false],
-    ["approve then revise in a later section", "OwlGate-Confirm: plan-0000000a/r1 approve\n> yes\n\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 revise\n> shorter", false],
-    ["bare approve above a separate prior answer", 'OwlGate-Confirm: plan-0000000a/r1 approve\n\n## Owner decision\nOwner: "option 2"', false],
-    ["a lone quote marker after approve", "OwlGate-Confirm: plan-0000000a/r1 approve\n>\n> ", false],
-    ["older case then current approval", "OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\nOwlGate-Confirm: plan-0000000a/r1 approve\n> current", true],
-  ])("reads only the latest record outside code: %s", (_label, body, expected) => {
-    const plan = `${PLAN}\n## Owner decision\n${body}\n`;
-    expect(isPlanConfirmed(plan, { caseId: "plan-0000000a", round: 1, bodyHash: planBodyHash(PLAN) }, planBodyHash(plan))).toBe(expected);
+    ["fenced example only", "```\nOwlGate-Confirm: plan-0000000a/r1 approve\n> example\n```"],
+    ["prior answer plus a bare line", 'Owner: "option 2"\nOwlGate-Confirm: plan-0000000a/r1 approve'],
+    ["approve then drop", `${APPROVED}\nOwlGate-Confirm: plan-0000000a/r1 drop\n> no, stop`],
+    ["approve then revise in a later section", `${APPROVED}\n\n## Owner decision\nOwlGate-Confirm: plan-0000000a/r1 revise\n> shorter`],
+    ["bare approve above a separate prior answer", 'OwlGate-Confirm: plan-0000000a/r1 approve\n\n## Owner decision\nOwner: "option 2"'],
+    ["a lone quote marker after approve", "OwlGate-Confirm: plan-0000000a/r1 approve\n>\n> "],
+    ["a record for another case next to the current one", `OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\n${APPROVED}`],
+  ])("keeps waiting for %s", (_label, body) => {
+    expect(confirmationState(PLAN, `${PLAN}\n## Owner decision\n${body}\n`, pending)).toBe("waiting");
+  });
+
+  it("accepts the current approval after an older record that was part of the judged plan", () => {
+    const judged = `${PLAN}\n## Owner decision\nOwlGate-Confirm: plan-ffffffff/r1 approve\n> old\n`;
+    expect(confirmationState(judged, `${judged}${APPROVED}\n`, pending)).toBe("confirmed");
   });
 });
 
@@ -212,10 +215,11 @@ describe("oracle plan with confirm_plans", () => {
 
   it("accepts a current approval after an older case's record, without a dispatch", async () => {
     for (const soft of [false, true]) {
-      const p = project({ soft });
+      const p = project({ soft }), old = "OwlGate-Confirm: plan-ffffffff/r1 approve\n> old";
+      p.decide(old);
       const id = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
       const dispatched = p.specs.length;
-      p.decide(`OwlGate-Confirm: plan-ffffffff/r1 approve\n> old\nOwlGate-Confirm: ${id}/r1 approve\n> current`);
+      p.decide(`${old}\nOwlGate-Confirm: ${id}/r1 approve\n> current`);
       const res = await p.cli("oracle", "plan", p.plan);
       expect(res.exitCode).toBe(0);
       expect(res.output.data?.["commitTrailer"]).toBe(`OwlGate-Plan: ${id}`);

@@ -1,5 +1,7 @@
 # ADR-0018: Ask the owner with structured options
 
+> [ADR-0023](0023-verdicts-hold-under-one-scope.md) replaces how a confirmation binds to the plan and which cases a later round continues.
+
 ## Context
 
 The plan gate could only approve or request revision. Unresolved blockers soft-land to advisory watchpoints at `oracle.plan_max_rounds`, so a scope-level objection could become an approval without an owner decision. A decide escalation carried one `rationale` line, which left the owner to reconstruct the options.

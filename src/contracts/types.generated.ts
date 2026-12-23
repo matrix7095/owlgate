@@ -33,6 +33,7 @@ export interface OracleConclusion {
   compensation?: null | OracleCompensation;
   findings?: OraclePlanFinding[];
   resolved_prior_ids?: string[];
+  same_plan?: boolean | null;
   rulings?: OracleRuling[];
   ask_owner_reason?: "scope_change" | "new_responsibility" | "user_cost" | "low_confidence" | "red_line" | null;
   recommendation?: string | null;

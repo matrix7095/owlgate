@@ -49,6 +49,9 @@
         "minLength": 1
       }
     },
+    "same_plan": {
+      "type": ["boolean", "null"]
+    },
     "rulings": {
       "type": "array",
       "items": {

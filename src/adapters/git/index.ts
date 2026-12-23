@@ -403,15 +403,28 @@ export function runMergeTreeWriteTree(
   return { ok: true, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] };
 }
 
-export function readGitBlobTextAtRef(repoRoot: string, ref: string, repoRelPath: string, localByteLimit?: number): string | null {
-  const command = localByteLimit ? ["cat-file", "blob"] : ["show"];
-  const res = spawnSync("git", ["--no-optional-locks", ...command, `${ref}:${repoRelPath}`], {
-    ...(localByteLimit ? { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } } : {}),
-    cwd: repoRoot, maxBuffer: localByteLimit ?? GIT_MAX_BUFFER, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+export function readGitBlobTextAtRef(repoRoot: string, ref: string, repoRelPath: string): string | null {
+  const res = spawnSync("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
+    cwd: repoRoot, maxBuffer: GIT_MAX_BUFFER, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return null;
   if (res.stdout.includes(0)) return null;
   return res.stdout.toString("utf8");
+}
+
+/** Reads one regular text file at a commit without fetching anything, and says why when it cannot. */
+export function readLocalTextFileAtRef(repoRoot: string, ref: string, path: string, byteLimit: number):
+  { readonly text: string } | { readonly problem: "absent" | "too_large" | "not_a_file" | "unreadable" } {
+  const read = (...args: string[]) => runGitRaw(repoRoot, ["--no-optional-locks", ...args], undefined, undefined, true);
+  try {
+    const row = read("ls-tree", "-l", "-z", ref, "--", path);
+    if (!row) return { problem: "absent" };
+    const blob = /^100(?:644|755) blob ([0-9a-f]+) +(\S+)\t/.exec(row);
+    if (!blob) return { problem: "not_a_file" };
+    if (Number(blob[2]) > byteLimit) return { problem: "too_large" };
+    const text = read("cat-file", "blob", blob[1]!);
+    return text.includes("\0") ? { problem: "not_a_file" } : { text };
+  } catch { return { problem: "unreadable" }; }
 }
 
 const pickPreferredLocalOrRemote = <T>(repoRoot: string, localSha: string, remoteSha: string, localVal: T, remoteVal: T): T =>

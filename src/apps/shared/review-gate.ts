@@ -17,8 +17,9 @@ import {
   collectRangeChangedFiles, loadPolicyForRef, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
   resolveReviewBaseDetails, type ResolvedReviewBase,
 } from "./git-policy-ref.js";
-import { inspectPlanGate, hasPlanReceipt, OWNER_REQUIRED, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "./plan-evidence.js";
+import { inspectPlanGate, hasPlanReceipt, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "./plan-evidence.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
+import { judgedUnderScope, readProjectScope } from "./project-scope.js";
 
 // The empty tree has one id per object format: SHA-1 (40 characters) and SHA-256 (64).
 const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -118,7 +119,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const openStore = (): SqliteV1Store | null => store ?? (dbPath !== ":memory:" && !existsSync(dbPath) ? null : (store = new SqliteV1Store(dbPath)));
     const planGate = inspectPlanGate(repoRoot, headSha);
     if (planGate.kind === "unknown") return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
-    if (planGate.kind === "owner") return { decision: "deny", reason: "plan_owner", headSha, denyMessage: OWNER_REQUIRED, elapsedMs: elapsed() };
+    if (planGate.kind === "owner") return { decision: "deny", reason: "plan_owner", headSha, denyMessage: ownerRequired(planGate), elapsedMs: elapsed() };
     planRequired = planGate.kind === "required";
     const policyOpts = input.env ? { env: input.env } : undefined;
 
@@ -233,19 +234,20 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
     };
 
+    const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(input), ...(input.env ? { env: input.env } : {}) };
+    const passHolds = (db: SqliteV1Store, c: { readonly caseId: string; readonly round: number }) => judgedUnderScope(identity, db.getRound(c.caseId, c.round), readProjectScope(repoRoot));
     const st0 = openStore();
     if (st0) {
       const latest = st0.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ??
         st0.findLatestCase({ role: "reviewer", kind: "review", worktreePath: normalizeWorktreePath(repoRoot) });
       if (latest?.lastReviewedSha === headSha) {
-        let passed = latest.status === "pass";
+        let passed = latest.status === "pass" && passHolds(st0, latest);
         if (!passed && latest.status === "skipped") {
           const outcome = decodeRoundOutcome(st0.getRound(latest.caseId, latest.round)?.result);
           passed = outcome?.skipped === true && !outcome.policySkip;
         }
         if (planGate.kind === "required") {
-          const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(input) };
-          if (latest.status === "pass" && hasPlanReceipt(identity, st0, planGate, latest)) return allow("head_reviewed");
+          if (passed && hasPlanReceipt(identity, st0, planGate, latest)) return allow("head_reviewed");
         } else if (passed) return allow("head_reviewed");
       }
     }
@@ -327,7 +329,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             usedRollingParentFallback: carryBase.usedRollingParentFallback, hasExplicitBase: false,
             policy: effectivePolicy, event: input.event, extraGeneratedPaths: carryGeneratedPaths, glob,
           });
-          if (carry?.passedCase.lastReviewedSha) {
+          if (carry?.passedCase.lastReviewedSha && passHolds(st1, carry.passedCase)) {
             const sha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
             const body = `owlgate: Branch source patch matches passed review ${carry.passedCase.caseId} (${sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`;
             const carryItem: GateNoticeItem = { kind: "clean_sync_carry_forward", caseId: carry.passedCase.caseId, sha7 };

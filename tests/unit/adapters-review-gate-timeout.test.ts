@@ -8,6 +8,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const realGit = process.platform === "win32" ? "git" : execFileSync("which", ["git"], { encoding: "utf8" }).trim();
 const origPath = process.env["PATH"] ?? "";
@@ -82,6 +83,7 @@ describe("review-gate reports no pass on collectRangeChangedFiles ETIMEDOUT (rev
       worktreePath: dir, status: "pass", round: 1, baseSha, lastReviewedSha: headSha,
       planPath: null, planHash: null, createdAt: now, updatedAt: now,
     });
+    seedJudgedRound(store, dir, "rev-pass-1");
     store.close();
     const reviewed = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
     expect(reviewed.exitCode).toBe(0);
@@ -116,6 +118,7 @@ describe("review-gate reports no pass on collectRangeChangedFiles ETIMEDOUT (rev
       worktreePath: dir, status: "pass", round: 1, baseSha: base0, lastReviewedSha: featReviewed,
       planPath: null, planHash: null, createdAt: now, updatedAt: now,
     });
+    seedJudgedRound(store, dir, "rev-prior");
     store.close();
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") };
 

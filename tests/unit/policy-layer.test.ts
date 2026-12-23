@@ -45,6 +45,7 @@ import {
   readHeadSha,
   type GitRepoTemplate,
 } from "../helpers/git-template.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 let emptyMainTpl: GitRepoTemplate;
 let readmeMainTpl: GitRepoTemplate;
@@ -1605,6 +1606,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           createdAt: nowIso,
           updatedAt: nowIso,
         });
+        seedJudgedRound(store, realChildA, "rev-f2-pass");
       } finally {
         store.close();
       }
@@ -2162,6 +2164,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           createdAt: "2026-12-11T00:00:00Z",
           updatedAt: "2026-12-11T00:01:00Z",
         });
+        seedJudgedRound(store, repo, "rev-clean-pass");
         store.close();
 
         const revNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });

@@ -12,6 +12,7 @@ import * as reviewHelpers from "../../src/apps/cli/commands/review-helpers.js";
 import { parseRawAndNumstatZ } from "../../src/apps/shared/clean-sync.js";
 import * as gitPolicyRef from "../../src/apps/shared/git-policy-ref.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const tempDirs: string[] = [];
 const realGit = process.platform === "win32" ? "git" : execFileSync("which", ["git"], { encoding: "utf8" }).trim();
@@ -105,6 +106,7 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     const repo = gitIndex.parseRepoSlugFromUrl(gitIndex.resolveOriginUrl(cloneDir), gitIndex.resolvePrimaryRepoName(cloneDir));
     store.upsertCase({ caseId: "rev-hit", role: "reviewer", kind: "review", repo, branch: "feat/work", worktreePath: cloneDir, status: "pass", round: 1, baseSha: base0, lastReviewedSha: featReviewed, planPath: null, planHash: null, createdAt: now, updatedAt: now });
     store.upsertCase({ caseId: "rev-reb", role: "reviewer", kind: "review", repo, branch: "feat/rebased", worktreePath: cloneDir, status: "pass", round: 1, baseSha: base0, lastReviewedSha: featReviewed, planPath: null, planHash: null, createdAt: now, updatedAt: now });
+    for (const id of ["rev-hit", "rev-reb"]) seedJudgedRound(store, cloneDir, id);
     store.close();
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") };
     const record = <T>(fn: () => T): { result: T; calls: string[] } => {
@@ -117,10 +119,12 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(cloneDir, ["checkout", "feat/work"]);
     const hit = record(() => evaluateLocalReviewGate({ repoRoot: cloneDir, event: "push", v1DbPath: dbPath, env }));
     expect(hit.result.reason).toBe("head_reviewed");
-    expect(hit.calls).toHaveLength(3);
+    // Three reads for the policy and plan rules, then three for the scope that the PASS must still match.
+    expect(hit.calls).toHaveLength(6);
     expect(hit.calls[0]).toContain("for-each-ref");
     expect(hit.calls[1]).toContain("ls-tree");
     expect(hit.calls[2]).toContain("diff");
+    expect(hit.calls[4]).toContain("AGENTS.md");
 
     const push = (stdinText: string) => record(() => handleCheckPush(parseCliArgs(["check-push", "--stdin"]), {
       cwd: cloneDir, v1DbPath: dbPath, env, stdinText,

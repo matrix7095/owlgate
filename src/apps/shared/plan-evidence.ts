@@ -1,22 +1,22 @@
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { runGitRaw } from "../../adapters/git/index.js";
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
-import { parsePlanMarkdownSections } from "../../kernel/oracle-roles.js";
+import { parseProjectScope } from "../../kernel/project-scope.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
 import { isRenamedWorktreeLineage } from "./clean-sync.js";
+import { judgedUnderScope, planRulesKey, readPlanSnapshot, readProjectScope } from "./project-scope.js";
 
 const glob = new PicomatchGlobMatcher();
-type Ledger = Pick<StorePort, "getCase" | "getRound">;
+type Ledger = Pick<StorePort, "getCase" | "getRound" | "listCases">;
 type Guard = { kind: "required"; policySha: string; baseSha: string; headSha: string; patterns: readonly string[] };
-export type PlanGate = Guard | { kind: "off" | "clear" | "owner" | "unknown" };
+export type PlanGate = Guard | { kind: "off" | "clear" | "unknown" } | { kind: "owner"; reason?: string };
 export const PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review.";
 export const OWNER_REQUIRED = "A project scope or plan policy change needs owner review. After the owner agrees in the conversation, add an `OwlGate-Scope-Approved: <owner's words>` trailer to the latest commit that sets the scope.";
+export const ownerRequired = (gate: { readonly reason?: string }): string =>
+  gate.reason ? `The proposed project scope is not valid: ${gate.reason}. The scope on the default branch stays in force. Fix the proposed text before asking the owner to approve it.` : OWNER_REQUIRED;
 const SCOPE_TRAILER = "OwlGate-Scope-Approved";
 export const PLAN_UNAVAILABLE = "Cannot verify the default-branch plan policy. Check the local default branch, fetched refs and repository policy.";
 
@@ -61,25 +61,15 @@ function patternsAt(root: string, ref: string): readonly string[] {
   return result.overlay.oracle?.require_plan_for ?? [];
 }
 
-function scopeAt(root: string, ref: string): string {
-  const parts = parsePlanMarkdownSections(file(root, ref, "AGENTS.md") ?? "", 2)
-    .filter(s => s.level === 2 && s.normalizedHeading === "project scope");
-  return parts.length === 1 ? parts[0]!.body : parts.length ? `\0sections:${JSON.stringify(parts.map(s => s.body))}` : "";
+function scopeAt(root: string, ref: string) {
+  return parseProjectScope((path) => { const text = file(root, ref, path); return text === undefined ? { problem: "absent" } : { text }; });
 }
 
-const scopeLink = (scope: string) => /^\[[^\]\n]+\]\(([^\n]*)\)$/.exec(scope)?.[1]?.replace(/^\.\//, "");
-
-function effectiveScope(root: string, ref: string): string {
-  const scope = scopeAt(root, ref), linked = scopeLink(scope);
-  const safe = linked && /^[\p{L}\p{N}._/-]+\.md$/iu.test(linked) && !linked.split("/").some(part => !part || part === "." || part === "..");
-  return safe ? `${scope}\0${file(root, ref, linked) ?? ""}` : scope;
-}
-
-function scopeApproved(root: string, baseSha: string, headSha: string, headScope: string): boolean {
+function scopeApproved(root: string, baseSha: string, headSha: string, headBasis: string): boolean {
   const raw = git(root, "log", `--format=%H%x00%(trailers:key=${SCOPE_TRAILER},valueonly,separator=%x1f)%x1e`, `${baseSha}..${headSha}`);
   return raw.split("\x1e").some(record => {
     const [sha, value] = record.replace(/^\s+/, "").split("\0");
-    return !!sha && !!value?.split("\x1f").some(v => v.trim()) && effectiveScope(root, sha) === headScope;
+    return !!sha && !!value?.split("\x1f").some(v => v.trim()) && scopeAt(root, sha).basis === headBasis;
   });
 }
 
@@ -119,10 +109,11 @@ export function inspectPlanGate(root: string, headSha: string): PlanGate {
       const next = patternsAt(root, headSha);
       if (patterns.some(p => !next.includes(p))) return { kind: "owner" };
     }
-    const linked = scopeLink(scopeAt(root, policySha)), headScope = effectiveScope(root, headSha);
-    const scopeChanged = (linked && paths.includes(linked)) || (paths.includes("AGENTS.md") && scopeAt(root, headSha) !== scopeAt(root, baseSha)) ||
-      headScope !== effectiveScope(root, baseSha);
-    if (scopeChanged && !scopeApproved(root, baseSha, headSha, headScope)) return { kind: "owner" };
+    const { linked } = scopeAt(root, policySha), next = scopeAt(root, headSha);
+    if ((linked && paths.includes(linked)) || next.basis !== scopeAt(root, baseSha).basis) {
+      if (next.status === "invalid") return { kind: "owner", reason: next.reason };
+      if (!scopeApproved(root, baseSha, headSha, next.basis)) return { kind: "owner" };
+    }
     if (!patterns.length) return { kind: "off" };
     return needsPlan(paths, patterns, glob) ? { kind: "required", policySha, baseSha, headSha, patterns } : { kind: "clear" };
   } catch { return { kind: "unknown" }; }
@@ -151,20 +142,27 @@ export interface PlanIdentity {
   readonly repoRoot: string;
   readonly branch: string;
   readonly stateDir: string;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+/** True while the round that approved `plan` still has its snapshot, its scope and its plan rules, and no later version of the same file was judged. */
+export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord): boolean {
+  const round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot);
+  return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" &&
+    readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) &&
+    (!outcome.planRules || outcome.planRules === planRulesKey(input.repoRoot, scope, input.env)) &&
+    !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath, limit: 20 }).some((other) =>
+      other.caseId !== plan.caseId && other.planPath === plan.planPath && other.updatedAt > plan.updatedAt && ["approve", "revise", "human"].includes(other.status));
 }
 
 function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
   if (!/^plan-[0-9a-f]{8}$/.test(id)) return null;
   const c = db.getCase(id);
-  if (!c || c.kind !== "plan" || c.role !== "oracle" || c.status !== "approve" || c.repo !== input.repo ||
+  if (!c || c.kind !== "plan" || c.role !== "oracle" || c.repo !== input.repo ||
     !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) ||
     (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha))) return null;
   const round = db.getRound(id, c.round);
-  const outcome = decodeRoundOutcome(round?.result);
-  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !round.endedAt || outcome?.planHash !== c.planHash ||
-    !(outcome.result === "APPROVE" || (outcome.effectiveResult === "APPROVE" && outcome.softLanded))) return null;
-  const path = join(input.stateDir, "cases", id, `round-${c.round}`, "plan-snapshot.md");
-  if (createHash("sha256").update(readFileSync(path)).digest("hex") !== c.planHash) return null;
+  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c)) return null;
   const receipt: PlanReceipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
   return { plan: c, receipt };
 }

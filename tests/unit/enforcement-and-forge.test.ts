@@ -19,6 +19,7 @@ import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -116,6 +117,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on 
         createdAt: "2026-12-07T00:00:00Z",
         updatedAt: "2026-12-07T00:01:00Z",
       });
+      seedJudgedRound(store, dir, "rev-pass1");
       store.close();
 
       const passGate = evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath });

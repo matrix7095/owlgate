@@ -331,12 +331,15 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
   };
 }
 
+export const advisoryRubricIds = (active: readonly ResolvedRubricItem[]): ReadonlySet<string> =>
+  new Set(active.filter((r) => r.enforcement === "advisory").map((r) => r.doc.id));
+
 function capAdvisoryFindings<T extends { readonly id: string; readonly severity: string; readonly rubric_id?: string | null }>(
   findings: readonly T[],
   activeRubrics: readonly ResolvedRubricItem[],
   annotate: (finding: T, rubricId: string) => T,
 ): { readonly findings: T[]; readonly downgraded: readonly RubricDowngradeNote[] } {
-  const advisoryIds = new Set(activeRubrics.filter((r) => r.enforcement === "advisory").map((r) => r.doc.id));
+  const advisoryIds = advisoryRubricIds(activeRubrics);
   if (advisoryIds.size === 0 || findings.length === 0) return { findings: [...findings], downgraded: [] };
   const downgraded: RubricDowngradeNote[] = [];
   const next = findings.map((f) => {

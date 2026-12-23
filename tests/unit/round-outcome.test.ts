@@ -23,7 +23,7 @@ describe("round outcome", () => {
     ["failed review", { attention: "reviewer_question", timing_ms: {}, attempts: 1 }, { attention: "reviewer_question", verdict: null }],
     ["plan", plan, { result: "REVISE", effectiveResult: "REVISE", planHash: "h1", planMaxRounds: 2, softLanded: false, confirmPending: false }],
     ["soft-landed plan", { ...plan, effective_result: "APPROVE", soft_landed: true }, { result: "REVISE", effectiveResult: "APPROVE", softLanded: true }],
-    ["plan waiting for the owner", { ...plan, result: "APPROVE", effective_result: "CONFIRM", confirm_body_hash: "b" }, { result: "APPROVE", effectiveResult: "CONFIRM", confirmPending: true, confirmBodyHash: "b" }],
+    ["plan waiting for the owner", { ...plan, result: "APPROVE", effective_result: "CONFIRM", plan_rules: "r", project_scope: { status: "present", path: "AGENTS.md", sha, key: "k" } }, { result: "APPROVE", effectiveResult: "CONFIRM", confirmPending: true, planRules: "r", projectScope: { key: "k" }, samePlan: null }],
     ["decision", { kind: "decide", result: "DECIDE", option_id: "a", rationale: "r" }, { effectiveResult: "DECIDE", optionId: "a", rationale: "r" }],
     ["escalated decision", { kind: "decide", result: "DECIDE", option_id: "a", effective_result: "ESCALATE_HUMAN", escalated_reason: "low" }, { result: "DECIDE", effectiveResult: "ESCALATE_HUMAN", escalatedReason: "low" }],
     ["blocked decision", { kind: "decide", result: "ESCALATE_HUMAN", rationale: "r", blocked_by: "l2_risk", matched_rule_ids: [] }, { effectiveResult: "ESCALATE_HUMAN", risk: null }],
@@ -56,13 +56,13 @@ describe("round outcome", () => {
   });
 
   it("confirms a plan without changing any other stored key or the key order", () => {
-    const input = { planHash: "h2", bodyHash: "b", from: "plan-1/r2" };
-    const base = '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h1","plan_max_rounds":2,"effective_result":"CONFIRM","confirm_body_hash":"old","rubric_downgrades":[{"id":"P1"}]}';
+    const input = { planHash: "h2", from: "plan-1/r2" };
+    const base = '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h1","plan_max_rounds":2,"effective_result":"CONFIRM","rubric_downgrades":[{"id":"P1"}]}';
     expect(encodeConfirmedPlan(base, input)).toBe(
-      '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h2","plan_max_rounds":2,"confirm_body_hash":"b","rubric_downgrades":[{"id":"P1"}],"confirmed":true,"confirmed_from":"plan-1/r2"}');
+      '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h2","plan_max_rounds":2,"rubric_downgrades":[{"id":"P1"}],"confirmed":true,"confirmed_from":"plan-1/r2"}');
     const soft = base.replace('"effective_result":"CONFIRM"', '"effective_result":"CONFIRM","soft_landed":true');
     expect(encodeConfirmedPlan(soft, input)).toBe(
-      '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h2","plan_max_rounds":2,"effective_result":"APPROVE","soft_landed":true,"confirm_body_hash":"b","rubric_downgrades":[{"id":"P1"}],"confirmed":true,"confirmed_from":"plan-1/r2"}');
+      '{"kind":"plan","result":"REVISE","findings":[],"future_key":{"a":[1]},"plan_hash":"h2","plan_max_rounds":2,"effective_result":"APPROVE","soft_landed":true,"rubric_downgrades":[{"id":"P1"}],"confirmed":true,"confirmed_from":"plan-1/r2"}');
   });
 
   it("recognizes interrupted and same-family rounds by their reason", () => {
@@ -73,7 +73,7 @@ describe("round outcome", () => {
   });
 
   it("is the only module that spells the stored keys", () => {
-    const keys = /\["(?:effective_result|soft_landed|carried_forward_from|recovered_from|policySkip|confirm_body_hash|interrupted_digest|plan_max_rounds|sync_fingerprint)"\]|\[coordinator interrupted\]|JSON\.parse\([^)]*\.result\b/;
+    const keys = /\["(?:effective_result|soft_landed|carried_forward_from|recovered_from|policySkip|project_scope|plan_rules|same_plan|interrupted_digest|plan_max_rounds|sync_fingerprint)"\]|\[coordinator interrupted\]|JSON\.parse\([^)]*\.result\b/;
     const offenders = readdirSync("src", { recursive: true, encoding: "utf8" })
       .filter((file) => /\.tsx?$/.test(file) && !file.endsWith("round-outcome.ts") && keys.test(readFileSync(join("src", file), "utf8")));
     expect(offenders).toEqual([]);

@@ -1,5 +1,5 @@
 import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
-import { inspectPlanGate, PLAN_RECOVERY, PLAN_UNAVAILABLE, OWNER_REQUIRED } from "../../shared/plan-evidence.js";
+import { inspectPlanGate, PLAN_RECOVERY, PLAN_UNAVAILABLE, ownerRequired } from "../../shared/plan-evidence.js";
 import { needsPlan } from "../../../kernel/plan-evidence.js";
 import { normalizeRepoPath } from "../../../kernel/utils.js";
 import { existsSync } from "node:fs";
@@ -322,7 +322,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
     if (target === "HEAD" && !found) {
       const repoRoot = resolveRepoRoot(root ?? ctx.cwd), headSha = resolveHeadSha(repoRoot);
       const gate = inspectPlanGate(repoRoot, headSha);
-      const summary = gate.kind === "required" ? PLAN_RECOVERY : gate.kind === "unknown" ? PLAN_UNAVAILABLE : gate.kind === "owner" ? OWNER_REQUIRED : null;
+      const summary = gate.kind === "required" ? PLAN_RECOVERY : gate.kind === "unknown" ? PLAN_UNAVAILABLE : gate.kind === "owner" ? ownerRequired(gate) : null;
       if (summary) return withWhyText(okOutput("why", { source: "plan_gate", headSha, summary, planGate: gate.kind }), [summary]);
     }
     if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2, "git log --oneline -n 5");

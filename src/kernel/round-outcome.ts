@@ -13,6 +13,9 @@ interface StoredRiskFields {
   readonly matched_files?: readonly string[];
 }
 
+/** The project scope a round was judged under. A null `key` means that it could not be read. */
+export interface ScopeBasis { readonly status: string; readonly path?: string; readonly sha: string | null; readonly key: string | null }
+
 /** The keys that OwlGate writes, in their on-disk spelling. */
 export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<ReviewerConclusion, "findings" | "summary">>, Partial<Omit<OracleConclusion, "findings" | "summary">> {
   readonly findings?: ReviewerConclusion["findings"] | OracleConclusion["findings"];
@@ -34,10 +37,11 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly plan_evidence?: PlanReceipt;
   readonly plan_hash?: string;
   readonly plan_max_rounds?: number;
+  readonly plan_rules?: string | null;
+  readonly project_scope?: ScopeBasis;
   readonly effective_result?: "APPROVE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
   readonly soft_landed?: true;
   readonly confirmed?: true;
-  readonly confirm_body_hash?: string;
   readonly confirmed_from?: string;
   readonly escalated_reason?: string;
   readonly blocked_by?: string | null;
@@ -72,9 +76,12 @@ export interface RoundOutcome {
   readonly softLanded: boolean;
   readonly confirmPending: boolean;
   readonly confirmed: boolean;
-  readonly confirmBodyHash: string | null;
   readonly planHash: string | null;
   readonly planMaxRounds: number | null;
+  readonly planRules: string | null;
+  readonly projectScope: { readonly key: string | null } | null;
+  /** False when Oracle said that a rework is no longer the same plan. Null when the round does not say. */
+  readonly samePlan: boolean | null;
   /** The reviewer conclusion exactly as stored, for validating it again. */
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
   readonly baseSha: string | null;
@@ -125,9 +132,11 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     softLanded: p["soft_landed"] === true,
     confirmPending: p["effective_result"] === "CONFIRM",
     confirmed: p["confirmed"] === true,
-    confirmBodyHash: nonEmptyString(p["confirm_body_hash"]),
     planHash: nonEmptyString(p["plan_hash"]),
     planMaxRounds: typeof maxRounds === "number" && Number.isInteger(maxRounds) ? maxRounds : null,
+    planRules: nonEmptyString(p["plan_rules"]),
+    projectScope: isPlainObject(p["project_scope"]) ? { key: nonEmptyString(p["project_scope"]["key"]) } : null,
+    samePlan: typeof p["same_plan"] === "boolean" ? p["same_plan"] : null,
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),
@@ -146,11 +155,11 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
 }
 
 /** Rewrites a round that waited for the owner as an approved one. Every other stored key and the key order stay the same. */
-export function encodeConfirmedPlan(pending: string, input: { readonly planHash: string; readonly bodyHash: string; readonly from: string }): string {
+export function encodeConfirmedPlan(pending: string, input: { readonly planHash: string; readonly from: string }): string {
   const stored = parseStored(pending) ?? {};
   return JSON.stringify({
     ...stored, effective_result: stored["soft_landed"] === true ? "APPROVE" : undefined,
-    plan_hash: input.planHash, confirmed: true, confirm_body_hash: input.bodyHash, confirmed_from: input.from,
+    plan_hash: input.planHash, confirmed: true, confirmed_from: input.from,
   });
 }
 
