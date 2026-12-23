@@ -1,7 +1,7 @@
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
-import { runGitRaw } from "../../adapters/git/index.js";
+import { isCommitAncestor, runGitRaw } from "../../adapters/git/index.js";
 import { decodeRoundOutcome, isJudgedPlan } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
 import { parseProjectScope } from "../../kernel/project-scope.js";
@@ -157,16 +157,41 @@ export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord
       db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
 }
 
-function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
-  if (!/^plan-[0-9a-f]{8}$/.test(id)) return null;
+const PLAN_ID = /^plan-[0-9a-f]{8}$/;
+
+/** The approved plan `id` of this repository and worktree line, with the commit it was approved at, while it still holds. */
+function approvedPlan(input: PlanIdentity, db: Ledger, headSha: string, id: string) {
+  if (!PLAN_ID.test(id)) return null;
   const c = db.getCase(id);
   if (!c || c.kind !== "plan" || c.role !== "oracle" || c.repo !== input.repo ||
     !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) ||
-    (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha))) return null;
+    (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, headSha))) return null;
   const round = db.getRound(id, c.round);
   if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c)) return null;
-  const receipt: PlanReceipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
-  return { plan: c, receipt };
+  return { plan: c, planHash: c.planHash, planHead: round.headSha };
+}
+
+function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
+  const found = approvedPlan(input, db, gate.headSha, id);
+  if (!found) return null;
+  const receipt: PlanReceipt = { caseId: id, planHash: found.planHash, planHead: found.planHead, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
+  return { plan: found.plan, receipt };
+}
+
+/**
+ * The plan named by the newest commit in `baseSha..headSha` that names one. Commits that passed review in this worktree do not count.
+ * Undefined when no commit names a plan. Null when the named plan does not hold: another plan would be the wrong one.
+ * A hint for the reviewer, never evidence for a required plan. So the line may stand in any paragraph:
+ * Git reads trailers only in the last one, and authors often add a separate Co-Authored-By paragraph.
+ */
+export function findNamedPlan(input: PlanIdentity, db: Ledger, baseSha: string, headSha: string): CaseRecord | null | undefined {
+  try {
+    const passed = db.listCases({ role: "reviewer", kind: "review", repo: input.repo, worktreePath: normalizeWorktreePath(input.repoRoot), status: "pass" })
+      .find((c) => c.lastReviewedSha && c.lastReviewedSha !== headSha && isCommitAncestor(input.repoRoot, c.lastReviewedSha, headSha));
+    const messages = git(input.repoRoot, "log", "--no-show-signature", "--format=%B", `${baseSha}..${headSha}`, ...(passed ? [`^${passed.lastReviewedSha}`] : []), "--");
+    const id = /^OwlGate-Plan:[ \t]*(plan-[0-9a-f]{8})\s*$/m.exec(messages)?.[1];
+    return id ? approvedPlan(input, db, headSha, id)?.plan ?? null : undefined;
+  } catch { return undefined; }
 }
 
 export function verifyPlanCommits(input: PlanIdentity, db: Ledger, gate: Guard) {
