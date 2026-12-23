@@ -85,7 +85,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `NO_CHANGE` 就停手：这个方案不值得做，答复里写明理由和重新考虑的条件。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
 
-![方案审核的四种答复。APPROVE 可以开始实现，REVISE 退回阻塞项，ASK_OWNER 请负责人选择，CONFIRM 等负责人确认。](../media/plan-results-zh.png)
+![方案审核的五种答复。APPROVE 可以开始实现，REVISE 退回阻塞项，NO_CHANGE 就此停手，ASK_OWNER 请负责人选择，CONFIRM 等负责人确认。](../media/plan-results-zh.png)
 
 ## 代码审查
 
