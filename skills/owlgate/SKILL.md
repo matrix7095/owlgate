@@ -1,9 +1,16 @@
 ---
 name: owlgate
-description: Maintain project scope in AGENTS.md and use OwlGate in Orca for multi-agent plan review before coding, independent code review before git push, or a reversible choice during authorized overnight delegation. Preview policy, investigate blockers and check which tasks need a human.
+description: Set up, improve and review a project with OwlGate in Orca. Use it to onboard a project or maintain its scope in AGENTS.md, to improve a project (asked for by the owner or your own idea), for plan review before coding, independent code review before git push, or a reversible choice during authorized overnight delegation. Also previews policy, investigates blockers and shows which tasks need a human.
 ---
 
 # OwlGate for coding agents
+
+The owner sets the direction. You find an improvement, make it and test it. OwlGate judges the plan before you write code and has another agent review the commit. It does not search, schedule or write code.
+
+- A project you have never seen: [Onboard a project](#onboard-a-project).
+- A request, a defect or your own idea: [Apply the same checks to requests and research](#apply-the-same-checks-to-requests-and-research).
+- A plan, a commit or a delegated choice: [Choose the next action](#choose-the-next-action).
+- Stop on `NO_CHANGE`, `ASK_OWNER`, `CONFIRM` and `SCOPE_OWNER_REQUIRED`, and where your permission ends. Ending without a change is a valid result.
 
 Use Oracle for a plan review, a delegated choice or a dispute. Use Reviewer for the committed diff. Run dispatches inside an Orca terminal or chat with the CLI installed. Orca runs the agents. OwlGate records the decision and attempts to publish the review status. The Git host controls merging.
 
