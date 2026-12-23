@@ -12,7 +12,7 @@ import { REPO_RUBRICS_REL_DIR } from "../../adapters/fs/rubrics.js";
 import { loadPolicyForRef, resolveReviewBaseDetails } from "./git-policy-ref.js";
 
 /** `key` stands for the status, path and text. It is null when the scope could not be read, so nothing ever equals it. */
-export type ProjectScope = { readonly key: string | null } & (
+export type ProjectScope = { readonly key: string | null; readonly path?: string } & (
   | { readonly status: "present"; readonly path: string; readonly sha: string; readonly body: string }
   | { readonly status: "missing"; readonly sha: string }
   | { readonly status: "invalid"; readonly sha: string; readonly reason: string }
@@ -29,12 +29,18 @@ function readScopeAt(repoRoot: string, sha: string): ProjectScope {
 /** The scope of the fetched origin default branch, the only source a prompt or a reuse check may trust. */
 export function readProjectScope(repoRoot: string): ProjectScope {
   const sha = resolveOriginDefaultSha(repoRoot);
-  return sha ? readScopeAt(repoRoot, sha) : { status: "unavailable", sha, key: digest("unavailable"), reason: "there is no fetched origin default branch" };
+  return sha ? readScopeAt(repoRoot, sha) : { status: "unavailable", sha, key: digest("unavailable"), reason: "the origin default branch is unknown; push it first in a new project, else run `git fetch origin`, then `git remote set-head origin --auto`" };
 }
 
 export const scopeProblem = (scope: ProjectScope): string | null =>
   scope.status === "invalid" || (scope.status === "unavailable" && scope.sha)
     ? `The project scope on the default branch was not used: ${scope.reason}.` : null;
+
+/** What `init` and `doctor` report. The reason can quote repository text, so it stays data and never goes into a reminder. */
+export const describeScope = (scope: ProjectScope) => ({
+  status: scope.status, ...(scope.sha ? { sha: scope.sha } : {}), ...(scope.path ? { path: scope.path } : {}),
+  ...(scope.status === "present" ? {} : { reason: scope.status === "missing" ? "the root AGENTS.md has no `## Project Scope` section" : scope.reason }),
+});
 
 export const scopeBasis = (scope: ProjectScope): ScopeBasis =>
   ({ status: scope.status, sha: scope.sha, key: scope.key, ...(scope.status === "present" ? { path: scope.path } : {}) });

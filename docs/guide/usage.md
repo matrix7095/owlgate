@@ -70,7 +70,7 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it.
 
-- **Set the direction.** Ask your agent to onboard the project. It runs `owlgate init`, drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. `owlgate init` and the session-start reminder report a missing scope.
+- **Set the direction.** Ask your agent to onboard the project. It drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. See [Set up a project](./agent-workflow.md#set-up-a-project). `owlgate doctor` reports the scope; ordinary sessions do not ask for one.
 - **Lock the direction.** Once the scope is on the default branch, `owlgate review` stops on a change to it (the section or its linked file) until the owner agrees in the conversation, and the push check reminds about it. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
 - **Count the upkeep.** The built-in `owlgate/responsibility-ledger` rubric asks plan, decision and code review which long-term responsibilities a change adds or removes, and whether an existing tool already carries them.
 - **Ask the owner.** When a plan changes the scope, adds a responsibility, shifts cost to users, lacks confidence or crosses a red line, `owlgate oracle plan` returns `ASK_OWNER` (exit `3`) with numbered options, trade-offs and a recommendation. The agent asks you in the same session. It never auto-approves.
@@ -137,8 +137,8 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 
 | Command | Description |
 |---|---|
-| `owlgate init` | Create `.owlgate/policy.yaml`, install the `pre-push` reminder, report the Project Scope status |
-| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
+| `owlgate init` | Install the `pre-push` reminder and report the Project Scope status |
+| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, hooks and the Project Scope. Writes nothing to the project |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | Publish a missing status for a verified PASS on this exact clean commit and base. Never starts a review. |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Only with explicit authorization, skip review for this commit (`owlgate/review = success`, description prefixed with `User skipped:`) |
@@ -285,7 +285,7 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
   - **Agent skill copies** (created only by **Install all** / **Install** under Agent Setup or `owlgate guidance install`, on the host you choose):
     - `~/.claude/skills/owlgate/` (and other Claude config directories in use), `~/.agents/skills/owlgate/` (shared by Codex, OpenCode and Pi) and `~/.gemini/config/skills/owlgate/` (Antigravity). Each copy carries `.owlgate-managed.json`. OwlGate updates or removes only its own unmodified copies, never symlinks or copies managed by other tools.
   - **Per-repository files** (created only when you run `owlgate init`, create a repo rubric template, or save policy settings):
-    - `.owlgate/policy.yaml`, optional custom rubrics under `.owlgate/rubrics/*.md`, and either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
+    - `.owlgate/policy.yaml` when you save a repository setting, optional custom rubrics under `.owlgate/rubrics/*.md`, and, from `owlgate init`, either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
 
 ### Uninstalling & Cleaning Up
 
@@ -374,7 +374,7 @@ rm -rf ~/.local/state/owlgate
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.local\state\owlgate"
 ```
 
-3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` and clean up hooks and branch protection:
+3. In repositories where you ran `owlgate init`, optionally remove `.owlgate/policy.yaml` if present and clean up hooks and branch protection:
    - If the repository uses **Lefthook** (`lefthook.yml`), remove only the `owlgate` (`run: owlgate check-push --stdin`) command entry under `pre-push:` while keeping your other hooks intact (and re-run `lefthook install` if needed).
    - Otherwise, remove `.git/hooks/pre-push` only if it invokes `owlgate check-push` (or remove only the `owlgate` line if you share the hook with other checks).
    - If you are retiring OwlGate completely on the repository and `owlgate/review` is a required branch-protection status check, remove `owlgate/review` from the default branch's required status checks in your Git forge (GitHub / GitLab / Gitea) so pull requests are not blocked waiting for it.

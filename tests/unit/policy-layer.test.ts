@@ -1400,8 +1400,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       execFileSync("git", ["worktree", "add", "-b", "feat/clean", childClean], { cwd: primaryClean, stdio: "ignore" });
       const initClean = await runCli(["init", "--json"], { cwd: childClean, env: envBase });
       expect(initClean.exitCode).toBe(0);
-      expect(initClean.output.data?.["policyCreated"]).toBe(true);
-      expect(existsSync(join(childClean, ".owlgate", "policy.yaml"))).toBe(true);
+      expect(initClean.output.data).toMatchObject({ policyCreated: false, policyPath: join(childClean, ".owlgate", "policy.yaml") });
+      expect(existsSync(join(childClean, ".owlgate", "policy.yaml"))).toBe(false);
       expect(existsSync(join(primaryClean, ".owlgate", "policy.yaml"))).toBe(false);
 
       mkdirSync(join(realChild, ".owlgate"), { recursive: true });
@@ -1918,7 +1918,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       });
       expect(initRes.exitCode).toBe(0);
       expect((initRes.output.data as { policyPath?: string })?.policyPath).toBe(childPolicy);
-      expect(existsSync(childPolicy)).toBe(true);
+      expect(existsSync(childPolicy)).toBe(false);
       expect(existsSync(containerOwlgate)).toBe(false);
 
       const pluginSave = saveLocalScopedPolicyPatch({

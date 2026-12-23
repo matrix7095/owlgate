@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,17 +47,14 @@ describe("onboarding hints", () => {
     expect(JSON.stringify(present.output.warnings ?? [])).not.toContain("Project Scope");
     const missing = await repo({}).cli("init");
     expect(missing.output.data?.["scope"]).toMatchObject({ status: "missing" });
-    expect(JSON.stringify(missing.output.warnings)).toContain("Onboard a project");
+    expect(JSON.stringify(missing.output.warnings)).toContain("#set-up-a-project");
     const unavailable = await repo({}, false).cli("init");
-    expect(unavailable.output.data?.["scope"]).toEqual({ status: "unavailable" });
-    expect(JSON.stringify(unavailable.output.warnings)).toContain("Push or fetch the default branch");
+    expect(unavailable.output.data?.["scope"]).toMatchObject({ status: "unavailable", reason: expect.stringContaining("git fetch origin") });
+    expect(JSON.stringify(unavailable.output.warnings)).toContain("push the default branch");
   });
 
-  it("adds one session-start line for a missing scope", async () => {
-    const missing = repo({});
-    writeFileSync(join(missing.dir, "README.md"), "app\n");
-    expect(remindText(await missing.text("remind", "--client", "agy", "--event", "session_start"))).toContain("no valid Project Scope");
+  it("does not mention a present scope at session start", async () => {
     const present = repo({ "AGENTS.md": "## Project Scope\nCook dishes.\n" });
-    expect(remindText(await present.text("remind", "--client", "agy", "--event", "session_start"))).not.toContain("no valid Project Scope");
+    expect(remindText(await present.text("remind", "--client", "agy", "--event", "session_start"))).not.toContain("Project Scope");
   });
 });

@@ -4,9 +4,9 @@ export const MAX_SCOPE_FILE_BYTES = 128 * 1024;
 const MAX_SCOPE_CHARS = 2048;
 
 export type ScopeFile = { readonly text: string } | { readonly problem: "absent" | "too_large" | "not_a_file" | "unreadable" };
-/** `basis` holds the status and the text that decided it, so two readings can be compared without their commit. */
-export type ParsedScope = { readonly basis: string } & (
-  | { readonly status: "present"; readonly path: string; readonly body: string }
+/** `basis` holds the status and the text that decided it, so two readings can be compared without their commit. `path` is the last file read. */
+export type ParsedScope = { readonly basis: string; readonly path: string } & (
+  | { readonly status: "present"; readonly body: string }
   | { readonly status: "missing" }
   | { readonly status: "invalid" | "unavailable"; readonly reason: string }
 );
@@ -19,7 +19,7 @@ const isPlainMarkdownPath = (path: string): boolean =>
 export function parseProjectScope(read: (path: string) => ScopeFile): ParsedScope & { readonly linked?: string } {
   let path = "AGENTS.md", linked: string | undefined;
   const seen: string[] = [];
-  const done = <T extends { readonly status: string }>(outcome: T) => ({ ...outcome, basis: JSON.stringify([outcome.status, path, ...seen]), ...(linked ? { linked } : {}) });
+  const done = <T extends { readonly status: string }>(outcome: T) => ({ ...outcome, path, basis: JSON.stringify([outcome.status, path, ...seen]), ...(linked ? { linked } : {}) });
   const invalid = (reason: string) => done({ status: "invalid" as const, reason });
   const broken = (problem: "absent" | "too_large" | "not_a_file" | "unreadable") => problem === "unreadable"
     ? done({ status: "unavailable" as const, reason: `${path} cannot be read from the local Git objects` })
@@ -47,5 +47,5 @@ export function parseProjectScope(read: (path: string) => ScopeFile): ParsedScop
   }
   if (!body) return invalid(`the scope in ${path} is empty`);
   if (body.length > MAX_SCOPE_CHARS) return invalid(`the scope in ${path} has ${body.length} characters; the limit is ${MAX_SCOPE_CHARS}`);
-  return done({ status: "present" as const, path, body });
+  return done({ status: "present" as const, body });
 }

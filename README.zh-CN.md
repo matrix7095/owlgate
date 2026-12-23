@@ -34,7 +34,7 @@ orca plugin install matrix7095/owlgate
 
 1. 运行 `orca plugin install matrix7095/owlgate`。Orca 会显示来源、申请的权限和指纹。核对后如果信任，就运行 Orca 给出的批准命令。
 2. 按 `Mod+Alt+G` 打开 OwlGate。面板提示时点「安装 CLI」，再到「设置 → 主机与系统 → Agent 接入」点「一键安装」。
-3. 在你的仓库里对 Agent 说：*用 owlgate 技能为这个项目设置 OwlGate。* 想自己动手？运行 `owlgate init`，提交后再运行 `owlgate review`。
+3. 在你的仓库里对 Agent 说：*用 owlgate 技能为这个项目设置 OwlGate。* 想自己动手？运行 `owlgate init`，提交你的改动，再运行 `owlgate review`。
 
 **不用侧栏**，只安装 CLI：
 

@@ -24,12 +24,12 @@ Every repository with a trusted baseline locks its scope: `owlgate review` stops
 
 ## Onboard a project
 
-When the owner asks to set up OwlGate:
+Follow [Set up a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#set-up-a-project) ([简体中文](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.zh-CN.md#接入一个项目)). It is the only procedure. These rules hold even when you cannot open the page:
 
-1. Run `owlgate init --json` and report its warnings and `data.scope.status`. Installing hooks needs this request; never enable delegation or change model settings.
-2. `present`: show the scope and stop.
-3. `missing` or `invalid`: draft the shortest scope (who uses the project, what it does, what belongs elsewhere). For existing code read the README, architecture and representative callers; for an empty repository ask the owner those three questions. Label assumptions. After the owner agrees, write `## Project Scope` in the root `AGENTS.md` (create it if needed) and commit with the approval trailer above.
-4. `unavailable` (no fetched origin default branch): do not treat local text as the trusted scope. For a brand-new repository check the root `AGENTS.md`, draft with the owner as above and push the default branch. For an existing repository keep any local scope, fetch or push the default branch and run `owlgate init` again to verify it.
+- Start read-only with `owlgate version` and `owlgate doctor --json`. `data.scope.status` is `present`, `missing`, `invalid` or `unavailable`, with a reason. Do not run `owlgate init` to find out: it writes.
+- Reuse a scope that is `present`. A missing scope is normal. Offer a draft only when the owner asked for setup.
+- Write nothing to the project before the owner agrees, never answer or sign for the owner, and treat no answer as no change.
+- Setup, delegation, scheduling and delivery are separate permissions. Model settings stay as they are.
 
 ## Apply the same checks to requests and research
 

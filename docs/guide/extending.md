@@ -20,7 +20,7 @@ All `orca` CLI invocations live strictly in `src/adapters/orca-cli/`, and all Or
 
 ## Customizing `.owlgate/policy.yaml`
 
-Place `.owlgate/policy.yaml` in your repository root (or run `owlgate init`). Rules are evaluated top-to-bottom; first match wins.
+Place `.owlgate/policy.yaml` in your repository root, or save a setting with `owlgate config set --scope repo`. Rules are evaluated top-to-bottom; first match wins.
 
 ```yaml
 version: 1

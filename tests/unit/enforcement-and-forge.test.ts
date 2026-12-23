@@ -336,7 +336,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
     try {
       const initRes = await runCli(["init", "--json"], { cwd: dir, forge: fakeForge });
       expect(initRes.exitCode).toBe(0);
-      expect(existsSync(join(dir, ".owlgate", "policy.yaml"))).toBe(true);
+      expect(existsSync(join(dir, ".owlgate", "policy.yaml"))).toBe(false);
       const hookContent = readFileSync(join(dir, ".git", "hooks", "pre-push"), "utf8");
       expect(hookContent).toContain("owlgate check-push --stdin");
       expect(initRes.output.data).not.toHaveProperty("requiredStatusConfigured");

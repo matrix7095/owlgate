@@ -23,8 +23,8 @@ import type { CliRuntimeContext } from "./context.js";
 export const CLI_VERSION = "5.1.4";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
-  init: { stability: "stable", summary: "Generate .owlgate/policy.yaml and install the pre-push reminder" },
-  doctor: { stability: "stable", summary: "Check Orca version, available models, candidate chains, forge permissions, and hooks" },
+  init: { stability: "stable", summary: "Install the pre-push reminder and report the Project Scope" },
+  doctor: { stability: "stable", summary: "Check Orca version, available models, candidate chains, forge permissions, hooks and the Project Scope (read-only)" },
   review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
   oracle: { stability: "stable", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)" },
   dispute: { stability: "stable", summary: "Dispute a Reviewer finding and escalate to Oracle arbitration" },
