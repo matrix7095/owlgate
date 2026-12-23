@@ -10164,7 +10164,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.2.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.2.4", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -12365,6 +12365,9 @@ function resolveRubricsConfig(policy) {
         ...entry.paths !== void 0 ? { paths: [...entry.paths] } : {}
       });
   return { maxTokensPerStage, items };
+}
+function resolveEffectiveRubricEnforcement(policy, doc) {
+  return policy?.rubrics?.items?.[doc.id]?.enforcement ?? doc.defaultEnforcement;
 }
 
 // src/adapters/fs/file-lock.ts
@@ -21935,9 +21938,10 @@ function readPlanRules(repoRoot, scope, env) {
       rubrics = runGit(repoRoot, ["rev-parse", "--verify", "-q", `${ref}:${REPO_RUBRICS_REL_DIR}`]);
     } catch {
     }
-  let { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {};
-  return { ok: !0, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics), policy: loaded.policy, ref };
+  let { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {}, own = loadRubricCatalog({ repoMode: "none", ...env ? { env } : {} }).docs.filter((d) => d.namespace === "user" && resolveEffectiveRubricEnforcement(loaded.policy, d) !== "off" && d.roles.includes("oracle") && d.stages.includes("plan")).map((d) => [d.id, d.version, d.defaultEnforcement, d.body]);
+  return { ok: !0, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics, ...own.length ? [own] : []), policy: loaded.policy, ref };
 }
+var judgedUnderRules = (outcome, rules) => rules.ok && (outcome.planRules ? outcome.planRules === rules.key : outcome.planMaxRounds === resolveOracleConfig(rules.policy).plan_max_rounds);
 function readPlanSnapshot(stateDir, plan, round, planHash) {
   try {
     let text2 = readFileSync18(join25(caseRoundDir(stateDir, plan.caseId, round), "plan-snapshot.md"));
@@ -22046,7 +22050,7 @@ function inspectPlanGate(root, headSha) {
 }
 function planStillHolds(input, db, plan) {
   let round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot), path = plan.planPath && normalizeWorktreePath(plan.planPath), approvedAt = Date.parse(round?.endedAt ?? "");
-  return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" && readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) && (!outcome.planRules || outcome.planRules === readPlanRules(input.repoRoot, scope, input.env).key) && !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) => other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path && db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
+  return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" && readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) && judgedUnderRules(outcome, readPlanRules(input.repoRoot, scope, input.env)) && !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) => other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path && db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
 }
 var PLAN_ID = /^plan-[0-9a-f]{8}$/;
 function approvedPlan(input, db, headSha, id) {
