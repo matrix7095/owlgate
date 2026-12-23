@@ -83,15 +83,19 @@ function writeDebounceAtomic(filePath: string, state: RemindDebounceState, nowMs
   } catch {}
 }
 
+// -z keeps names unquoted (non-ASCII, quotes, backslashes); -uall lists each untracked file, so a new
+// folder of Markdown is matched as Markdown and not as "folder/". --no-optional-locks: never rewrite the index.
 function collectDirtyPaths(repoRoot: string): string[] | null {
   try {
-    return runGitRaw(repoRoot, ["status", "--porcelain"]).split(/\r?\n/).filter((l) => l.length >= 4).map((l) => {
-      let p = l.slice(3).trim();
-      const arrow = p.indexOf(" -> ");
-      if (arrow !== -1) p = p.slice(arrow + 4).trim();
-      if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
-      return p.replace(/\\/g, "/");
-    }).filter(Boolean);
+    const fields = runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]).split("\0");
+    const out: string[] = [];
+    for (let i = 0; i < fields.length; i += 1) {
+      const entry = fields[i]!;
+      if (entry.length < 4) continue;
+      out.push(entry.slice(3));
+      if (entry[0] === "R" || entry[0] === "C") i += 1; // the next field is the source path
+    }
+    return out;
   } catch { return null; }
 }
 
