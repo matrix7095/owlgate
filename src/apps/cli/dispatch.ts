@@ -20,7 +20,7 @@ import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cm
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "5.1.4";
+export const CLI_VERSION = "5.2.0";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
   init: { stability: "stable", summary: "Generate .owlgate/policy.yaml and install the pre-push reminder" },
