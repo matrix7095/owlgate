@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "5.2.1",
+  "version": "5.2.2",
   "description": "Have another agent check your commits before you push. Code review, plan review and overnight delegation for Claude Code, Codex and Antigravity in Orca.",
   "author": {
     "name": "matrix7095",
