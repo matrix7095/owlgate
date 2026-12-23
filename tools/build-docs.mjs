@@ -88,7 +88,7 @@ for (const zh of [false,true]) {
   const roles = roleTable.split('\n').slice(2).map(row => row.split('|').slice(1,3).map(cell => cell.trim()));
   // The four steps of PR #357, as told in the workflow guide.
   const round = [
-    [tr('Woken for nothing','又被白叫一次'),tr('After 15 of 21 checks a message woke the agent up again. There was nothing for it to do.','代码检查了 21 次，有 15 次刚查完，它就被一条消息叫起来。看完，没它的事。')],
+    [tr('Woken for nothing','又被白叫一次'),tr('After 15 of 21 checks a message woke the agent up again. There was nothing for it to do.','前后检查了 21 次，有 15 次刚查完，它就被一条消息叫起来。看完，没它的事。')],
     [tr('It asked first','先问值不值得改'),tr('Its idea was to have OwlGate pick the message up sooner. OwlGate said: worth doing.','它提议让 OwlGate 抢先把消息收走。OwlGate 答复：值得做。')],
     [tr('Someone else checked','换个 Agent 检查'),tr('It changed about seven lines. Another agent looked for mistakes and let it pass.','它改了大约 7 行。另一个 Agent 挑了一遍毛病，放行了。')],
     [tr('Then it waited','停下来等人'),tr('The agent does not merge its own work. The owner did that.','Agent 不合并自己的代码。最后是项目负责人合并的。')],

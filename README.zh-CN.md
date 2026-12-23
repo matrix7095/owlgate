@@ -14,7 +14,7 @@ orca plugin install matrix7095/owlgate
 
 [开始设置](#快速开始) · [我是 Agent](#给-agent) · [插件主页](https://orca.dev/plugins/matrix7095/owlgate)
 
-**有一次，没人开口，Agent 自己找到了活。** 代码检查了 21 次，有 15 次刚查完，它就被一条没用的消息叫起来。它提议让 OwlGate 抢先把消息收走。OwlGate 说值得做，它才动手，改了大约 7 行。另一个 Agent 看过没问题，它就停下来等，最后由项目负责人合并：[PR #357](https://github.com/matrix7095/owlgate/pull/357)。
+**有一次，没人开口，Agent 自己找到了活。** 前后检查了 21 次，有 15 次刚查完，它就被一条没用的消息叫起来。它提议让 OwlGate 抢先把消息收走。OwlGate 说值得做，它才动手，改了大约 7 行。另一个 Agent 看过没问题，它就停下来等，最后由项目负责人合并：[PR #357](https://github.com/matrix7095/owlgate/pull/357)。
 
 ![PR #357 的真实案例。Agent 提出想法，OwlGate 说值得做，另一个 Agent 检查代码，项目负责人合并。](./docs/media/improve-zh.gif)
 

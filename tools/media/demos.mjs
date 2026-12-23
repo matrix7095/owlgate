@@ -82,7 +82,7 @@ const IMPROVE = {
   en: {
     counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Who did what",
     steps: [
-      { title: "Woken for nothing", sub: ["A review ends, a message wakes the", "agent, and there is nothing to do."], code: [["!", "1 orchestration message"]] },
+      { title: "Woken for nothing", sub: ["A check ends, a message wakes the", "agent, and there is nothing to do."], code: [["!", "1 orchestration message"]] },
       { title: "“Worth fixing?”", sub: ["It asks OwlGate first,", "before it writes any code."], code: [["$", "owlgate oracle plan plan.md"]] },
       { title: "Someone else checks", sub: ["It changes about seven lines.", "Another agent looks for mistakes."], code: [["$", "owlgate review"]] },
       { title: "Then it waits", sub: ["The agent does not merge", "its own work. The owner does."], code: [["+", "PR #357 merged"]] },
@@ -97,7 +97,7 @@ const IMPROVE = {
   zh: {
     counter: (n) => `真实案例 0${n} / 04`, timeline: "谁做了什么",
     steps: [
-      { title: "又被白叫一次", sub: ["代码一检查完就来条消息，", "看完发现没自己的事。"], code: [["!", "1 orchestration message"]] },
+      { title: "又被白叫一次", sub: ["检查一结束就来条消息，", "看完发现没自己的事。"], code: [["!", "1 orchestration message"]] },
       { title: "先问：值得改吗？", sub: ["写代码之前，", "先拿想法去问 OwlGate。"], code: [["$", "owlgate oracle plan plan.md"]] },
       { title: "换个 Agent 检查", sub: ["它改了大约 7 行，", "另一个 Agent 来挑毛病。"], code: [["$", "owlgate review"]] },
       { title: "停下来，等人点头", sub: ["Agent 不合并自己的代码，", "这一步留给项目负责人。"], code: [["+", "PR #357 merged"]] },
