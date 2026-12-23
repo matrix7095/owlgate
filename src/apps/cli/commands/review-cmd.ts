@@ -64,6 +64,7 @@ function formatRiskMatchDetailLines(heading: string, matches: readonly RiskRuleM
 function collectOverruledContext(
   store: SqliteV1Store, repoRoot: string, repo: string, branch: string, worktreePath: string,
   baseSha: string, headSha: string, hasExplicitBase: boolean, reusableCaseId: string | null, changedPathSet: ReadonlySet<string>,
+  sameScope: (c: CaseRecord) => boolean,
 ) {
   const caseOverruledIds = new Set<string>(), caseOverruledById = new Map<string, OverruledFindingContext>();
   const seenKeys = new Set<string>(), out: OverruledFindingContext[] = [], cutoffMs = Date.now() - OVERRULED_LOOKBACK_MS;
@@ -83,7 +84,7 @@ function collectOverruledContext(
   for (const prev of [...byBr, ...renamed]) {
     const sameOrAnc = prev.baseSha === baseSha || (!hasExplicitBase && Boolean(prev.baseSha && isCommitAncestor(repoRoot, prev.baseSha, baseSha)));
     const updatedMs = Date.parse(prev.updatedAt);
-    if (prev.caseId === reusableCaseId || !sameOrAnc || (Number.isFinite(updatedMs) && updatedMs < cutoffMs)) continue;
+    if (prev.caseId === reusableCaseId || !sameOrAnc || !sameScope(prev) || (Number.isFinite(updatedMs) && updatedMs < cutoffMs)) continue;
     for (const f of store.listFindings(prev.caseId, "overruled")) { const nf = findingPath(repoRoot, f.file); if (nf === null || changedPathSet.has(nf)) push(toCtx(f)); }
   }
   return { overruledContext: out, caseOverruledIds, caseOverruledById };
@@ -204,7 +205,6 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const latestBranchCase = hasDb ? findEffectiveLatestReviewCase(getStore(), repoRoot, { repo, branch, worktreePath, headSha }) : null;
     const hasExplicitBase = Boolean(explicitBase);
     const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(ctx), ...(ctx.env ? { env: ctx.env } : {}) }, projectScope = readProjectScope(repoRoot);
-    // An earlier PASS, BLOCK or increment counts only if it was judged under the scope in force now.
     const priorHolds = latestBranchCase !== null && judgedUnderScope(identity, getStore().getRound(latestBranchCase.caseId, latestBranchCase.round), projectScope);
     let reusableCase: CaseRecord | null = null, baseSha = resolvedBaseSha;
     if (planGate.kind !== "required" && priorHolds && latestBranchCase?.status === "block" && latestBranchCase.baseSha) {
@@ -432,10 +432,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const activePrior = allReusable.filter((f) => f.status === "open" || f.status === "upheld");
     const { overruledContext, caseOverruledIds, caseOverruledById } = collectOverruledContext(
       store, repoRoot, repo, branch, worktreePath, baseSha, headSha, hasExplicitBase, reusableCase?.caseId ?? null, changedPathSet,
+      (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
     const latestApproved = proof?.plan ?? store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
-    // An optional plan is attached only while it holds. A stale one would tell the reviewer to check against the wrong request.
     const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved)) ? latestApproved : null;
     const planAdvisoryWatchpoints = approvedPlan
       ? store.listFindings(approvedPlan.caseId, "open").filter((f) => f.severity === "blocker")
@@ -595,7 +595,6 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha &&
       latestBranchCase.branch === branch && latestBranchCase.worktreePath === worktreePath &&
       latestBranchCase.planHash === caseBaseRecord.planHash ? latestBranchCase : null;
-    // A block judged under another scope is not re-reviewed, but its reasons still reach the full review.
     const earlierCase = previousPass ?? (latestBranchCase?.status === "block" && !priorHolds ? latestBranchCase : null);
     const earlierFindings = earlierCase ? store.listFindings(earlierCase.caseId)
       .filter(f => f.status !== "overruled" && f.file && changedPathSet.has(findingPath(repoRoot, f.file) ?? ""))
@@ -776,15 +775,17 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       };
       const closeSettled = () => session.recoveredFrom ? Promise.resolve() : closeCaseTerminals(store, orca, caseId, session.ownedDispatchIds);
 
-      const nowScope = readProjectScope(repoRoot);
-      if (nowScope.sha !== projectScope.sha && (!projectScope.key || nowScope.key !== projectScope.key)) {
-        const message = "The project scope on the default branch changed during the review. Its verdict was not recorded. Run owlgate review again.";
+      const verdict = verdictStep.action.kind === "pass" ? "pass" : verdictStep.action.kind === "escalate_human" ? "human" : "block";
+      const nowScope = readProjectScope(repoRoot), scopeMoved = nowScope.sha !== projectScope.sha && (!projectScope.key || nowScope.key !== projectScope.key);
+      if (scopeMoved || (verdict === "pass" && !proof && !["off", "clear"].includes(inspectPlanGate(repoRoot, headSha).kind))) {
+        const what = scopeMoved ? "project scope" : "plan rules";
+        const message = `The ${what} on the default branch changed during the review. Its verdict was not recorded. Run owlgate review again.`;
         if (!settleCase({ ...(reusableCase ?? { ...caseBaseRecord, status: "error" }), updatedAt: endIso }, { round: { ...session.roundRecord, endedAt: endIso, result: encodeRoundResult({ summary: message }) } })) return await lostCase();
         await closeSettled();
-        await publish("error", formatReviewStatusDescription("Project scope changed during review", caseId)).catch(() => {});
-        return errorOutput("review", "SCOPE_CHANGED", message, 2, "owlgate review", { caseId, round });
+        await publish("error", formatReviewStatusDescription(`The ${what} changed during review`, caseId)).catch(() => {});
+        return errorOutput("review", scopeMoved ? "SCOPE_CHANGED" : "PLAN_EVIDENCE_CHANGED", message, 2, "owlgate review", { caseId, round });
       }
-      const verdict = verdictStep.action.kind === "pass" ? "pass" : verdictStep.action.kind === "escalate_human" ? "human" : "block";
+      const planGone = !proof && approvedPlan !== null && !planStillHolds(identity, store, approvedPlan);
       if (verdict === "pass" && proof) {
         // The receipt is checked against the stored round, so the round is recorded before the case is settled.
         if (!store.commitCase({ expected: caseBaseRecord, next: caseBaseRecord, ...result })) return await lostCase();
@@ -793,7 +794,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           return errorOutput("review", "PLAN_EVIDENCE_CHANGED", "Plan evidence changed during review. Recheck the plan before retrying.", 2, "owlgate review", { caseId });
         }
       }
-      if (!settleCase({ ...caseBaseRecord, status: verdict, lastReviewedSha: headSha, updatedAt: endIso }, result)) return await lostCase();
+      if (!settleCase({ ...caseBaseRecord, ...(planGone ? { planPath: null, planHash: null } : {}), status: verdict, lastReviewedSha: headSha, updatedAt: endIso }, result)) return await lostCase();
       if (verdictStep.action.kind === "pass") {
         progress("Publishing review result");
         const forgeStatus = await publish("success", formatReviewStatusDescription(withRiskStatusPrefix(conclusion.summary), caseId, decision.pick.crossFamily));

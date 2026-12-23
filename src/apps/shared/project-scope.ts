@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readLocalTextFileAtRef, resolveOriginDefaultSha } from "../../adapters/git/index.js";
+import { readLocalTextFileAtRef, resolveHeadSha, resolveOriginDefaultSha, runGit } from "../../adapters/git/index.js";
 import { appendUntrustedBlock } from "../../kernel/oracle-roles.js";
 import { MAX_SCOPE_FILE_BYTES, parseProjectScope } from "../../kernel/project-scope.js";
 import { decodeRoundOutcome, type ScopeBasis } from "../../kernel/round-outcome.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
-import { loadPolicyForRef } from "./git-policy-ref.js";
+import type { OwlGatePolicy } from "../../contracts/index.js";
+import { loadPolicy } from "../../adapters/fs/policy.js";
+import { REPO_RUBRICS_REL_DIR } from "../../adapters/fs/rubrics.js";
+import { loadPolicyForRef, resolveReviewBaseDetails } from "./git-policy-ref.js";
 
 /** `key` stands for the status, path and text. It is null when the scope could not be read, so nothing ever equals it. */
 export type ProjectScope = { readonly key: string | null } & (
@@ -20,7 +23,7 @@ const digest = (...parts: readonly unknown[]): string => createHash("sha256").up
 
 function readScopeAt(repoRoot: string, sha: string): ProjectScope {
   const { basis, linked: _linked, ...scope } = parseProjectScope((path) => readLocalTextFileAtRef(repoRoot, sha, path, MAX_SCOPE_FILE_BYTES));
-  return { ...scope, sha, key: scope.status === "unavailable" ? null : digest(scope.status, basis) };
+  return { ...scope, sha, key: scope.status === "unavailable" ? null : digest(basis) };
 }
 
 /** The scope of the fetched origin default branch, the only source a prompt or a reuse check may trust. */
@@ -70,12 +73,17 @@ export function judgedUnderScope(
   return key === scope.key || (key === "none" && scope.status !== "present");
 }
 
-/** The plan rules in force on the default branch. `confirm_plans` is left out: turning it on or off has its own check. */
-export function planRulesKey(repoRoot: string, scope: ProjectScope, env?: NodeJS.ProcessEnv): string | null {
-  const loaded = loadPolicyForRef(repoRoot, scope.sha, env ? { env } : undefined);
-  if (!loaded.ok) return null;
+export type PlanRules = { readonly ok: true; readonly key: string; readonly policy: OwlGatePolicy; readonly ref: string | null } | { readonly ok: false; readonly key: null; readonly error: string };
+
+/** The round limit and rubrics that judge a plan, from the default branch. The same rules are applied, recorded and compared. `confirm_plans` has its own check. */
+export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJS.ProcessEnv): PlanRules {
+  let ref = scope.sha, rubrics = "";
+  if (!ref) { try { ref = resolveReviewBaseDetails(repoRoot, resolveHeadSha(repoRoot)).baseSha; } catch {} }
+  const loaded = ref ? loadPolicyForRef(repoRoot, ref, env ? { env } : undefined) : loadPolicy(repoRoot, env ? { env } : undefined);
+  if (!loaded.ok) return { ok: false, key: null, error: loaded.error };
+  if (ref) { try { rubrics = runGit(repoRoot, ["rev-parse", "--verify", "-q", `${ref}:${REPO_RUBRICS_REL_DIR}`]); } catch {} }
   const { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {};
-  return digest(oracle, loaded.policy.rubrics ?? null);
+  return { ok: true, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics), policy: loaded.policy, ref };
 }
 
 export function readPlanSnapshot(stateDir: string, plan: Pick<CaseRecord, "caseId">, round: number, planHash: string | null | undefined): string | null {

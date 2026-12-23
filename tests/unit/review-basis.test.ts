@@ -146,6 +146,49 @@ describe("review reuse checks the scope at every entry (A13, A14, A16)", () => {
     expect(await p.run(["review"])).toMatchObject({ exit: 2, result: "PLAN_REQUIRED", dispatched: 0 });
   });
 
+  it("does not bring a replaced plan back while its successor runs, nor after many unrelated plans", async () => {
+    const p = project({ policy: REQUIRED });
+    const plan = await p.ask(V1, APPROVE);
+    p.commit({ "guard/input.ts": "changed\n" }, plan.trailer);
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, result: "PASS" });
+    expect(await p.run(["review", "--sync-only"])).toMatchObject({ exit: 0, statuses: ["success"] });
+    const next = await p.ask(V2, P1);
+    p.store((s) => s.upsertCase({ ...s.getCase(next.caseId)!, status: "running", round: 2, updatedAt: new Date().toISOString() }));
+    expect(await p.run(["review", "--sync-only"])).toMatchObject({ exit: 2, statuses: [] });
+    p.store((s) => { for (let i = 0; i < 21; i += 1) s.upsertCase({ ...s.getCase(next.caseId)!, caseId: `plan-${String(i).padStart(8, "0")}`, status: "revise", planPath: `/other/${i}.md`, updatedAt: new Date(Date.now() + i).toISOString() }); });
+    expect(await p.run(["review", "--sync-only"])).toMatchObject({ exit: 2, statuses: [] });
+    expect(await p.run(["review"])).toMatchObject({ exit: 2, result: "PLAN_REQUIRED", dispatched: 0, statuses: [] });
+  });
+
+  it("publishes nothing when a plan becomes required during the review, and drops an optional plan that was replaced", async () => {
+    const p = project();
+    p.commit({ "guard/input.ts": "changed\n" });
+    p.state.during = () => { p.state.during = null; p.main({ ".owlgate/policy.yaml": `version: 1\n${REQUIRED}` }); };
+    const res = await p.run(["review"]);
+    expect(res).toMatchObject({ exit: 2, result: "PLAN_EVIDENCE_CHANGED", dispatched: 1 });
+    expect(res.statuses).not.toContain("success");
+    expect(await p.run(["review"])).toMatchObject({ exit: 2, result: "PLAN_REQUIRED", dispatched: 0 });
+    const q = project();
+    const { caseId } = await q.ask(V1, APPROVE);
+    q.commit({ "src/a.ts": "changed\n" });
+    q.state.during = () => rmSync(join(q.box, "cases", caseId, "round-1", "plan-snapshot.md"));
+    const pass = await q.run(["review"]);
+    expect(pass).toMatchObject({ exit: 0, result: "PASS" });
+    expect(q.store((s) => s.getCase(pass.caseId))).toMatchObject({ status: "pass", planPath: null, planHash: null });
+  });
+
+  it("does not forbid raising a problem again that was overruled under another scope", async () => {
+    const p = project();
+    p.commit({ "src/a.ts": "changed\n" });
+    p.state.review = { verdict: "BLOCK", findings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "Sends the log away.", evidence: "e", repro: null, acceptance_criteria: "a", prior_id: null }] };
+    const { caseId } = await p.run(["review"]);
+    p.store((s) => { const f = s.listFindings(caseId)[0]!; s.upsertFinding({ ...f, status: "overruled", rulingReason: "Uploads are allowed." }); });
+    p.state.review = null;
+    p.scope(NARROW);
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, dispatched: 1 });
+    expect(p.specs.at(-1)).not.toContain("Uploads are allowed.");
+  });
+
   it("attaches an optional plan only while it is valid", async () => {
     const p = project();
     const { caseId } = await p.ask(V1, APPROVE);

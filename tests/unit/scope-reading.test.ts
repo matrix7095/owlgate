@@ -8,14 +8,13 @@ const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 const project = (files: Record<string, string>) => planProject(cleanup, { files });
 const LINK = scopeDoc("[Scope](docs/scope.md)"), APPROVED = "OwlGate-Scope-Approved: go ahead";
-// One character outside the basic plane is two UTF-16 units.
-const units = (n: number) => "\u{1F989}".repeat(Math.floor(n / 2)) + "x".repeat(n % 2);
+const utf16Units = (n: number) => "\u{1F989}".repeat(Math.floor(n / 2)) + "x".repeat(n % 2);
 
 describe("reading the scope of the default branch (A06)", () => {
   it("accepts 2048 UTF-16 units and rejects 2049, inline and linked", () => {
     for (const files of [(text: string) => ({ "AGENTS.md": scopeDoc(text) }), (text: string) => ({ "AGENTS.md": LINK, "docs/scope.md": `${text}\n` })]) {
-      expect(readProjectScope(project(files(units(2048))).root)).toMatchObject({ status: "present", body: units(2048) });
-      expect(readProjectScope(project(files(units(2049))).root)).toMatchObject({ status: "invalid", reason: expect.stringContaining("2049 characters; the limit is 2048") });
+      expect(readProjectScope(project(files(utf16Units(2048))).root)).toMatchObject({ status: "present", body: utf16Units(2048) });
+      expect(readProjectScope(project(files(utf16Units(2049))).root)).toMatchObject({ status: "invalid", reason: expect.stringContaining("2049 characters; the limit is 2048") });
     }
   });
 
@@ -55,6 +54,12 @@ describe("a proposed scope in the reviewed branch (A07)", () => {
     const res = await p.run(["review"]);
     expect(res).toMatchObject({ exit: 3, result: "SCOPE_OWNER_REQUIRED", dispatched: 0, statuses: [], error: { message: expect.stringContaining(reason) } });
     expect(readProjectScope(p.root)).toMatchObject({ status: "present", body: "Show results." });
+  });
+
+  it("stops when another section makes AGENTS.md too large to read, although the scope text is the same", async () => {
+    const p = project({ "AGENTS.md": scopeDoc("Show results.") });
+    p.commit({ "AGENTS.md": `${scopeDoc("Show results.")}${"x".repeat(128 * 1024)}`, "src/a.ts": "changed\n" }, APPROVED);
+    expect(await p.run(["review"])).toMatchObject({ exit: 3, result: "SCOPE_OWNER_REQUIRED", error: { message: expect.stringContaining("over 128 KiB") } });
   });
 
   it("asks for approval when only the linked file changed, and keeps the old scope in force after it", async () => {

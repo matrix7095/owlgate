@@ -539,7 +539,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
         reservedFindingIds: new Set(["P1"]),
       },
     );
-    // A real problem counts even when the author did not edit that section.
     expect(frozenUntouched.downgraded).toEqual([]);
     expect(frozenUntouched.conclusion.result).toBe("REVISE");
     expect(frozenUntouched.conclusion.findings?.[0]?.severity).toBe("blocker");
@@ -844,7 +843,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(unchanged.output.error?.code).toBe("UNCHANGED_PLAN");
       expect(startCalls.length).toBe(1);
 
-      // The scope becomes readable: the same file needs a new first review, not UNCHANGED_PLAN.
       execFileSync("git", ["update-ref", "refs/remotes/origin/master", "HEAD"], { cwd: repo });
       const rescoped = await runCli(["oracle", "plan", planFile, "--json"], ctx);
       expect(rescoped.output.data).toMatchObject({ result: "REVISE", round: 1 });
@@ -911,7 +909,13 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const oracleItems = (rep.output.data?.["oracleItems"] as Array<Record<string, unknown>>) ?? [];
       expect(oracleItems.some((item) => item["caseId"] === caseId && item["round"] === 2 && item["softLanded"] === true)).toBe(true);
 
+      const publishPolicy = () => {
+        execFileSync("git", ["add", "-f", ".owlgate/policy.yaml"], { cwd: repo });
+        execFileSync("git", ["commit", "-qm", "policy"], { cwd: repo });
+        execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repo });
+      };
       const setOne = await runCli(["config", "set", "oracle.plan_max_rounds", "1", "--scope", "repo", "--json"], ctx);
+      publishPolicy();
       expect(setOne.exitCode).toBe(0);
       expect(resolveOracleConfig(setOne.output.data?.["policy"] as OwlGatePolicy).plan_max_rounds).toBe(1);
       const planFile2 = join(stateDir, "plan-single.md");
@@ -930,6 +934,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       );
 
       await runCli(["config", "set", "oracle.plan_max_rounds", "2", "--scope", "repo", "--json"], ctx);
+      publishPolicy();
       const planFile3 = join(stateDir, "plan-clean.md");
       writeFileSync(planFile3, "# Clean\n## 1. Scope\nV1.\n## 2. Architecture\nV1.\n", "utf8");
       nextMode = "r1_revise";
@@ -1214,7 +1219,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const f1R2Ok = await runCli(["oracle", "plan", f1Plan, "--json"], ctx);
       expect(f1R2Ok.exitCode).toBe(0);
       expect(f1R2Ok.output.data).toEqual(
-        // The unusable round 2 keeps its own record.
         expect.objectContaining({ caseId: f1CaseId, round: 3, result: "APPROVE", softLanded: false }),
       );
       expect(dispatchIdsByMode["f1_r2_approve"]?.length).toBe(1);

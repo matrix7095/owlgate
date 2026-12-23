@@ -8,12 +8,14 @@ An approval was reused while the plan file kept its hash, even after the owner n
 
 ## Decision
 
-- A round stores the scope it was judged under (`project_scope`: status, path, commit and a digest of the text) and, for a plan, a digest of the plan rules on the default branch (`plan_rules`). Every reuse compares them with the current ones: an approved plan, a pending confirmation, a rework, `UNCHANGED_PLAN`, a PASS, an increment, a clean-sync carry, `--sync-only`, plan evidence and arbitration. An unrelated commit on the default branch changes neither digest. Existing checks of ancestry, branch, worktree, snapshot and policy stay in force.
+- A round stores the scope it was judged under (`project_scope`: status, path, commit and a digest of the text) and, for a plan, a digest of the plan rules (`plan_rules`): the round limit, the rubric settings and the repository rubrics of the default branch. The same rules judge the plan, so a branch cannot relax them for itself. Every reuse compares them with the current ones: an approved plan, a pending confirmation, a rework, `UNCHANGED_PLAN`, a PASS, an increment, a clean-sync carry, `--sync-only`, plan evidence and arbitration. An unrelated commit on the default branch changes neither digest. Existing checks of ancestry, branch, worktree, snapshot and policy stay in force.
 - An older round is compared through the scope in its stored prompt. Without that proof the work is judged again. The current text never proves what an old round saw.
-- The scope is read again after the worker answers. If it changed, the verdict is not recorded and no status is published.
+- The scope and the plan rules are read again after the worker answers. If they changed, the verdict is not recorded and no status is published.
+- An approved plan ends when a later version of the same file gets a verdict, also while that version runs again. An interrupted plan round resumes only under the same scope and rules.
+- A finding that was overruled under another scope may be raised again.
 - A rework keeps its case only if the earlier snapshot is intact, at least half of the words in the edited sections remain, earlier owner decisions are unchanged and Oracle answers `same_plan: true`. Otherwise a new case starts with a full first review, and up to three open blockers go along as untrusted context.
-- A new blocker stays a blocker in any section. The round limit applies only to a blocker that Oracle repeats with a valid `prior_id`. `oracle.plan_max_rounds: 1` keeps its single-pass meaning. An advisory rubric alone cannot block a plan: Oracle must correct such an answer.
-- A confirmation needs the exact pending snapshot followed by one matching record. Any other edit leads to a full review.
+- A new blocker stays a blocker in any section. The round limit applies only to a blocker that Oracle itself repeated in that many rounds, linked by `prior_id`; a round that left it out does not count, and one earlier blocker supports one finding. `oracle.plan_max_rounds: 1` keeps its single-pass meaning. An advisory rubric alone cannot block a plan: Oracle must correct such an answer.
+- A confirmation needs the exact pending snapshot followed by one matching record and plain words. A subsection, a code block or any other edit leads to a full review.
 - An Oracle question or an unusable answer in a later round keeps its own round and stays in `status --attention`.
 
 OwlGate compares text. It cannot tell who wrote an owner decision or whether it is still in force, so it says so each time it approves such a plan, and the agent checks it before acting.

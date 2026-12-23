@@ -116,7 +116,6 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
     expect(p.specs[1]).toContain(join(p.box, "cases", r1.caseId, "round-1", "plan-snapshot.md"));
     expect(p.specs.at(-1)).not.toContain("Re-Review Mode");
     expect(p.specs.at(-1)).toContain("Problem P1");
-    // The refusal is stored, so an interrupted restart does not return to the old case.
     expect(p.store((s) => s.getCase(r1.caseId)?.status)).toBe("revise");
   });
 
@@ -152,6 +151,49 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
     expect(await one.ask(V1, P1)).toMatchObject({ exit: 0, result: "APPROVE", round: 1, data: { softLanded: true } });
     const ask = project({ policy: "oracle:\n  plan_max_rounds: 1\n" });
     expect(await ask.ask(V1, askOwner)).toMatchObject({ exit: 3, result: "ASK_OWNER" });
+  });
+
+  it("counts only the rounds in which Oracle raised the blocker, and lets one earlier blocker support one finding", async () => {
+    const three = () => project({ policy: "oracle:\n  plan_max_rounds: 3\n" }), again = { prior_id: "P1" }, V3 = V2.replace("no job", "no background job");
+    const gap = three();
+    await gap.ask(V1, P1);
+    expect(await gap.ask(V2, revise([blocker("P2", "Tests")]))).toMatchObject({ exit: 1, round: 2 });
+    expect(await gap.ask(V3, revise([blocker("P1", "Tests", again)], ["P2"]))).toMatchObject({ exit: 1, result: "REVISE", round: 3 });
+    const steady = three();
+    await steady.ask(V1, P1);
+    expect(await steady.ask(V2, revise([blocker("P1", "Tests", again)]))).toMatchObject({ exit: 1, round: 2 });
+    expect(await steady.ask(V3, revise([blocker("P1", "Tests", again)]))).toMatchObject({ exit: 0, round: 3, data: { softLanded: true } });
+    const shared = project();
+    await shared.ask(V1, P1);
+    expect(await shared.ask(V2, revise([blocker("P1", "Tests", again), blocker("P2", "Tests", again)]))).toMatchObject({ exit: 1, result: "REVISE", round: 2 });
+  });
+
+  it("applies the round limit of the default branch, not of the working tree, and starts over when it changes", async () => {
+    const limit = (n: number) => ({ ".owlgate/policy.yaml": `version: 1\noracle:\n  plan_max_rounds: ${n}\n` });
+    const p = project({ policy: "oracle:\n  plan_max_rounds: 1\n" });
+    p.main(limit(2));
+    expect(await p.ask(V1, P1)).toMatchObject({ exit: 1, result: "REVISE", data: { planMaxRounds: 2 } });
+    p.git("merge", "-q", "--no-edit", "refs/remotes/origin/main");
+    expect(await p.ask(V1, P1)).toMatchObject({ exit: 2, result: "UNCHANGED_PLAN" });
+    p.main({ "docs/x.md": "x\n" });
+    expect(await p.ask(V2, revise([blocker("P1", "Tests", { prior_id: "P1" })]))).toMatchObject({ exit: 0, round: 2 });
+    const q = project();
+    await q.ask(V1, P1);
+    q.main(limit(3));
+    expect(await q.ask(V1, P1)).toMatchObject({ exit: 1, round: 1, dispatched: 1 });
+    q.main(limit(4));
+    expect(await q.ask(V2, P1)).toMatchObject({ exit: 1, round: 1, dispatched: 1 });
+    q.main({ ".owlgate/policy.yaml": "version: 1\noracle:\n  plan_max_rounds: many\n" });
+    expect(await q.ask(V2, APPROVE)).toMatchObject({ exit: 2, result: "POLICY_CONFIG_ERROR", dispatched: 0 });
+  });
+
+  it("ignores a same_plan answer in a first round", async () => {
+    const p = project();
+    const r1 = await p.ask(V1, { ...P1, same_plan: false });
+    expect(await p.ask(V2, APPROVE)).toMatchObject({ exit: 0, round: 2, caseId: r1.caseId });
+    const c = project({ policy: "oracle:\n  confirm_plans: true\n" });
+    const wait = await c.ask(V1, { ...APPROVE, same_plan: false });
+    expect(await c.ask(`${V1}\n## Owner decision\nOwlGate-Confirm: ${wait.caseId}/r1 approve\n> Go ahead.\n`, P1)).toMatchObject({ exit: 0, dispatched: 0 });
   });
 
   it("starts over without the earlier snapshot or when an earlier owner decision was edited", async () => {
@@ -199,11 +241,19 @@ describe("confirmation covers the whole pending plan (A08, A09)", () => {
     ["the plan body changed", SNAP.replace("one line", "two lines")],
     ["the answer comes with new work", `${SNAP}\n## More work\nUpload the logs.\n\n## Owner decision\n`],
   ])("goes to a full review when %s", async (_label, text) => {
+    await fullReview((yes) => text + yes);
+  });
+
+  const fullReview = async (edit: (yes: string) => string) => {
     const { p, id, yes } = await pending();
-    const res = await p.ask(text + yes, APPROVE);
+    const res = await p.ask(edit(yes), APPROVE);
     expect(res).toMatchObject({ exit: 3, result: "CONFIRM", dispatched: 1 });
     expect(res.caseId).not.toBe(id);
     expect(res.trailer).toBeUndefined();
+  };
+
+  it.each([["a subsection", "\n### Extra work\nUpload the logs.\n"], ["a code block", "\n```sh\nupload logs\n```\n"]])("goes to a full review when %s follows the answer", async (_label, extra) => {
+    await fullReview((yes) => `${SNAP}\n## Owner decision\n${yes}${extra}`);
   });
 
   it.each([

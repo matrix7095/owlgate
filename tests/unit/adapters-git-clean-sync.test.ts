@@ -119,7 +119,6 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(cloneDir, ["checkout", "feat/work"]);
     const hit = record(() => evaluateLocalReviewGate({ repoRoot: cloneDir, event: "push", v1DbPath: dbPath, env }));
     expect(hit.result.reason).toBe("head_reviewed");
-    // Three reads for the policy and plan rules, then three for the scope that the PASS must still match.
     expect(hit.calls).toHaveLength(6);
     expect(hit.calls[0]).toContain("for-each-ref");
     expect(hit.calls[1]).toContain("ls-tree");

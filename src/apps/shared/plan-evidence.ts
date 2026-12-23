@@ -2,15 +2,15 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
 import { runGitRaw } from "../../adapters/git/index.js";
-import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
+import { decodeRoundOutcome, isJudgedPlan } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
 import { parseProjectScope } from "../../kernel/project-scope.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
 import { isRenamedWorktreeLineage } from "./clean-sync.js";
-import { judgedUnderScope, planRulesKey, readPlanSnapshot, readProjectScope } from "./project-scope.js";
+import { judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
 
 const glob = new PicomatchGlobMatcher();
-type Ledger = Pick<StorePort, "getCase" | "getRound" | "listCases">;
+type Ledger = Pick<StorePort, "getCase" | "getRound" | "listCases" | "listRounds">;
 type Guard = { kind: "required"; policySha: string; baseSha: string; headSha: string; patterns: readonly string[] };
 export type PlanGate = Guard | { kind: "off" | "clear" | "unknown" } | { kind: "owner"; reason?: string };
 export const PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review.";
@@ -148,11 +148,13 @@ export interface PlanIdentity {
 /** True while the round that approved `plan` still has its snapshot, its scope and its plan rules, and no later version of the same file was judged. */
 export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord): boolean {
   const round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot);
+  const path = plan.planPath && normalizeWorktreePath(plan.planPath), approvedAt = Date.parse(round?.endedAt ?? "");
   return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" &&
     readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) &&
-    (!outcome.planRules || outcome.planRules === planRulesKey(input.repoRoot, scope, input.env)) &&
-    !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath, limit: 20 }).some((other) =>
-      other.caseId !== plan.caseId && other.planPath === plan.planPath && other.updatedAt > plan.updatedAt && ["approve", "revise", "human"].includes(other.status));
+    (!outcome.planRules || outcome.planRules === readPlanRules(input.repoRoot, scope, input.env).key) &&
+    !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) =>
+      other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path &&
+      db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
 }
 
 function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {

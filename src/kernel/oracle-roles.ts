@@ -186,11 +186,23 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
 const continuesBlocker = (f: OraclePlanFinding, resolvedIds: readonly string[] | undefined, isOpen: (id: string) => boolean): string | null =>
   f.prior_id && !resolvedIds?.includes(f.prior_id) && isOpen(f.prior_id) ? f.prior_id : null;
 
-/** True when every blocker is a known open problem that Oracle raised in `planMaxRounds` judged rounds. A new blocker counts as one. */
-export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly openSince: ReadonlyMap<string, number>; readonly judgedRounds: readonly number[]; readonly planMaxRounds: number }): boolean {
+const OUTSTANDING_NOTE = " [outstanding prior blocker not listed in resolved_prior_ids]";
+type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; readonly claim?: unknown; readonly prior_id?: unknown };
+
+/**
+ * True when Oracle itself raised every blocker in `planMaxRounds` rounds, followed back through `prior_id`. A round that left the blocker
+ * out does not count, and one earlier blocker supports only one finding. `earlier` holds the findings of the judged rounds, oldest first.
+ */
+export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly openIds: ReadonlySet<string>; readonly earlier: readonly (readonly RaisedFinding[])[]; readonly planMaxRounds: number }): boolean {
+  const claimed = new Set<string>(), raised = (f: RaisedFinding) => f.severity === "blocker" && !String(f.claim).endsWith(OUTSTANDING_NOTE);
   return (conclusion.findings ?? []).filter((f) => f.severity === "blocker").every((f) => {
-    const prior = continuesBlocker(f, conclusion.resolved_prior_ids, (id) => input.openSince.has(id));
-    return 1 + (prior ? input.judgedRounds.filter((round) => round >= input.openSince.get(prior)!).length : 0) >= input.planMaxRounds;
+    let prior: unknown = continuesBlocker(f, conclusion.resolved_prior_ids, (id) => input.openIds.has(id)), rounds = raised(f) ? 1 : 0;
+    if (typeof prior === "string") { if (claimed.has(prior)) prior = null; else claimed.add(prior); }
+    for (const findings of input.earlier.toReversed()) {
+      const link = prior ? findings.find((g) => g.id === prior && raised(g)) : undefined;
+      if (link) { rounds += 1; prior = link.prior_id; }
+    }
+    return rounds >= input.planMaxRounds;
   });
 }
 
@@ -223,7 +235,7 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
   if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion, downgraded: [], rekeyedIds: [] };
   const effectiveFindings = restoreUnresolvedBlockers(
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
-    (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim} [outstanding prior blocker not listed in resolved_prior_ids]`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
+    (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
   );
   const result = conclusion.result === "ASK_OWNER" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";
   return { conclusion: { ...conclusion, result, findings: effectiveFindings }, downgraded, rekeyedIds };

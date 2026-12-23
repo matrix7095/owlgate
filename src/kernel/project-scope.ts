@@ -4,7 +4,7 @@ export const MAX_SCOPE_FILE_BYTES = 128 * 1024;
 const MAX_SCOPE_CHARS = 2048;
 
 export type ScopeFile = { readonly text: string } | { readonly problem: "absent" | "too_large" | "not_a_file" | "unreadable" };
-/** `basis` holds the text that decided the status, so two readings can be compared without their commit. */
+/** `basis` holds the status and the text that decided it, so two readings can be compared without their commit. */
 export type ParsedScope = { readonly basis: string } & (
   | { readonly status: "present"; readonly path: string; readonly body: string }
   | { readonly status: "missing" }
@@ -19,7 +19,7 @@ const isPlainMarkdownPath = (path: string): boolean =>
 export function parseProjectScope(read: (path: string) => ScopeFile): ParsedScope & { readonly linked?: string } {
   let path = "AGENTS.md", linked: string | undefined;
   const seen: string[] = [];
-  const done = <T extends object>(outcome: T) => ({ ...outcome, basis: JSON.stringify([path, ...seen]), ...(linked ? { linked } : {}) });
+  const done = <T extends { readonly status: string }>(outcome: T) => ({ ...outcome, basis: JSON.stringify([outcome.status, path, ...seen]), ...(linked ? { linked } : {}) });
   const invalid = (reason: string) => done({ status: "invalid" as const, reason });
   const broken = (problem: "absent" | "too_large" | "not_a_file" | "unreadable") => problem === "unreadable"
     ? done({ status: "unavailable" as const, reason: `${path} cannot be read from the local Git objects` })

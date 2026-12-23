@@ -154,6 +154,9 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
   };
 }
 
+/** True for a plan round with a verdict. A question, an unusable answer, a failure or an abandoned rework judged nothing. */
+export const isJudgedPlan = (outcome: RoundOutcome | null): outcome is RoundOutcome => Boolean(outcome?.planHash) && outcome?.samePlan !== false;
+
 /** Rewrites a round that waited for the owner as an approved one. Every other stored key and the key order stay the same. */
 export function encodeConfirmedPlan(pending: string, input: { readonly planHash: string; readonly from: string }): string {
   const stored = parseStored(pending) ?? {};

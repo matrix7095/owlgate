@@ -12,6 +12,7 @@ import { buildReviewerSpec } from "../../src/kernel/roles.js";
 import { normalizeRepoPath } from "../../src/kernel/utils.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
+import { seedJudgedRound } from "../helpers/judged-round.js";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 const headings = (md: string) => parsePlanMarkdownSections(md).map((s) => s.heading);
@@ -101,6 +102,7 @@ describe("finding paths", () => {
             acceptanceCriteria: null, status: "overruled", dispute: "Intended", rulingReason: "Not a bug",
           });
         }
+        seedJudgedRound(store, cwd, "rev-old");
       } finally { store.close(); }
       const specs: string[] = [];
       const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };

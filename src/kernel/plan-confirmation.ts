@@ -12,7 +12,7 @@ export const ownerDecisions = (plan: string): string =>
 
 /**
  * Compares a plan file with the exact snapshot that waits for the owner. `changed`: earlier text was edited, or more than
- * one answer was added, so the plan needs a full review. `confirmed`: one approval of this case and round was appended, with the
+ * one plain answer was added, so the plan needs a full review. `confirmed`: one approval of this case and round was appended, with the
  * owner's own words. `waiting`: the plan is the same and nothing valid was added.
  */
 export function confirmationState(snapshot: string, plan: string, pending: { readonly caseId: string; readonly round: number }): "confirmed" | "waiting" | "changed" {
@@ -24,11 +24,12 @@ export function confirmationState(snapshot: string, plan: string, pending: { rea
     const inFence = fence !== null, added = i >= before.length;
     fence = stepMarkdownFence(fence, line);
     if (added && line.trim() && !decisionLevel && !/^#{1,6}\s/.test(line)) return "changed";
-    if (inFence || fence) continue;
+    if (inFence || fence) { other ||= added; continue; }
     const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (heading) {
       const level = heading[1]!.length;
       if (normalizePlanSectionHeading(heading[2]!) === DECISION) decisionLevel = level;
+      else if (added) return "changed";
       else if (level <= decisionLevel) decisionLevel = 0;
       if (added && !decisionLevel) return "changed";
       if (records.length && !words) return "waiting";

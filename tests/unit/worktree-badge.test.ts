@@ -953,7 +953,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const storeCheck2 = new SqliteV1Store(dbPath);
       try {
         const savedPlanCase = storeCheck2.getCase(planCaseId);
-        // The open question belongs to round 2 and stays visible; it is not turned back into "revise".
         expect(savedPlanCase).toMatchObject({ status: "human", round: 2 });
         expect(storeCheck2.getRound(planCaseId, 2)?.result).toContain("reviewer_question");
         expect(await reconcileWorktreeBadges(storeCheck2, orca, { nowMs: Date.now() + 60_000 })).toBe(0);
