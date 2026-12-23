@@ -129,7 +129,6 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     warnings.push(`The Project Scope is unchecked: ${scope.reason}. For a new repository, draft the scope in the root AGENTS.md with your agent and push the default branch.`);
   }
   return okOutput("init", {
-    // init no longer writes a policy file. `policyCreated` stays for callers that read it.
     repoRoot, defaultBranch, policyPath, policyCreated: false, prePushHook: hook, forgeKind: forgeRes.forge.kind, scope,
   }, warnings);
 }

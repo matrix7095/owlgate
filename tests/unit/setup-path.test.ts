@@ -26,7 +26,7 @@ function project(files: Record<string, string> = {}, origin: string | null = "ma
   const snapshot = () => {
     const walk = (path: string): string[] => existsSync(path) ? readdirSync(path, { withFileTypes: true }).flatMap((e) => {
       const p = join(path, e.name);
-      return e.isDirectory() ? (e.name === "objects" ? [] : walk(p)) : e.name === "index" ? [] : [`${p}:${statSync(p).mode}:${readFileSync(p, "base64")}`];
+      return e.isDirectory() ? (e.name === "objects" ? [] : walk(p)) : e.name === "index" ? [] : [[p, statSync(p).mode, readFileSync(p, "base64")].join("\0")];
     }) : [];
     return walk(dir).sort();
   };
@@ -93,7 +93,7 @@ describe("init writes the hook and no policy file (C03)", () => {
     const res = await p.cli("init");
     expect(res.exitCode).toBe(0);
     expect(res.output.data).toMatchObject({ policyPath: join(p.dir, ".owlgate/policy.yaml"), policyCreated: false, scope: { status: files["AGENTS.md"] ? "present" : "missing" } });
-    expect(p.snapshot().filter((f) => !before.includes(f)).map((f) => f.split(":")[0])).toEqual(hadHook ? [] : [hookPath(p.dir)]);
+    expect(p.snapshot().filter((f) => !before.includes(f)).map((f) => f.split("\0")[0])).toEqual(hadHook ? [] : [hookPath(p.dir)]);
     expect(before.filter((f) => !p.snapshot().includes(f))).toEqual([]);
     expect(effective()).toEqual(policyBefore);
     expect(p.status()).toBe("");
