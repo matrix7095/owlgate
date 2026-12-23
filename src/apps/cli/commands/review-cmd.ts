@@ -434,8 +434,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       store, repoRoot, repo, branch, worktreePath, baseSha, headSha, hasExplicitBase, reusableCase?.caseId ?? null, changedPathSet,
       (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
-    const passed = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch, worktreePath, status: "pass" })?.lastReviewedSha;
-    const passedSha = passed && passed !== headSha && isCommitAncestor(repoRoot, passed, headSha) ? passed : null;
+    const passedSha = store.listCases({ role: "reviewer", kind: "review", repo, worktreePath, status: "pass", limit: 10 })
+      .find((c) => c.lastReviewedSha && c.lastReviewedSha !== headSha && isCommitAncestor(repoRoot, c.lastReviewedSha, headSha))?.lastReviewedSha ?? null;
     const named = proof ? proof.plan : findNamedPlan(identity, store, baseSha, headSha, passedSha);
     const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;

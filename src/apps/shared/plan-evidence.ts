@@ -181,12 +181,13 @@ function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
 /**
  * The plan named by the newest commit in `baseSha..headSha` that names one, without the commits already in `passedSha`.
  * Undefined when no commit names a plan. Null when the named plan does not hold: another plan would be the wrong one.
- * A hint for the reviewer, never evidence for a required plan.
+ * A hint for the reviewer, never evidence for a required plan. So the line may stand in any paragraph:
+ * Git reads trailers only in the last one, and authors often add a separate Co-Authored-By paragraph.
  */
 export function findNamedPlan(input: PlanIdentity, db: Ledger, baseSha: string, headSha: string, passedSha: string | null): CaseRecord | null | undefined {
   try {
-    const id = git(input.repoRoot, "log", "--no-show-signature", "--format=%(trailers:key=OwlGate-Plan,valueonly,separator=%x2C)", `${baseSha}..${headSha}`, ...(passedSha ? [`^${passedSha}`] : []), "--")
-      .split("\n").map((line) => line.trim()).find((line) => PLAN_ID.test(line));
+    const messages = git(input.repoRoot, "log", "--no-show-signature", "--format=%B", `${baseSha}..${headSha}`, ...(passedSha ? [`^${passedSha}`] : []), "--");
+    const id = /^OwlGate-Plan:[ \t]*(plan-[0-9a-f]{8})\s*$/m.exec(messages)?.[1];
     return id ? approvedPlan(input, db, headSha, id)?.plan ?? null : undefined;
   } catch { return undefined; }
 }

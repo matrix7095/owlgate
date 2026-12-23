@@ -22,7 +22,7 @@ The owner may let the agent release a scope change. After the owner agrees in th
 
 ## Amendment: the named plan comes first where none is required
 
-Without a required plan, the review took the latest approved plan of the branch. An author who had the next plan approved before the current commit was reviewed got the wrong plan, its watchpoints and its hash on the review case. The review now looks for the `OwlGate-Plan` trailer first, in the commits of the range that have not passed review. The newest one wins. It must be an approved plan of the same worktree and branch lineage that still holds. When it is not, no plan is attached, because another plan would be the wrong one. Commits without a trailer keep the latest approved plan.
+Without a required plan, the review took the latest approved plan of the branch. An author who had the next plan approved before the current commit was reviewed got the wrong plan, its watchpoints and its hash on the review case. The review now looks for the `OwlGate-Plan` line first, in the commits of the range that have not passed review. The newest one wins. The line counts in any paragraph: Git reads trailers only in the last one, and many commits have a separate `Co-Authored-By` paragraph after it. A required plan still needs a real trailer. It must be an approved plan of the same worktree and branch lineage that still holds. When it is not, no plan is attached, because another plan would be the wrong one. Commits without the line keep the latest approved plan.
 
 The named plan is a hint for the reviewer. It creates no plan evidence, no stop and no permission, and it never satisfies a required plan.
 

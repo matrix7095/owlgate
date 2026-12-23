@@ -7,6 +7,7 @@ const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 
 const APPROVE = verdict("APPROVE");
+const BLOCK = { verdict: "BLOCK", findings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "Loses data.", evidence: "e", repro: null, acceptance_criteria: "a", prior_id: null }] };
 const textOf = (name: string) => planText(`Change the ${name} log line.`, `Run the ${name} tests.`);
 
 /** Two approved plans in separate files. B is the newer one. */
@@ -22,8 +23,8 @@ async function twoPlans(opts?: Parameters<typeof planProject>[1]) {
   };
   const a = await approve("a"), b = await approve("b");
   expect(a.caseId).not.toBe(b.caseId);
-  const attached = async () => {
-    const res = await p.run(["review"]);
+  const attached = async (...flags: string[]) => {
+    const res = await p.run(["review", ...flags]);
     expect(res).toMatchObject({ exit: 0, result: "PASS", dispatched: 1 });
     const spec = p.specs.at(-1)!, stored = p.store((s) => s.getCase(res.caseId))!;
     const inSpec = [a, b].filter((plan) => spec.includes(join("cases", plan.caseId))).map((plan) => plan.caseId);
@@ -31,7 +32,7 @@ async function twoPlans(opts?: Parameters<typeof planProject>[1]) {
     expect(inCase).toEqual(inSpec);
     return inSpec;
   };
-  return { p, a, b, attached };
+  return { p, a, b, approve, attached };
 }
 
 describe("review attaches the plan that the commits name", () => {
@@ -49,7 +50,13 @@ describe("review attaches the plan that the commits name", () => {
     expect(await attached()).toEqual([a.caseId]);
   });
 
-  it.each([["no trailer", undefined], ["a malformed value", "OwlGate-Plan: latest"]])("keeps the latest approved plan with %s", async (_name, trailer) => {
+  it("finds the plan line when another paragraph follows it", async () => {
+    const { p, a, attached } = await twoPlans();
+    p.commit({ "src/a.ts": "changed\n" }, `${a.trailer}\n\nCo-Authored-By: Agent <agent@example.com>`);
+    expect(await attached()).toEqual([a.caseId]);
+  });
+
+  it.each([["no plan line", undefined], ["a malformed value", "OwlGate-Plan: latest"], ["a plan mentioned in a sentence", "Follows OwlGate-Plan: plan-00000000 in part."]])("keeps the latest approved plan with %s", async (_name, trailer) => {
     const { p, b, attached } = await twoPlans();
     p.commit({ "src/a.ts": "changed\n" }, trailer);
     expect(await attached()).toEqual([b.caseId]);
@@ -85,10 +92,38 @@ describe("review attaches the plan that the commits name", () => {
     expect(await attached()).toEqual([b.caseId]);
   });
 
+  it("keeps the named plan in a forced review of a passed commit", async () => {
+    const { p, a, attached } = await twoPlans();
+    p.commit({ "src/a.ts": "one\n" }, a.trailer);
+    expect(await attached()).toEqual([a.caseId]);
+    expect(await attached("--force")).toEqual([a.caseId]);
+  });
+
+  it("does not carry the plan of passed commits over a branch rename", async () => {
+    const { p, a, approve } = await twoPlans();
+    p.commit({ "src/a.ts": "one\n" }, a.trailer);
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, result: "PASS" });
+    p.git("branch", "-m", "renamed");
+    const c = await approve("c");
+    const planOf = (caseId: string) => p.store((s) => s.getCase(caseId))!.planPath;
+    p.commit({ "src/a.ts": "two\n" });
+    p.state.review = BLOCK;
+    const blocked = await p.run(["review"]);
+    expect(blocked).toMatchObject({ exit: 1, result: "BLOCK" });
+    expect(planOf(blocked.caseId)).toBe(c.file);
+    p.state.review = { resolved_prior_ids: ["F1"] };
+    p.commit({ "src/a.ts": "three\n" });
+    const fixed = await p.run(["review"]);
+    expect(fixed).toMatchObject({ exit: 0, result: "PASS" });
+    expect(planOf(fixed.caseId)).toBe(c.file);
+    expect(p.specs.at(-1)).toContain(join("cases", c.caseId));
+    expect(p.specs.at(-1)).not.toContain(join("cases", a.caseId));
+  });
+
   it("keeps the named plan while the author fixes blockers", async () => {
     const { p, a, attached } = await twoPlans();
     p.commit({ "src/a.ts": "one\n" }, a.trailer);
-    p.state.review = { verdict: "BLOCK", findings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "Loses data.", evidence: "e", repro: null, acceptance_criteria: "a", prior_id: null }] };
+    p.state.review = BLOCK;
     expect(await p.run(["review"])).toMatchObject({ exit: 1, result: "BLOCK" });
     p.state.review = { resolved_prior_ids: ["F1"] };
     p.commit({ "src/a.ts": "two\n" });
