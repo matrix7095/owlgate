@@ -127,7 +127,7 @@ export const buildWorkerReadArgs = (req: OrcaWorkerReadRequest): string[] => [
 
 export const buildCheckMessagesArgs = (req: OrcaCheckMessagesRequest): string[] => [
   "orchestration", "check", ...(req.environment ? ["--environment", req.environment] : []),
-  ...(req.peek || req.waitForDone ? ["--peek"] : []),
+  ...(req.peek || req.waitForDone ? ["--peek", "--full"] : []),
   ...(req.waitForDone ? ["--wait", "--types", "worker_done", "--timeout-ms", String(req.waitForDone.timeoutMs)] : []),
   "--run", req.runId, ...(req.terminal ? ["--terminal", req.terminal] : []), "--json",
 ];
