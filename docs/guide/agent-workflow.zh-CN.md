@@ -16,7 +16,7 @@ owlgate quotas --json
 owlgate policy test --explain --json
 ~~~
 
-在设置的「策略」页核对 Oracle 和 Reviewer 的候选顺序。如果没有可用模型，先检查客户端登录和额度，再决定是否调整配置。只在仓库负责人授权后运行 `owlgate init`，它会写入推送前提醒。参见[接入一个项目](#接入一个项目)。
+在设置的「策略」页核对 Oracle 和 Reviewer 的候选顺序。如果没有可用模型，先检查客户端登录和额度，再决定是否调整配置。只在仓库负责人授权后运行 `owlgate init`，它会写入推送前提醒。参见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
 下文路径以 OwlGate 源码仓库为例。在其他项目使用时，把示例复制到仓库外，换成实际改动和路径。在 Orca 会话里按工作阶段分别执行。以下命令可以派发 Agent 并记录结果。
 

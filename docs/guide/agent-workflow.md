@@ -16,7 +16,7 @@ owlgate quotas --json
 owlgate policy test --explain --json
 ~~~
 
-In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](#set-up-a-project).
+In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
 
 The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
 
