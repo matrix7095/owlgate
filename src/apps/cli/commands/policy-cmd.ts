@@ -343,6 +343,8 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         : null;
       const pendingConfirmation = c.kind === "plan" && c.status === "human" && outcome?.confirmPending === true;
       if (pendingConfirmation) status = "confirm";
+      const stopped = c.kind === "plan" && outcome?.effectiveResult === "NO_CHANGE" && (!byId || c.status === "decided") ? outcome : null;
+      if (stopped) status = "no_change";
       const headSha = r?.headSha ?? c.lastReviewedSha;
       const riskDetails = outcome?.risk;
       const riskWarnings = riskDetails ? riskDetails.matches.filter((m) => m.reviewMode === "warn") : [];
@@ -354,6 +356,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}),
         ...(skipped ? { policySkip: outcome.policySkip } : {}),
         ...(pendingConfirmation ? { oracleResult: outcome.result, softLanded: outcome.softLanded } : {}),
+        ...(stopped ? { stopReason: stopped.summary, revisitWhen: stopped.revisitWhen } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(riskDetails ? {
           risk: riskDetails.tier, reviewBlocking: riskDetails.reviewBlocking,
@@ -368,7 +371,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       const history = byId && r?.endedAt && r.orcaDispatchId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(r.orcaDispatchId)
         ? ["orca", ...buildWorkerReadArgs({ dispatchId: r.orcaDispatchId, source: "auto", limit: 40 })].join(" ")
         : null;
-      const current = status !== c.status ? ` | Current case: ${c.status}` : "";
+      const current = status !== c.status && !stopped ? ` | Current case: ${c.status}` : "";
       const summary = buildHumanSummary(payload) + current + (pendingConfirmation ? ` | ${oracleVerdictLabel(outcome.result, outcome.softLanded)}, waiting for the owner's plan confirmation` : "");
       const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
       const riskLines = riskDetails
@@ -380,6 +383,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       return withWhyText(okOutput("why", { ...payload, summary, ...(history ? { workerReadCommand: history } : {}) }, warnList), [
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
+        ...(stopped ? [`Stopped: ${stopped.summary ?? "no reason recorded"}`, `Look again when: ${stopped.revisitWhen ?? "not recorded"}`] : []),
         ...(isPlainRecord(payload["planEvidence"]) ? [`Plan: ${String(payload["planEvidence"]["caseId"])} · policy ${String(payload["planEvidence"]["policySha"])}`] : []),
         ...(reviewScope ? [`Review request: ${reviewScope.forced ? "--force, " : ""}${reviewScope.baseSource === "explicit" ? "--base" : reviewScope.baseSource === "pr" ? "--pr" : "default base"}${reviewScope.earlierCaseId ? ", earlier PASS " + reviewScope.earlierCaseId : ""}`] : []),
         ...riskLines,

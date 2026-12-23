@@ -249,18 +249,20 @@ describe("oracle plan with confirm_plans", () => {
     expect(p.specs).toHaveLength(dispatched);
   });
 
-  it("dispatches Oracle again for a wait stored in the pre-CONFIRM format", async () => {
+  it.each([["with", 0], ["without", 1]])("reads a wait stored in the pre-CONFIRM format %s a provable scope", async (_label, again) => {
     const p = project();
     const id = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
     const store = new SqliteV1Store(p.ctx.v1DbPath);
     try {
       const r = store.getRound(id, 1)!;
-      store.upsertRound({ ...r, result: JSON.stringify({ ...JSON.parse(r.result!), effective_result: "ASK_OWNER", confirm_pending: true, owner_question_kind: "confirm_plan" }) });
+      store.upsertRound({ ...r, result: JSON.stringify({ ...JSON.parse(r.result!), ...(again ? { project_scope: { key: "other" } } : {}), effective_result: "ASK_OWNER", confirm_pending: true, owner_question_kind: "confirm_plan" }) });
     } finally { store.close(); }
+    const brief = await p.cli("status", "--short", "--all");
+    expect(brief.output.data?.["worktrees"]).toEqual([expect.objectContaining({ state: "human", next: expect.stringContaining("Confirm the plan") })]);
     const dispatched = p.specs.length;
     const res = await p.cli("oracle", "plan", p.plan);
     expect(res.output.data?.["result"]).toBe("CONFIRM");
-    expect(p.specs).toHaveLength(dispatched + 1);
+    expect(p.specs).toHaveLength(dispatched + again);
   });
 
   it("rejects a stale approval after the plan body changes", async () => {

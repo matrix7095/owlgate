@@ -106,7 +106,7 @@ it("serializes matching plans and only recovers the same pinned plan and success
   const plan = { ...first, caseId: "plan-12345678", role: "oracle" as const, kind: "plan" as const,
     planPath: join(stateDir, "plan.md"), planHash: "hash", lastReviewedSha: headSha, baseSha: null };
   const source = { ...round, caseId: plan.caseId };
-  const current = { ...plan, caseId: "plan-22222222", updatedAt: new Date(Date.now() + 1000).toISOString() };
+  const current = { ...plan, caseId: "plan-22222222", updatedAt: new Date(Date.now() + 60_000).toISOString() };
   const before = new SqliteV1Store(path);
   before.beginRunningCase(plan);
   before.upsertRound(source);

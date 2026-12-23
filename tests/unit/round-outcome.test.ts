@@ -24,6 +24,8 @@ describe("round outcome", () => {
     ["plan", plan, { result: "REVISE", effectiveResult: "REVISE", planHash: "h1", planMaxRounds: 2, softLanded: false, confirmPending: false }],
     ["soft-landed plan", { ...plan, effective_result: "APPROVE", soft_landed: true }, { result: "REVISE", effectiveResult: "APPROVE", softLanded: true }],
     ["plan waiting for the owner", { ...plan, result: "APPROVE", effective_result: "CONFIRM", plan_rules: "r", project_scope: { status: "present", path: "AGENTS.md", sha, key: "k" } }, { result: "APPROVE", effectiveResult: "CONFIRM", confirmPending: true, planRules: "r", projectScope: { key: "k" }, samePlan: null }],
+    ["stopped plan", { ...plan, result: "NO_CHANGE", findings: [], revisit_when: "New caller.", project_source: { origin: "git.example.com/a/b", common_dir: "/r/.git" } },
+      { result: "NO_CHANGE", effectiveResult: "NO_CHANGE", revisitWhen: "New caller.", projectSource: { origin: "git.example.com/a/b", common_dir: "/r/.git" }, confirmPending: false }],
     ["decision", { kind: "decide", result: "DECIDE", option_id: "a", rationale: "r" }, { effectiveResult: "DECIDE", optionId: "a", rationale: "r" }],
     ["escalated decision", { kind: "decide", result: "DECIDE", option_id: "a", effective_result: "ESCALATE_HUMAN", escalated_reason: "low" }, { result: "DECIDE", effectiveResult: "ESCALATE_HUMAN", escalatedReason: "low" }],
     ["blocked decision", { kind: "decide", result: "ESCALATE_HUMAN", rationale: "r", blocked_by: "l2_risk", matched_rule_ids: [] }, { effectiveResult: "ESCALATE_HUMAN", risk: null }],

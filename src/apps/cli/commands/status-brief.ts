@@ -16,17 +16,18 @@ import { whyCommand } from "./review-output.js";
 
 function summarize(p: WorktreePipelineView, current: string) {
   const attention = resolvePipelineAttention(p);
-  const state = attention?.verdict ?? p.state;
+  const group = attention?.verdict ?? p.state;
   const step = attention ? attention.step : latestCaseSteps(p).find((s) => {
-    if (state === "blocked") return s.verdict === "block" || s.verdict === "revise";
-    if (state === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
-    return s.verdict === state;
+    if (group === "blocked") return s.verdict === "block" || s.verdict === "revise";
+    if (group === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
+    return s.verdict === group;
   });
+  const state = group !== "pass" || !step ? group : step.kind === "plan" && step.conclusion === "NO_CHANGE" ? "no_change" : step.verdict;
   return {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),
     ...(step?.unconfirmedSince ? { unconfirmedSince: step.unconfirmedSince } : {}),
-    state: state === "pass" && step ? step.verdict : state,
+    state,
     caseId: step?.caseId ?? null, kind: step?.kind ?? null, round: step?.round ?? null,
     headSha: step?.trigger.headSha ?? null, needsAttention: needsAttention(p),
     ...(step?.risk ? { risk: step.risk } : {}),
@@ -48,6 +49,7 @@ function nextAction(state: string, step?: PipelineStepView): string | null {
     if (step?.kind === "plan" && step.conclusion === "ASK_OWNER") return "Review the options and decide in the original conversation.";
     return "Review the request in Orca.";
   }
+  if (state === "no_change") return `Stopped: ${step?.summary ?? "no reason recorded"} Look again when: ${step?.revisitWhen ?? "not recorded"}`;
   if (state === "blocked") return step?.kind === "plan" ? "Revise the plan and rerun Oracle." : "Resolve the blockers before another review.";
   return null;
 }

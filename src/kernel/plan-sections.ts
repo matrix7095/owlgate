@@ -91,6 +91,15 @@ export function computePlanSectionDiff(prevPlan: string, currPlan: string, maxCh
 const words = (text: string): readonly string[] =>
   text.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}_]+/gu) ?? [];
 
+const HAN_PAIR_OR_WORD = /(?=([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2}))|[^\P{L}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}][\p{L}\p{N}_]{2,}/gu;
+
+/** How much of their vocabulary two texts share, from 0 to 1. Each word counts once; Chinese and Japanese text counts by character pairs. */
+export function wordOverlap(a: string, b: string): number {
+  const bag = (text: string) => new Set([...text.toLowerCase().matchAll(HAN_PAIR_OR_WORD)].map((m) => m[1] ?? m[0]));
+  const left = bag(a), right = bag(b);
+  return left.size && right.size ? (2 * [...left].filter((w) => right.has(w)).length) / (left.size + right.size) : 0;
+}
+
 /** The share of words in the edited or removed sections that is still in the new version. 1 when only new text was added. */
 export function planWordsKept(prevPlan: string, currPlan: string): number {
   const prev = parsePlanMarkdownSections(prevPlan), curr = parsePlanMarkdownSections(currPlan);

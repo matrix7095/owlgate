@@ -145,6 +145,19 @@ export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: str
   return `local/${fallbackName}`;
 }
 
+const DEFAULT_PORTS: Readonly<Record<string, string>> = { "https:": "443", "http:": "80", "ssh:": "22", "git:": "9418" };
+
+/** `host[:port]/full/path` of a remote, without user, password and query. Null for a local path or anything else that names no host. */
+export function remoteIdentity(remoteUrl: string | null): string | null {
+  const raw = remoteUrl?.trim() ?? "", scp = raw.includes("://") ? null : /^(?:[^@/\\]+@)?([^:/\\@]{2,}):(?!\\)(.+)$/.exec(raw);
+  try {
+    const url = new URL(scp ? `ssh://${scp[1]}/${scp[2]!.replace(/^\/+/, "")}` : raw);
+    const path = url.pathname.replace(/\/{2,}/g, "/").replace(/\/+$/, "").replace(/\.git$/, "");
+    if (!Object.hasOwn(DEFAULT_PORTS, url.protocol) || !url.hostname || path.length < 2) return null;
+    return `${url.hostname.toLowerCase()}${url.port && url.port !== DEFAULT_PORTS[url.protocol] ? `:${url.port}` : ""}${path}`;
+  } catch { return null; }
+}
+
 const resolvePrePushHook = (repoRoot: string): string =>
   resolve(repoRoot, execFileSync("git", ["rev-parse", "--git-path", "hooks/pre-push"], {
     cwd: repoRoot, encoding: "utf8", timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],

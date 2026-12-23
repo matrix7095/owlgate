@@ -83,7 +83,7 @@ Teams can [require plan evidence on selected paths](./agent-workflow.md#required
 
 Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](../../skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
 
-Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
+Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `NO_CHANGE`, stop: the plan is not worth doing, and the answer says why and when to look again. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
 
 ![Plan review answers. APPROVE lets the agent start, REVISE sends back blockers, ASK_OWNER asks the owner to choose and CONFIRM waits for the owner's approval.](../media/plan-results.png)
 
@@ -142,7 +142,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | Publish a missing status for a verified PASS on this exact clean commit and base. Never starts a review. |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Only with explicit authorization, skip review for this commit (`owlgate/review = success`, description prefixed with `User skipped:`) |
-| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE` / `ASK_OWNER` / `CONFIRM`); approved plan hash is attached to Reviewer specs |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE` / `NO_CHANGE` / `ASK_OWNER` / `CONFIRM`); approved plan hash is attached to Reviewer specs |
 | `owlgate oracle decide <file>` | Compare reversible options while delegated. Returns `DECIDE` or requests human input. |
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
@@ -164,7 +164,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 
 ### Unified Exit Codes
 
-`0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
+`0` success · `1` `BLOCK` / `REVISE` / `NO_CHANGE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
 
 `owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
 
