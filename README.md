@@ -46,7 +46,7 @@ owlgate guidance install
 Pinned release:
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.0.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.1.tar.gz
 ```
 
 ## Learn more
