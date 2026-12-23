@@ -497,6 +497,9 @@ export async function waitForTerminalTurnIdle(
   }
 }
 
+/** Orca reminds the caller two seconds or more after the mail arrives. The rest of that time is for the collecting command (ADR 0013). */
+const MAX_CHECK_BEFORE_COLLECT_MS = 1_300;
+
 export async function drainOwnedRunInbox(
   orca: OrcaPort,
   input: { readonly runId: string | undefined; readonly fromTerminal: string | undefined; readonly ownedDispatchIds: ReadonlySet<string>; readonly repeekDelayMs?: number; readonly onForeignConsumed?: (messageIds: readonly string[], runId: string) => void },
@@ -510,10 +513,11 @@ export async function drainOwnedRunInbox(
       const started = Date.now();
       const peek = await orca.checkMessages!({ runId, terminal, peek: true });
       if (!peek.ok || peek.messages.length === 0 || !peek.messages.every(isOwned)) break;
-      if (orca.readInbox) {
-        const history = await orca.readInbox(`run:${runId}`);
+      const timed = peek.messages.every((m) => m.deliveredAt !== undefined);
+      if (timed || orca.readInbox) {
+        const history = timed ? peek.messages : await orca.readInbox(`run:${runId}`);
         const undelivered = new Set(history.filter((m) => m.deliveredAt === null && isOwned(m)).map((m) => m.id));
-        if (Date.now() - started >= 900 || !peek.messages.every((m) => undelivered.has(m.id))) break;
+        if (Date.now() - started >= MAX_CHECK_BEFORE_COLLECT_MS || !peek.messages.every((m) => undelivered.has(m.id))) break;
       }
       const consumed = await orca.checkMessages!({ runId, terminal, peek: false });
       if (!consumed.ok) break;
