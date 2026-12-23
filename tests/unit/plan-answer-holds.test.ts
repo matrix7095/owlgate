@@ -106,9 +106,11 @@ describe("an approval must answer every open blocker", () => {
     const p = project({ policy: limit(max, confirm) }), left = ["P1", "P2"].filter((id) => !ids.includes(id));
     await p.ask(version(1), revise([P1, P2]));
     const res = await p.ask(version(2), partial(...ids));
-    expect(res).toMatchObject({ exit: 1, result: "REVISE", round: 2, dispatched: 2, data: { softLanded: false, stillOpen: left.map((id) => ({ id })) } });
+    expect(res).toMatchObject({ exit: 1, result: "REVISE", round: 2, dispatched: 2, data: { rawResult: "APPROVE", softLanded: false, stillOpen: left.map((id) => ({ id })) } });
     expect(res.trailer).toBeUndefined();
     expect(open(p, res.caseId)).toEqual(left);
+    expect(JSON.parse(p.store((s) => s.getRound(res.caseId, 2))!.result!)).toMatchObject({ result: "APPROVE", effective_result: "REVISE" });
+    expect((await p.run(["why", res.caseId])).data).toMatchObject({ status: "revise" });
   });
 
   it.each([false, true])("approves when every blocker is resolved (confirm_plans %s)", async (confirm) => {
@@ -133,6 +135,17 @@ describe("an approval must answer every open blocker", () => {
     await p.ask(version(2), revise([blocker("P1", "Tests", { prior_id: "P1" }), P2]));
     const res = await p.ask(version(3), partial(...ids));
     expect(res).toMatchObject(softLanded ? { exit: 0, result: "APPROVE", data: { softLanded, advisoryWatchpointIds: ["P1"] } } : { exit: 1, result: "REVISE", data: { softLanded, stillOpen: [{ id: "P1" }, { id: "P2" }] } });
+  });
+
+  it("shows the owner Oracle's own verdict when the limit let a left-out blocker through", async () => {
+    const p = project({ policy: limit(2, true) });
+    await p.ask(version(1), revise([P1]));
+    await p.ask(version(2), revise([blocker("P1", "Tests", { prior_id: "P1" }), P2]));
+    const waiting = { exit: 3, result: "CONFIRM", data: { rawResult: "APPROVE", softLanded: true, advisoryWatchpointIds: ["P1"] } };
+    const res = await p.ask(version(3), partial("P2"));
+    expect(res).toMatchObject(waiting);
+    expect(await p.ask(version(3), REVISE)).toMatchObject({ ...waiting, dispatched: 0 });
+    expect((await p.run(["why", res.caseId])).data).toMatchObject({ status: "confirm", oracleResult: "APPROVE", softLanded: true });
   });
 
   it("does not ask for the blockers of another plan", async () => {

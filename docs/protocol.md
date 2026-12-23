@@ -43,7 +43,7 @@ A missing plan, invalid base or unavailable evidence is a review precondition fa
 
 ### Stopped plans
 
-A `REVISE` can carry `data.stillOpen`: earlier blockers (`id`, `section`, `claim`, `acceptanceCriteria`) that Oracle neither repeated nor resolved in this round. They keep the plan in rework, so address them too. An `APPROVE` that leaves one out is returned as such a `REVISE`.
+A `REVISE` can carry `data.stillOpen`: earlier blockers (`id`, `section`, `claim`, `acceptanceCriteria`) that Oracle neither repeated nor resolved in this round. They keep the plan in rework, so address them too. An `APPROVE` that leaves one out is returned as such a `REVISE`; `data.rawResult` keeps Oracle's own verdict.
 
 `oracle plan` returns `NO_CHANGE` (exit 1) for a plan that is in scope but not worth doing: no net benefit, an earlier stop whose condition has not changed, or a smaller complete approach. It carries `data.summary` with the reason and `data.revisitWhen` with the condition for looking again, and no `commitTrailer`. Do not implement or resubmit the plan. Read `data.result`: exit 1 alone does not mean "revise". The round limit, `oracle.confirm_plans` and advisory rubrics never change it.
 

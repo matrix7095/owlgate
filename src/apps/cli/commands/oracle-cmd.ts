@@ -723,13 +723,13 @@ export async function handleOracle(
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
       const omitted = ["APPROVE", "REVISE"].includes(capped.conclusion.result) ? omittedBlockers(capped.conclusion, priorOpenBlockers) : [];
-      const answered = omitted.length ? { ...capped.conclusion, result: "REVISE" as const } : capped.conclusion;
-      const softLanded = answered.result === "REVISE" && blockersReachedRoundCap(answered, {
+      const answered = capped.conclusion, rework = answered.result === "REVISE" || omitted.length > 0;
+      const softLanded = rework && blockersReachedRoundCap(answered, {
         earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], open: priorOpenBlockers, planMaxRounds,
       });
       const conclusion = softLanded && omitted.length ? { ...answered, findings: [...(answered.findings ?? []), ...omitted.map(outstandingBlocker)] } : answered, findings = conclusion.findings ?? [];
       const oracleAsk = conclusion.result === "ASK_OWNER", stopped = conclusion.result === "NO_CHANGE";
-      const oracleApproved = conclusion.result === "APPROVE" || softLanded;
+      const oracleApproved = softLanded || (conclusion.result === "APPROVE" && !rework);
       if (oracleApproved && linkedStop && !nonEmptyString(conclusion.reopen_reason)) {
         const message = `Oracle conclusion invalid after retry: ${REOPEN_REASON_REQUIRED}.`;
         await abandon(encodeRoundResult({ attention: "invalid_conclusion", summary: message, ...links }), true);
@@ -755,7 +755,7 @@ export async function handleOracle(
         result: encodeRoundResult({
           ...conclusion, same_plan: reusableCase ? true : null, plan_hash: planHash, plan_max_rounds: planMaxRounds, plan_rules: planRules, project_scope: scopeBasis(scope), project_source: projectSource, ...links,
           ...(dispatched.recoveredFrom ? { recovered_from: dispatched.recoveredFrom } : {}),
-          ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
+          ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : rework && conclusion.result === "APPROVE" ? { effective_result: "REVISE" } : {}),
           ...(confirmAsk ? { effective_result: "CONFIRM" } : {}),
           ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
           ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
