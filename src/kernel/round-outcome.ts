@@ -16,6 +16,9 @@ interface StoredRiskFields {
 /** The project scope a round was judged under. A null `key` means that it could not be read. */
 export interface ScopeBasis { readonly status: string; readonly path?: string; readonly sha: string | null; readonly key: string | null }
 
+/** Where a plan was judged. `origin` is `host[:port]/path` without credentials, or null when the remote cannot be compared. */
+export interface ProjectSource { readonly origin: string | null; readonly common_dir: string }
+
 /** The keys that OwlGate writes, in their on-disk spelling. */
 export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<ReviewerConclusion, "findings" | "summary">>, Partial<Omit<OracleConclusion, "findings" | "summary">> {
   readonly findings?: ReviewerConclusion["findings"] | OracleConclusion["findings"];
@@ -39,6 +42,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly plan_max_rounds?: number;
   readonly plan_rules?: string | null;
   readonly project_scope?: ScopeBasis;
+  readonly project_source?: ProjectSource;
   readonly effective_result?: "APPROVE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
   readonly soft_landed?: true;
   readonly confirmed?: true;
@@ -82,6 +86,9 @@ export interface RoundOutcome {
   readonly projectScope: { readonly key: string | null } | null;
   /** False when Oracle said that a rework is no longer the same plan. Null when the round does not say. */
   readonly samePlan: boolean | null;
+  /** The condition for looking at a stopped plan again. */
+  readonly revisitWhen: string | null;
+  readonly projectSource: ProjectSource | null;
   /** The reviewer conclusion exactly as stored, for validating it again. */
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
   readonly baseSha: string | null;
@@ -112,12 +119,15 @@ function parseStored(raw: string | null | undefined): Record<string, unknown> | 
 export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome | null {
   const p = parseStored(raw);
   if (!p) return null;
-  const { verdict, attention } = p, result = nonEmptyString(p["result"]), maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
+  const { verdict, attention, project_source: source } = p, result = nonEmptyString(p["result"]), effective = nonEmptyString(p["effective_result"]);
+  // Versions before 4.12 stored a wait for confirmation as ASK_OWNER with a marker.
+  const confirmPending = effective === "CONFIRM" || (effective === "ASK_OWNER" && p["confirm_pending"] === true && p["owner_question_kind"] === "confirm_plan");
+  const maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
     verdictText: nonEmptyString(verdict),
     result,
-    effectiveResult: nonEmptyString(p["effective_result"]) ?? result,
+    effectiveResult: confirmPending ? "CONFIRM" : effective ?? result,
     optionId: nonEmptyString(p["option_id"]),
     summary: nonEmptyString(p["summary"]),
     rationale: nonEmptyString(p["rationale"]),
@@ -130,13 +140,15 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
     interruptedDigest: nonEmptyString(p["interrupted_digest"]),
     softLanded: p["soft_landed"] === true,
-    confirmPending: p["effective_result"] === "CONFIRM",
+    confirmPending,
     confirmed: p["confirmed"] === true,
     planHash: nonEmptyString(p["plan_hash"]),
     planMaxRounds: typeof maxRounds === "number" && Number.isInteger(maxRounds) ? maxRounds : null,
     planRules: nonEmptyString(p["plan_rules"]),
     projectScope: isPlainObject(p["project_scope"]) ? { key: nonEmptyString(p["project_scope"]["key"]) } : null,
     samePlan: typeof p["same_plan"] === "boolean" ? p["same_plan"] : null,
+    revisitWhen: nonEmptyString(p["revisit_when"]),
+    projectSource: isPlainObject(source) && typeof source["common_dir"] === "string" ? { origin: nonEmptyString(source["origin"]), common_dir: source["common_dir"] } : null,
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),

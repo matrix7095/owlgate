@@ -12,7 +12,7 @@
     },
     "result": {
       "type": "string",
-      "enum": ["APPROVE", "REVISE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"]
+      "enum": ["APPROVE", "REVISE", "NO_CHANGE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"]
     },
     "summary": {
       "type": ["string", "null"]
@@ -51,6 +51,12 @@
     },
     "same_plan": {
       "type": ["boolean", "null"]
+    },
+    "revisit_when": {
+      "type": ["string", "null"]
+    },
+    "reopen_reason": {
+      "type": ["string", "null"]
     },
     "rulings": {
       "type": "array",

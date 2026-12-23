@@ -44,6 +44,7 @@ export interface ReportOracleSummaryItem {
   readonly planMaxRounds: number | null; readonly softLanded: boolean; readonly advisoryWatchpointIds: readonly string[];
   readonly advisoryWatchpoints: readonly { readonly id: string; readonly section: string | null; readonly claim: string }[];
   readonly target: string; readonly model: string | null; readonly updatedAt: string;
+  readonly result: string | null; readonly summary: string | null; readonly revisitWhen: string | null;
 }
 export interface ReportDelegationDecisionItem {
   readonly caseId: string; readonly repo: string | null; readonly branch: string | null; readonly route: string;
@@ -169,7 +170,7 @@ export function formatStatusPlainText(input: StatusTextInput): string {
     "", `Oracle (${oracles.length}):`,
     ...(oracles.length
       ? oracles.flatMap((o) => [
-          `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.unconfirmedSince ? "unconfirmed since " + o.unconfirmedSince : o.status} ${o.model ?? "-"} (${o.caseId})`,
+          `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.unconfirmedSince ? "unconfirmed since " + o.unconfirmedSince : o.conclusion === "NO_CHANGE" ? "no_change" : o.status} ${o.model ?? "-"} (${o.caseId})`,
           ...(o.risk && o.risk.matches.length > 0 ? [`      ${o.risk.reviewBlocking ? "L2 block" : "L2 warning"}: ${formatRiskMatchesInline(o.risk.matches)}`] : []),
         ])
       : ["  (none)"]),
@@ -223,6 +224,7 @@ export function formatReportPlainText(summary: ReportSummaryData, warnings: read
       `  · Soft-landed plan ${o.caseId} (${o.target}, round ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`}, ${o.advisoryWatchpoints.length} open watchpoint(s))`,
       ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),
     ]),
+    ...oracleItems.filter((o) => o.result === "NO_CHANGE").map((o) => `  · Stopped plan ${o.caseId} (${o.target}): ${o.summary ?? "no reason recorded"} Look again when: ${o.revisitWhen ?? "not recorded"}`),
     ...(rubricStats.length > 0 ? [
       `- Rubric effectiveness: ${rubricStats.length} active rubric(s)`,
       ...ranked.map((rs) => `  · ${rs.rubricId}: ${rs.total} finding(s), ${rs.overruled} overruled (${Math.round(rs.effectiveFalsePositiveRate * 100)}% overruled)`),

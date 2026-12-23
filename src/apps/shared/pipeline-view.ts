@@ -26,7 +26,7 @@ export interface PipelineStepView {
   readonly label: string; readonly round: number; readonly agent: string | null; readonly model: string | null;
   readonly effort: string | null; readonly family: string | null; readonly startedAt: string; readonly endedAt: string | null;
   readonly durationMs: number | null; readonly tokens: number | null; readonly verdict: StepVerdict;
-  readonly conclusion: string | null; readonly summary: string | null; readonly trigger: PipelineStepTriggerView;
+  readonly conclusion: string | null; readonly summary: string | null; readonly revisitWhen?: string; readonly trigger: PipelineStepTriggerView;
   readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining?: readonly string[];
   readonly targetCaseId?: string | null; readonly ruledFindingIds?: readonly string[]; readonly rulings?: readonly PipelineStepRulingView[];
   readonly risk?: PipelineStepRiskView;
@@ -56,7 +56,7 @@ const stepLabel = (role: "reviewer" | "oracle", kind: string, round: number): st
   role === "reviewer" ? `Review R${Math.max(1, round)}` : kind === "decide" ? "Decide" : kind === "arbitrate" ? "Arbitrate" : "Plan";
 
 const VERDICT_MAP: Readonly<Record<string, StepVerdict>> = {
-  running: "running", pass: "pass", block: "block", approve: "approve", revise: "revise", ruled: "ruled",
+  running: "running", pass: "pass", block: "block", approve: "approve", revise: "revise", ruled: "ruled", no_change: "decided",
   skip: "skipped", skipped: "skipped", human: "human", escalate_human: "human", escalated: "human",
   tampered: "tampered", error: "error", failed: "error",
 };
@@ -344,6 +344,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
       summary: c.role === "reviewer"
         ? (extractReviewerSummary(r) ?? (verdict === "skipped" || verdict === "human" ? r.reason.trim() || null : null))
         : extractOracleSummary(r, isLast ? findings : []),
+      ...(outcome?.revisitWhen ? { revisitWhen: outcome.revisitWhen } : {}),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
       raised: checklist.raised, resolved: checklist.resolved, ...(checklist.remaining.length ? { remaining: checklist.remaining } : {}),
       ...(targetCaseId ? { targetCaseId } : {}), ...(ruledFindingIds.length ? { ruledFindingIds } : {}), ...(rulings.length ? { rulings } : {}),

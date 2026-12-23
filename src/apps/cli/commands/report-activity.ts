@@ -422,6 +422,7 @@ export function buildReportOracleSummary(
       caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds, softLanded,
       advisoryWatchpointIds: wp.map((w) => w.id), advisoryWatchpoints: wp, target: c.planPath ?? c.branch ?? c.caseId,
       model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null, updatedAt: c.updatedAt,
+      result: outcome?.effectiveResult ?? null, summary: outcome?.summary ?? null, revisitWhen: outcome?.revisitWhen ?? null,
     };
   });
 }

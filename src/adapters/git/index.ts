@@ -2,12 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  canonicalDiskPath, hasExternalOriginOrUrlRewriteConfig, isSameFsPath, readLinkedGitDirs, resolveDefaultGitTimeoutMs, resolveGitConfigPath,
+  canonicalDiskPath, hasExternalOriginOrUrlRewriteConfig, isSameFsPath, readLinkedGitDirs, remoteIdentity, resolveDefaultGitTimeoutMs, resolveGitConfigPath,
 } from "./worktree.js";
 export {
   collectExternalGitConfigCandidates, hasExternalOriginOrUrlRewriteConfig, inspectPrePushHook, installPrePushHook,
-  isSameFsPath, normalizeFsPath, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultGitTimeoutMs,
-  resolvePrimaryRepoName,
+  isSameFsPath, normalizeFsPath, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, remoteIdentity,
+  resolveDefaultGitTimeoutMs, resolvePrimaryRepoName,
 } from "./worktree.js";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024, MERGE_TREE_TIMEOUT_MS = 60_000;
@@ -360,6 +360,12 @@ export function resolveOriginUrl(cwd: string): string | null {
   }
   return tryRunGit(cwd, ["remote", "get-url", "origin"]);
 }
+
+/** What identifies this project in a stored plan round: the remote, and the shared Git directory for a project without one. */
+export const readProjectSource = (repoRoot: string): { readonly origin: string | null; readonly common_dir: string } => ({
+  origin: remoteIdentity(resolveOriginUrl(repoRoot)), common_dir: canonicalDiskPath(resolve(repoRoot, runGit(repoRoot, ["rev-parse", "--git-common-dir"]))),
+});
+export const hasCommit = (repoRoot: string, sha: string): boolean => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null;
 
 export const isCommitAncestor = (repoRoot: string, ancestorRef: string, descendantRef: string): boolean =>
   tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;

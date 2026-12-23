@@ -11,7 +11,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
 | `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
-| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | ASK_OWNER`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
+| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | NO_CHANGE` + non-empty `summary` and `revisit_when` | `ASK_OWNER`, with optional `same_plan` and `reopen_reason`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
 ### Publishing a missing status
 
@@ -39,6 +39,14 @@ A plan approval, a rework round and a review PASS hold only under the Project Sc
 
 A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). Every repository with a trusted baseline locks its effective scope; a commit with `OwlGate-Scope-Approved: <owner's words>` that already had the scope now at head releases it. `owlgate init` reports `data.scope.status` (`present`, `missing`, `invalid`, `unavailable`). `check-push` never rejects a push for a review outcome: it exits 0 with `data.allowed: true` and lists each finding in `data.reminders` (`code`, `message`, `ref`, `headSha`, `nextCommand`; codes `UNREVIEWED_HEAD`, `PLAN_REVIEW_REQUIRED`, `SCOPE_OWNER_REQUIRED`, `POLICY_CONFIG_ERROR`). Automation that needs a verdict reads `data.reminders`. See [the implementation decision](adr/0017-plan-evidence.md).
 
+### Stopped plans
+
+`oracle plan` returns `NO_CHANGE` (exit 1) for a plan that is in scope but not worth doing: no net benefit, an earlier stop whose condition has not changed, or a smaller complete approach. It carries `data.summary` with the reason and `data.revisitWhen` with the condition for looking again, and no `commitTrailer`. Do not implement or resubmit the plan. Read `data.result`: exit 1 alone does not mean "revise". The round limit, `oracle.confirm_plans` and advisory rubrics never change it.
+
+The same file with the same text, commit, scope and plan rules returns the stored stop with `reused: true`. Any other input, `--note` or `--force` gets a new judgement. Up to three earlier stops of the same project go to Oracle as untrusted context. When a stop is linked (the same plan file, a cited case ID or a nearly identical text), an approval needs a stored `reopen_reason`; without one the answer is `INVALID_ORACLE_CONCLUSION` (exit 3). A project is recognized by its remote without credentials, or by its shared Git directory when it has no remote.
+
+`status --short` shows `no_change`, `why` adds `stopReason` and `revisitWhen`, and `report` items carry `result`, `summary` and `revisitWhen`. The case is stored as `decided`. A client that does not know the result finds no approval in it. See [ADR-0024](adr/0024-a-plan-can-be-stopped.md).
+
 ### Owner questions
 
 `oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`.
@@ -50,7 +58,7 @@ When `oracle.confirm_plans` is on and Oracle approves (or soft-lands at the roun
 | Exit Code | Meaning |
 |---|---|
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
-| `1` | `BLOCK` or `REVISE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
+| `1` | `BLOCK`, `REVISE` or `NO_CHANGE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
 | `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, `INVALID_TIMEOUT`, `NOT_A_GIT_REPO`, `NO_ORCA_TERMINAL`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
 | `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `CONFIRM` / `SCOPE_OWNER_REQUIRED`) |
 | `4` | No available model matched candidate chain |

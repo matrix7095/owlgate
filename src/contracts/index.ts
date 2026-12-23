@@ -76,4 +76,4 @@ export function validateStatusSnapshot(input: unknown): ContractValidationResult
   return runValidator(raw_validateStatusSnapshot, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "1a5a9e9384ece2b8dd47b31084aa52927a5cd51f1dd48837b1302bbed74eeafb";
+export const CONTRACTS_SCHEMA_DIGEST = "8ed9faaa44ee8b3a2b5bd032891fc080ecc6944bbf537add8ca8ac9d0f796491";
