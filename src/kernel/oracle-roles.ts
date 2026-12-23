@@ -202,11 +202,23 @@ export const outstandingBlocker = (b: PriorPlanFindingContext): OraclePlanFindin
   ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id });
 type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; readonly claim?: unknown; readonly prior_id?: unknown };
 
-/** The earlier blockers that are still open although this answer neither resolved, repeated nor continued them. */
-export function omittedBlockers<T extends { readonly id: string }>(conclusion: OracleConclusion, open: readonly T[]): readonly T[] {
-  const findings = conclusion.findings ?? [];
-  const answered = new Set([...(conclusion.resolved_prior_ids ?? []), ...findings.map((f) => f.id), ...findings.filter((f) => f.severity === "blocker").map((f) => f.prior_id)]);
+/**
+ * The earlier blockers that are still open although this answer neither resolved, continued nor lowered them. A lowered blocker keeps its
+ * ID and names it in `prior_id`. A finding that only has the same ID is another problem.
+ */
+export function omittedBlockers<T extends { readonly id: string }>(conclusion: { readonly findings?: readonly RaisedFinding[]; readonly resolved_prior_ids?: readonly string[] }, open: readonly T[]): readonly T[] {
+  const answered = new Set<unknown>([...(conclusion.resolved_prior_ids ?? []), ...(conclusion.findings ?? []).filter((f) => f.severity === "blocker" || f.prior_id === f.id).map((f) => f.prior_id)]);
   return open.filter((b) => !answered.has(b.id));
+}
+
+/** Follows the blockers of a case through its stored answers, oldest first: the open ones, and those that the last answer left out. */
+export function replayBlockers(answers: readonly { readonly findings: readonly RaisedFinding[] | null; readonly resolvedPriorIds: readonly string[] | null }[]): { readonly open: readonly string[]; readonly unanswered: readonly string[] } {
+  let open: readonly string[] = [], unanswered: readonly string[] = [];
+  for (const { findings, resolvedPriorIds } of answers) {
+    unanswered = omittedBlockers({ findings: findings ?? [], resolved_prior_ids: resolvedPriorIds ?? [] }, open.map((id) => ({ id }))).map((b) => b.id);
+    open = [...new Set([...unanswered, ...(findings ?? []).filter((f) => f.severity === "blocker").map((f) => String(f.id))])];
+  }
+  return { open, unanswered };
 }
 
 /**
@@ -239,12 +251,12 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
     return Boolean(norm) && !planDiff.changedHeadingKeys.has(norm) && planDiff.unchangedHeadingKeys.has(norm);
   };
   const usedIds = new Set([...reservedIds, ...rawFindings.map((f) => f.id)]), reusedIds: { readonly from: string; readonly to: string }[] = [];
-  const priorOf = (f: OraclePlanFinding) => f.severity === "blocker" ? continuesBlocker(f, conclusion.resolved_prior_ids, (id) => activePriorBlockerIds.has(id)) : null;
-  const claimed = new Set(rawFindings.filter((f) => activePriorBlockerIds.has(f.id) && (f.severity !== "blocker" || f.id === priorOf(f))).map((f) => f.id)), nonBlockerIds = new Set(input.priorNonBlockers.map((nb) => nb.id));
+  const priorOf = (f: OraclePlanFinding) => continuesBlocker(f, conclusion.resolved_prior_ids, (id) => activePriorBlockerIds.has(id));
+  const claimed = new Set(rawFindings.filter((f) => f.id === priorOf(f)).map((f) => f.id)), nonBlockerIds = new Set(input.priorNonBlockers.map((nb) => nb.id));
   const findings = rawFindings.map((f) => {
     const prior = priorOf(f);
-    if (f.severity !== "blocker" || prior === f.id) return f;
-    if (prior && !claimed.has(prior)) { claimed.add(prior); reusedIds.push({ from: f.id, to: prior }); return { ...f, id: prior }; }
+    if (prior === f.id || (f.severity !== "blocker" && !activePriorBlockerIds.has(f.id))) return f;
+    if (f.severity === "blocker" && prior && !claimed.has(prior)) { claimed.add(prior); reusedIds.push({ from: f.id, to: prior }); return { ...f, id: prior }; }
     if (!activePriorBlockerIds.has(f.id)) {
       return !f.prior_id || nonBlockerIds.has(f.prior_id) ? f : { ...f, prior_id: null };
     }

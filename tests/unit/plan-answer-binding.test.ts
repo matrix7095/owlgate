@@ -55,6 +55,29 @@ describe("Oracle judges the stored copy of the plan", () => {
     expect(await p.run(["oracle", "plan", p.plan])).toMatchObject({ exit: 1, result: "REVISE", dispatched: 1 });
   });
 
+  it("keeps the copy of a running round when a second submission is turned away", async () => {
+    const p = project(limit(3)), { caseId } = await p.ask(version(1), REVISE), copy = join(p.box, "cases", caseId, "round-2", "plan-snapshot.md");
+    let release!: () => void, reached!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; }), preparing = new Promise<void>((resolve) => { reached = resolve; });
+    const list = p.ctx.orca.listModels!;
+    let first = true;
+    p.ctx.orca.listModels = async (...args) => { if (first) { first = false; reached(); await held; } return await list(...args); };
+    const slow = p.ask(version(2), APPROVE);
+    await preparing;
+    let other: Awaited<typeof slow> | undefined;
+    const start = p.ctx.orca.workerStart!;
+    p.ctx.orca.workerStart = async (req) => {
+      p.ctx.orca.workerStart = start;
+      release();
+      other = await slow;
+      expect(readFileSync(copy, "utf8")).toBe(version(3));
+      return await start(req);
+    };
+    const res = await p.ask(version(3), verdict("APPROVE", { resolved_prior_ids: ["P1"] }));
+    expect(other).toMatchObject({ exit: 2, result: "PLAN_IN_PROGRESS" });
+    expect(res).toMatchObject({ exit: 0, result: "APPROVE", round: 2, caseId });
+  });
+
   it("keeps the blockers when the author already works on the file", async () => {
     const p = project();
     p.state.during = () => writeFileSync(p.plan, version(2));
