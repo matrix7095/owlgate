@@ -175,8 +175,8 @@ Most work needs no such file. Use `.owlgate/checks/<id>.json` only when the main
 
 - Never store commands or credentials in it. OwlGate does not read these files, remind you or block on them.
 - Run `git check-ignore .owlgate/checks/<id>.json` first. If the file is ignored, keep the promise in the original task. It counts as registered only once it is on the default branch.
-- Read it from the default branch: `git ls-tree -r --name-only origin/main -- .owlgate/checks`, then `git show origin/main:.owlgate/checks/<id>.json`.
-- Before you close one, compare the file sets at both ends with `git diff --no-renames --name-status <first>..origin/main -- .owlgate/checks` and read the first version of the promise. Moving, deleting, renaming, relaxing or postponing it needs new measurements and an independent review.
+- Read it from the default branch: `git ls-tree -r --name-only origin/HEAD -- .owlgate/checks`, then `git show origin/HEAD:.owlgate/checks/<id>.json`.
+- Before you close one, compare the file sets at both ends with `git diff --no-renames --name-status <first>..origin/HEAD -- .owlgate/checks` and read the first version of the promise. Moving, deleting, renaming, relaxing or postponing it needs new measurements and an independent review.
 - A shallow clone without the first version, no sample, a skipped check or a damaged file means unconfirmed. A missing file never closes a promise.
 - When it is due, keep the change if the benefit is real, shrink or withdraw it if the evidence is against it, and leave it unconfirmed without enough samples. A correction goes through the same plan and review.
 
