@@ -103,7 +103,7 @@ describe("orchestration lifecycle & prompt loading", () => {
     } } as unknown as OrcaPort;
     await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
     expect(calls.map((x) => x.peek)).toEqual([true, true]);
-    expect(buildCheckMessagesArgs(calls[0]!)).toEqual(["orchestration", "check", "--peek", "--wait", "--types",
+    expect(buildCheckMessagesArgs(calls[0]!)).toEqual(["orchestration", "check", "--peek", "--full", "--wait", "--types",
       "worker_done", "--timeout-ms", "1000", "--run", "r", "--terminal", "t", "--json"]);
     expect(buildCheckMessagesArgs(calls[1]!)).not.toContain("--types");
     controller.abort();
@@ -241,6 +241,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       "orchestration",
       "check",
       "--peek",
+      "--full",
       "--run",
       "run_1",
       "--terminal",
