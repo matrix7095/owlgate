@@ -2410,7 +2410,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           createdAt: isoMinutesAgo(58),
           updatedAt: isoMinutesAgo(57),
         });
-        seedJudgedRound(seedStore, dir, "plan-appr-wt", { kind: "plan", result: "APPROVE", plan_hash: planHash });
+        seedJudgedRound(seedStore, dir, "plan-appr-wt", { kind: "plan", result: "APPROVE", plan_hash: planHash, plan_max_rounds: 2 });
         seedJudgedRound(seedStore, dir, "rev-old-ov");
         seedStore.upsertFinding({
           caseId: "rev-old-ov",

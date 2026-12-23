@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCli } from "../../src/apps/cli/index.js";
 import { blocker, planProject, planText, revise, verdict } from "../helpers/plan-project.js";
 
 const cleanup: (() => void)[] = [];
@@ -23,9 +24,28 @@ describe("the round limit counts every open blocker", () => {
     await p.ask(version(1), revise([P1]));
     expect(await p.ask(version(2), revise([again("P1"), P2]))).toMatchObject({ exit: 1, round: 2 });
     const third = await p.ask(version(3), revise([again("P1")]));
-    expect(third).toMatchObject({ exit: 1, result: "REVISE", round: 3, data: { softLanded: false } });
+    expect(third).toMatchObject({ exit: 1, result: "REVISE", round: 3, data: { softLanded: false, stillOpen: [{ id: "P2", section: "Tests", claim: "Problem P2", acceptanceCriteria: "Fix P2" }] } });
     expect(third.trailer).toBeUndefined();
     expect(p.store((s) => s.listFindings(third.caseId, "open")).map((f) => f.findingId).sort()).toEqual(["P1", "P2"]);
+  });
+
+  it("names the omitted blocker in the text, apart from the findings of this round", async () => {
+    const p = project();
+    await p.ask(version(1), revise([P1]));
+    await p.ask(version(2), revise([again("P1"), P2]));
+    writeFileSync(p.plan, version(3));
+    p.state.oracle = revise([again("P1")]);
+    const { plainText } = await runCli(["oracle", "plan", p.plan], p.ctx as Parameters<typeof runCli>[1]);
+    expect(plainText).toMatch(/Still open from an earlier round, not repeated by Oracle: \[P2\] \[Tests\]: Problem P2\n\s+acceptance_criteria: Fix P2/);
+    expect(plainText).not.toContain("- [P2]");
+  });
+
+  it.each(["P2", "P9"])("keeps one record for a blocker that continues under the ID %s", async (id) => {
+    const p = project(), { caseId } = await p.ask(version(1), revise([P1, P2]));
+    const second = await p.ask(version(2), revise([blocker(id, "Tests", { prior_id: "P1", claim: "Problem P1, again" })]));
+    expect(second).toMatchObject({ exit: 1, result: "REVISE", data: { findings: [{ id: "P1" }], stillOpen: [{ id: "P2", claim: "Problem P2" }] } });
+    expect(p.store((s) => s.listFindings(caseId, "open")).map((f) => [f.findingId, f.claim]).sort()).toEqual([["P1", "Problem P1, again"], ["P2", "Problem P2"]]);
+    expect(await p.ask(version(3), revise([again("P1")], ["P2"]))).toMatchObject({ exit: 0, result: "APPROVE", data: { softLanded: true, advisoryWatchpointIds: ["P1"] } });
   });
 
   it.each([["resolved", revise([again("P1")], ["P2"])], ["raised again", revise([again("P1"), again("P2")])]])("applies the limit once the other blocker was %s", async (_name, answer) => {
@@ -86,6 +106,26 @@ describe("an approval is reused only while it still counts as evidence", () => {
     p.commit({ "guard/input.ts": "changed\n" }, second.trailer);
     expect(await p.run(["review"])).toMatchObject({ exit: 0, result: "PASS", dispatched: 1 });
     expect(second).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1 });
+  });
+
+  it("judges a plan again after its approval commit was amended, but not after a later commit", async () => {
+    const p = project({ policy: 'oracle:\n  require_plan_for: ["guard/**"]\n' });
+    p.commit({ "src/a.ts": "one\n" });
+    const first = await p.ask(version(1), APPROVE);
+    p.commit({ "src/a.ts": "two\n" });
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ dispatched: 0, caseId: first.caseId });
+    p.git("reset", "-q", "--soft", "HEAD~2");
+    p.git("commit", "-qm", "rewritten");
+    const second = await p.ask(version(1), APPROVE);
+    expect(second).toMatchObject({ exit: 0, dispatched: 1 });
+    p.commit({ "guard/input.ts": "changed\n" }, second.trailer);
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, result: "PASS" });
+  });
+
+  it("judges a plan again when an older round shows neither its rules nor its round limit", async () => {
+    const p = project(), { caseId } = await p.ask(version(1), APPROVE);
+    editRound(p, caseId, { plan_rules: undefined, plan_max_rounds: undefined });
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ dispatched: 1 });
   });
 
   it.each([[false, 1, 0], [false, 2, 1], [true, 1, 0], [true, 2, 1]])("compares the stored round limit of an older round (confirm_plans: %s, limit now %i)", async (confirm, now, dispatched) => {

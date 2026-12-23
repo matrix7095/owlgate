@@ -8,13 +8,13 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
+import { isCommitAncestor, readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { decodeRoundOutcome, encodeConfirmedPlan, encodeRoundResult, isJudgedPlan, nonEmptyString } from "../../../kernel/round-outcome.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec,
-  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
+  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria, omittedBlockers,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { computePlanSectionDiff, planWordsKept } from "../../../kernel/plan-sections.js";
@@ -580,6 +580,7 @@ export async function handleOracle(
       const lastSnapshot = latestPlan && last ? readPlanSnapshot(stateDir, latestPlan, last.record.round, last.outcome.planHash) : null;
       const basisHolds = Boolean(last && lastSnapshot !== null && judgedUnderScope({ repoRoot, stateDir }, last.record, scope) && judgedUnderRules(last.outcome, rules));
       if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok && (!confirmOn || latestOutcome?.confirmed === true) &&
+        (latestPlan.lastReviewedSha === headSha || (headSha && latestPlan.lastReviewedSha && isCommitAncestor(repoRoot, latestPlan.lastReviewedSha, headSha))) &&
         planStillHolds({ repo, repoRoot, branch, stateDir, ...(ctx.env ? { env: ctx.env } : {}) }, roStore!, latestPlan)) {
         const storedSummary = latestOutcome?.summary ?? null;
         return {
@@ -735,13 +736,14 @@ export async function handleOracle(
       const ownerView = oracleAsk ? ownerQuestionView(conclusion) : confirmAsk ? confirmPlanQuestion(caseId, round, softLanded ? blockerFindings.length : 0) : null;
       const effectiveResult = confirmAsk ? "CONFIRM" : oracleAsk ? "ASK_OWNER" : stopped ? "NO_CHANGE" : approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
-      const rubricDowngradeNotes = capped.downgraded.length > 0
+      const stillOpen = conclusion.result === "REVISE" ? omittedBlockers(conclusion, priorOpenBlockers) : [];
+      const planNotes = [...stillOpen.map((b) => `Still open from an earlier round, not repeated by Oracle: [${b.id}]${b.section ? ` [${b.section}]` : ""}: ${b.claim}${b.acceptanceCriteria ? `\n    acceptance_criteria: ${b.acceptanceCriteria}` : ""}`), ...(capped.downgraded.length > 0
         ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
-        : [];
+        : [])];
 
       const endIso = new Date().toISOString();
-      const stored = store.listFindings(caseId), stillOpen = oracleApproved && !softLanded ? stored.filter((f) => f.status === "open" && f.severity === "blocker") : [];
-      const planFindings = mergeFindings(stored, caseId, round, [...(conclusion.resolved_prior_ids ?? []), ...stillOpen.map((f) => f.findingId)],
+      const stored = store.listFindings(caseId), settled = oracleApproved && !softLanded ? stored.filter((f) => f.status === "open" && f.severity === "blocker") : [];
+      const planFindings = mergeFindings(stored, caseId, round, [...(conclusion.resolved_prior_ids ?? []), ...settled.map((f) => f.findingId)],
         findings.map((f) => ({ ...f, file: f.section, line: null })));
       const saved = store.commitCase({ expected: dispatched.running, findings: planFindings,
         next: { ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : stopped ? "decided" : "revise", round, updatedAt: endIso }, round: {
@@ -760,9 +762,9 @@ export async function handleOracle(
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: askOwner ? "human" : "clear", round }).catch(() => {});
 
       const summary = nonEmptyString(conclusion.summary), revisitWhen = nonEmptyString(conclusion.revisit_when);
-      const bodyText = stopped ? [stopText(summary, revisitWhen), formatPlanFindingsForDisplay(findings, { notes: rubricDowngradeNotes })].filter(Boolean).join("\n\n") : confirmAsk && ownerView
-        ? [formatOwnerQuestion(ownerView, summary), formatPlanFindingsForDisplay(findings, { softLanded, notes: rubricDowngradeNotes })].filter(Boolean).join("\n\n")
-        : ownerView ? formatOwnerQuestion(ownerView, summary) : formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
+      const bodyText = stopped ? [stopText(summary, revisitWhen), formatPlanFindingsForDisplay(findings, { notes: planNotes })].filter(Boolean).join("\n\n") : confirmAsk && ownerView
+        ? [formatOwnerQuestion(ownerView, summary), formatPlanFindingsForDisplay(findings, { softLanded, notes: planNotes })].filter(Boolean).join("\n\n")
+        : ownerView ? formatOwnerQuestion(ownerView, summary) : formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: planNotes });
       const nextHint = confirmAsk ? `\n${confirmNextHint(caseId, round, target!)}` : askOwner ? `\nNext: ask the owner, record the owner's choice and words under "## Owner decision" in "${target!}", then re-run \`owlgate oracle plan ${target!}\`.` : !approved && !stopped ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const sources = [...blockerFindings.reduce((m, f) => m.set(f.rubric_id ?? "core", (m.get(f.rubric_id ?? "core") ?? 0) + 1), new Map<string, number>())].map(([k, n]) => `${n} ${k}`).join(", ");
       const cause = confirmAsk ? `${oracleVerdictLabel(conclusion.result, false)}, ` : oracleAsk ? "owner question, " : !approved && blockerFindings.length > 0 ? `${blockerFindings.length} blocker(s): ${sources}; ` : "";
@@ -771,7 +773,7 @@ export async function handleOracle(
         exitCode: askOwner ? 3 : approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, ...(dispatched.recoveredFrom ? { recoveredFrom: dispatched.recoveredFrom } : {}), ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
-          summary, ...(stopped ? { revisitWhen } : {}), findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
+          summary, ...(stopped ? { revisitWhen } : {}), findings, ...(stillOpen.length ? { stillOpen } : {}), resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
           ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...(oracleAsk && ownerView ? { askOwner: ownerView } : {}), ...(confirmAsk && ownerView ? { recommendation: ownerView.recommendation, options: ownerView.options, confirmLine: confirmLine(caseId, round) } : {}), ...pickFields(pick),
         }, warn.list).output,
         plainText: `${dispatched.recoveredFrom ? `Recovered from ${dispatched.recoveredFrom} after revalidation.\n` : ""}${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n${warn.text}`,

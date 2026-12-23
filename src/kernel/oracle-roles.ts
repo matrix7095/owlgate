@@ -200,6 +200,13 @@ const continuesBlocker = (f: OraclePlanFinding, resolvedIds: readonly string[] |
 const OUTSTANDING_NOTE = " [outstanding prior blocker not listed in resolved_prior_ids]";
 type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; readonly claim?: unknown; readonly prior_id?: unknown };
 
+/** The earlier blockers that are still open although this answer neither resolved, repeated nor continued them. */
+export function omittedBlockers<T extends { readonly id: string }>(conclusion: OracleConclusion, open: readonly T[]): readonly T[] {
+  const findings = conclusion.findings ?? [];
+  const answered = new Set([...(conclusion.resolved_prior_ids ?? []), ...findings.map((f) => f.id), ...findings.filter((f) => f.severity === "blocker").map((f) => f.prior_id)]);
+  return open.filter((b) => !answered.has(b.id));
+}
+
 /**
  * True when Oracle itself raised every blocker in `planMaxRounds` rounds, followed back through `prior_id`. A round that left the blocker
  * out does not count, but an `open` blocker that this answer left out must have reached the limit too. `earlier` holds the stored findings
@@ -207,10 +214,8 @@ type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; reado
  */
 export function blockersReachedRoundCap(conclusion: OracleConclusion, input: { readonly earlier: readonly (readonly RaisedFinding[])[]; readonly open: readonly { readonly id: string }[]; readonly planMaxRounds: number }): boolean {
   const raised = (f: RaisedFinding) => f.severity === "blocker" && !String(f.claim).endsWith(OUTSTANDING_NOTE);
-  const findings = conclusion.findings ?? [], blockers = findings.filter((f) => f.severity === "blocker");
-  const answered = new Set([...(conclusion.resolved_prior_ids ?? []), ...findings.map((f) => f.id), ...blockers.map((f) => f.prior_id)]);
-  const omitted = input.open.filter((b) => !answered.has(b.id)).map((b) => ({ severity: "blocker", claim: OUTSTANDING_NOTE, prior_id: b.id }));
-  return [...blockers, ...omitted].every((f) => {
+  const omitted = omittedBlockers(conclusion, input.open).map((b) => ({ severity: "blocker", claim: OUTSTANDING_NOTE, prior_id: b.id }));
+  return [...(conclusion.findings ?? []).filter((f) => f.severity === "blocker"), ...omitted].every((f) => {
     let prior: unknown = f.prior_id, rounds = raised(f) ? 1 : 0;
     for (const findings of input.earlier.toReversed()) {
       const link = prior ? findings.find((g) => g.id === prior && raised(g)) : undefined;
@@ -236,7 +241,8 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
   const claimed = new Set(rawFindings.filter((f) => activePriorBlockerIds.has(f.id) && (f.severity !== "blocker" || f.id === priorOf(f))).map((f) => f.id)), nonBlockerIds = new Set(input.priorNonBlockers.map((nb) => nb.id));
   const findings = rawFindings.map((f) => {
     const prior = priorOf(f);
-    if (f.severity !== "blocker" || (prior && (f.id === prior || !claimed.has(prior)))) { if (prior) claimed.add(prior); return f; }
+    if (f.severity !== "blocker" || prior === f.id) return f;
+    if (prior && !claimed.has(prior)) { claimed.add(prior); reusedIds.push({ from: f.id, to: prior }); return { ...f, id: prior }; }
     if (!activePriorBlockerIds.has(f.id)) {
       return !f.prior_id || nonBlockerIds.has(f.prior_id) ? f : { ...f, prior_id: null };
     }

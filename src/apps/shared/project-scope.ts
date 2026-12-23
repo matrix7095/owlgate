@@ -90,14 +90,13 @@ export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJ
   if (!loaded.ok) return { ok: false, key: null, error: loaded.error };
   if (ref) { try { rubrics = runGit(repoRoot, ["rev-parse", "--verify", "-q", `${ref}:${REPO_RUBRICS_REL_DIR}`]); } catch {} }
   const { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {};
-  // Added only when the owner has such rubrics, so that the stored keys of everyone else still match.
   const own = loadRubricCatalog({ repoMode: "none", ...(env ? { env } : {}) }).docs.filter((d) => d.namespace === "user" && d.roles.includes("oracle") && d.stages.includes("plan")).map((d) => [d.id, d.version, d.defaultEnforcement, d.body]);
   return { ok: true, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics, ...(own.length ? [own] : [])), policy: loaded.policy, ref };
 }
 
-/** An older round without a digest of its rules still shows the round limit that it was judged under. */
+/** An older round without a digest of its rules is compared by the round limit that it stored. With neither, nothing is proven. */
 export const judgedUnderRules = (outcome: Pick<RoundOutcome, "planRules" | "planMaxRounds">, rules: PlanRules): boolean => rules.ok &&
-  (outcome.planRules ? outcome.planRules === rules.key : outcome.planMaxRounds === null || outcome.planMaxRounds === resolveOracleConfig(rules.policy).plan_max_rounds);
+  (outcome.planRules ? outcome.planRules === rules.key : outcome.planMaxRounds === resolveOracleConfig(rules.policy).plan_max_rounds);
 
 export function readPlanSnapshot(stateDir: string, plan: Pick<CaseRecord, "caseId">, round: number, planHash: string | null | undefined): string | null {
   try {
