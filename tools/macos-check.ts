@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -38,7 +37,7 @@ export function macosJobOutcome(job: MacosJob): "passed" | "failed" | "no_result
   return job.conclusion === "success" ? "passed" : "failed";
 }
 
-/** The newest run whose tests really ran. Skipped slots and jobs without a machine say nothing about the code. */
+/** The newest run whose tests really ran. A job without a machine says nothing about the code. */
 export function lastMacosResult(
   runIdsNewestFirst: readonly number[],
   jobsOf: (runId: number) => readonly MacosJob[],
@@ -54,7 +53,7 @@ export function lastMacosResult(
   return null;
 }
 
-/** Test again a day after a pass. After a failure, or without any result, use every slot. */
+/** Test again a day after a pass. After a failure, or without any result, test at every slot. */
 export function isMacosDue(last: MacosResult | null, nowMs: number): boolean {
   return !last?.passed || !(nowMs - Date.parse(last.finishedAt) < RETEST_AFTER_MS);
 }
@@ -66,7 +65,7 @@ function ghApi<T>(path: string): T {
 
 export function readLastMacosResult(repo: string): MacosResult | null {
   const { workflow_runs: runs } = ghApi<{ workflow_runs: ReadonlyArray<{ id: number }> }>(
-    `repos/${repo}/actions/workflows/macos.yml/runs?branch=main&per_page=100`,
+    `repos/${repo}/actions/workflows/macos.yml/runs?branch=main&event=workflow_dispatch&per_page=100`,
   );
   return lastMacosResult(
     runs.map((run) => run.id),
@@ -74,34 +73,17 @@ export function readLastMacosResult(repo: string): MacosResult | null {
   );
 }
 
-/** Turns this run red only when the tests really failed, so a red macOS run always means a macOS problem. */
-function report(repo: string): number {
-  const runId = process.env["GITHUB_RUN_ID"] ?? "";
-  const attempt = process.env["GITHUB_RUN_ATTEMPT"] ?? "1";
-  const { jobs } = ghApi<{ jobs: readonly MacosJob[] }>(`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
-  const job = jobs.find((j) => j.name === MACOS_JOB);
-  if (job?.status !== "completed") throw new Error(`"${MACOS_JOB}" has not completed in run ${runId}.`);
-  const outcome = macosJobOutcome(job);
-  if (outcome === "failed") {
-    console.log(`::error title=macOS tests failed::No release goes out until macOS passes. See ${job.html_url}`);
-    return 1;
-  }
-  console.log(
-    outcome === "passed"
-      ? "macOS tests passed."
-      : "::notice title=No macOS machine::GitHub had no macOS machine free, so nothing was tested. The next slot tries again.",
-  );
-  return 0;
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const repo = process.env["GITHUB_REPOSITORY"] ?? "";
-  if (process.argv[2] === "report") {
-    process.exitCode = report(repo);
+  const last = readLastMacosResult(repo);
+  if (isMacosDue(last, Date.now())) {
+    execFileSync("gh", ["workflow", "run", "macos.yml", "--repo", repo, "--ref", "main"], { stdio: "inherit" });
+    console.log("Started the macOS tests on main.");
   } else {
-    // A run started by hand always tests; only the schedule skips slots.
-    const due = process.env["GITHUB_EVENT_NAME"] !== "schedule" || isMacosDue(readLastMacosResult(repo), Date.now());
-    console.log(`macOS tests due: ${due}`);
-    if (process.env["GITHUB_OUTPUT"]) appendFileSync(process.env["GITHUB_OUTPUT"], `due=${due}\n`, "utf8");
+    console.log(`macOS passed at ${last?.finishedAt}; not due yet.`);
+  }
+  if (last && !last.passed) {
+    console.log(`::error title=macOS tests failed::No release goes out until macOS passes. See ${last.url}`);
+    process.exitCode = 1;
   }
 }

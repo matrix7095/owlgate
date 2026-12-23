@@ -43,9 +43,8 @@ describe("lastMacosResult", () => {
   const read = (runs: Record<number, readonly MacosJob[]>, order: readonly number[]) =>
     lastMacosResult(order, (runId) => runs[runId] ?? []);
 
-  it("keeps a failure until macOS passes, however many slots find no machine or are skipped", () => {
-    const skipped = job({ conclusion: "skipped", runner_id: null, steps: [] });
-    const runs = { 10: [failed], 11: [noMachine], 12: [skipped], 13: [job()] };
+  it("keeps a failure until macOS passes, however many runs get no machine", () => {
+    const runs = { 10: [failed], 11: [noMachine], 12: [noMachine], 13: [job()] };
     expect(read(runs, [12, 11, 10])).toMatchObject({ passed: false, url: failed.html_url });
     expect(read(runs, [13, 12, 11, 10])).toMatchObject({ passed: true });
   });
@@ -53,7 +52,7 @@ describe("lastMacosResult", () => {
   it("reads the newest attempt of a run and ignores the workflow's other jobs", () => {
     expect(read({ 10: [job({ id: 5, conclusion: "failure" }), job({ id: 9 })] }, [10])).toMatchObject({ passed: true });
     expect(read({ 10: [job({ id: 5, conclusion: "failure" }), { ...noMachine, id: 9 }] }, [10])).toMatchObject({ passed: false });
-    expect(read({ 10: [job({ name: "Report the macOS result", conclusion: "failure" })] }, [10])).toBeNull();
+    expect(read({ 10: [job({ name: "Check the last macOS result", conclusion: "failure" })] }, [10])).toBeNull();
     expect(read({}, [])).toBeNull();
   });
 });
@@ -62,7 +61,7 @@ describe("isMacosDue", () => {
   const at = (hoursLater: number) => Date.parse("2026-12-23T03:00:00Z") + hoursLater * 3_600_000;
   const result = (passed: boolean) => ({ passed, sha: "a", url: "u", finishedAt: "2026-12-23T03:00:00Z" });
 
-  it("uses every slot until the tests pass, then waits for the next day", () => {
+  it("tests at every slot until macOS passes, then waits for the next day", () => {
     expect(isMacosDue(null, at(0))).toBe(true);
     expect(isMacosDue(result(false), at(3))).toBe(true);
     expect(isMacosDue(result(true), at(3))).toBe(false);
@@ -79,11 +78,12 @@ describe("macOS workflow wiring", () => {
 
     const doc = YAML.parse(macosYml) as {
       on: Record<string, unknown>;
-      jobs: Record<string, { name?: string; if?: string; "runs-on"?: string; "continue-on-error"?: boolean }>;
+      jobs: Record<string, { name?: string; if?: string; "runs-on"?: string }>;
     };
     expect(Object.keys(doc.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
-    expect(doc.jobs["test"]).toMatchObject({ name: MACOS_JOB, "runs-on": "macos-latest", "continue-on-error": true });
-    expect(doc.jobs["report"]?.if).toContain("always()");
+    // The scheduled run never asks for a macOS machine itself, so it is red only when the tests really failed.
+    expect(doc.jobs["watch"]).toMatchObject({ "runs-on": "ubuntu-latest", if: "github.event_name == 'schedule'" });
+    expect(doc.jobs["test"]).toMatchObject({ name: MACOS_JOB, "runs-on": "macos-latest", if: "github.event_name == 'workflow_dispatch'" });
 
     const actions = (yml: string) => new Set(yml.match(/[\w./-]+@[0-9a-f]{40}/g));
     for (const ref of actions(macosYml)) expect(actions(ciYml)).toContain(ref);

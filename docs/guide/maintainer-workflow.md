@@ -40,6 +40,7 @@ Do **not** cut a separate manual release branch after every merged feature PR; p
 
 GitHub often has no macOS machine free, so pull requests and releases do not wait for one. `.github/workflows/macos.yml` tests `main` once a day instead.
 
-- **A slot every three hours**: each slot tests the newest `main` until the tests have passed, then the rest of the day is skipped. A slot that gets no machine stays green with a notice, and the next one tries again.
-- **A red macOS run means the tests failed**: the rolling release waits until macOS passes. Merge the fix and the next slot tests it, or run the workflow on `main` by hand.
+- **It retries by itself**: every three hours a scheduled run looks at the last macOS result on `main` and starts the tests, unless they passed within the last day. Tests that got no machine are started again at the next slot.
+- **A red scheduled run means the tests failed**: the rolling release waits until macOS passes. Merge the fix and the next slot tests it, or run the workflow on `main` by hand.
+- **No machine is not a failure**: GitHub also shows such a test run in red, as a cancelled job with no steps. It does not hold a release.
 - **The trade-off**: a bug that only shows on macOS is found a day or more after the merge, and now and then after a release.
