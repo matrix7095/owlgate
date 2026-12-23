@@ -85,7 +85,7 @@ Before implementing a change, give Oracle a short plan with constraints and chec
 
 Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `NO_CHANGE`, stop: the plan is not worth doing, and the answer says why and when to look again. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
 
-![Plan review answers. APPROVE lets the agent start, REVISE sends back blockers, ASK_OWNER asks the owner to choose and CONFIRM waits for the owner's approval.](../media/plan-results.png)
+![Plan review answers. APPROVE lets the agent start, REVISE sends back blockers, NO_CHANGE stops the plan, ASK_OWNER asks the owner to choose and CONFIRM waits for the owner's approval.](../media/plan-results.png)
 
 ## Pre-push code review
 
