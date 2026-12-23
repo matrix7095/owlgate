@@ -437,7 +437,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const named = proof ? proof.plan : findNamedPlan(identity, store, baseSha, headSha);
     const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, worktreePath, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
-    const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved)) ? latestApproved : null;
+    const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved, headSha)) ? latestApproved : null;
     const planAdvisoryWatchpoints = approvedPlan
       ? store.listFindings(approvedPlan.caseId, "open").filter((f) => f.severity === "blocker")
           .map((f) => ({ id: f.findingId, section: f.file, claim: f.claim, acceptanceCriteria: f.acceptanceCriteria ?? null }))
@@ -787,7 +787,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await publish("error", formatReviewStatusDescription(`The ${what} changed during review`, caseId)).catch(() => {});
         return errorOutput("review", scopeMoved ? "SCOPE_CHANGED" : "PLAN_EVIDENCE_CHANGED", message, 2, "owlgate review", { caseId, round });
       }
-      const planGone = !proof && approvedPlan !== null && !planStillHolds(identity, store, approvedPlan);
+      const planGone = !proof && approvedPlan !== null && !planStillHolds(identity, store, approvedPlan, headSha);
       if (verdict === "pass" && proof) {
         // The receipt is checked against the stored round, so the round is recorded before the case is settled.
         if (!store.commitCase({ expected: caseBaseRecord, next: caseBaseRecord, ...result })) return await lostCase();

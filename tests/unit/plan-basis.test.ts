@@ -220,7 +220,7 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
   it("ignores a same_plan answer in a first round", async () => {
     const p = project();
     const r1 = await p.ask(V1, { ...P1, same_plan: false });
-    expect(await p.ask(V2, APPROVE)).toMatchObject({ exit: 0, round: 2, caseId: r1.caseId });
+    expect(await p.ask(V2, verdict("APPROVE", { resolved_prior_ids: ["P1"] }))).toMatchObject({ exit: 0, round: 2, caseId: r1.caseId });
     const c = project({ policy: "oracle:\n  confirm_plans: true\n" });
     const wait = await c.ask(V1, { ...APPROVE, same_plan: false });
     expect(await c.ask(`${V1}\n## Owner decision\nOwlGate-Confirm: ${wait.caseId}/r1 approve\n> Go ahead.\n`, P1)).toMatchObject({ exit: 0, dispatched: 0 });
@@ -346,7 +346,7 @@ describe("questions and failures stay visible in later rounds (A15)", () => {
     expect(await attention(p)).toMatchObject({ caseId: asked.caseId, round: 2, state: "human", next: expect.stringContaining("decide") });
     const c = project({ policy: "oracle:\n  confirm_plans: true\n" });
     await c.ask(V1, P1);
-    expect(await c.ask(V2, APPROVE)).toMatchObject({ exit: 3, result: "CONFIRM", round: 2 });
+    expect(await c.ask(V2, verdict("APPROVE", { resolved_prior_ids: ["P1"] }))).toMatchObject({ exit: 3, result: "CONFIRM", round: 2 });
     expect(await attention(c)).toMatchObject({ round: 2, state: "human", next: expect.stringContaining("Confirm the plan") });
   });
 
@@ -371,7 +371,7 @@ describe("questions and failures stay visible in later rounds (A15)", () => {
     expect(await p.ask(V2, APPROVE)).toMatchObject({ exit: 10, result: "ORCA_WORKER_FAILED", caseId: r1.caseId });
     expect(p.store((s) => ({ status: s.getCase(r1.caseId)?.status, reason: s.getRound(r1.caseId, 2)?.reason }))).toMatchObject({ status: "revise", reason: expect.stringContaining("stopped") });
     p.state.worker = "succeeded";
-    expect(await p.ask(V2, APPROVE)).toMatchObject({ exit: 0, round: 2, caseId: r1.caseId });
+    expect(await p.ask(V2, verdict("APPROVE", { resolved_prior_ids: ["P1"] }))).toMatchObject({ exit: 0, round: 2, caseId: r1.caseId });
   });
 });
 

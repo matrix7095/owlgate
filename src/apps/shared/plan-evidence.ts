@@ -1,12 +1,13 @@
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { parseOverlayRaw, POLICY_REL_PATH } from "../../adapters/fs/policy.js";
-import { isCommitAncestor, runGitRaw } from "../../adapters/git/index.js";
-import { decodeRoundOutcome, isJudgedPlan } from "../../kernel/round-outcome.js";
+import { isCommitAncestor, readProjectSource, runGitRaw } from "../../adapters/git/index.js";
+import { decodeRoundOutcome, isJudgedPlan, type RoundOutcome } from "../../kernel/round-outcome.js";
 import { needsPlan, selectDeliveryPlan, samePlanReceipt, type PlanReceipt } from "../../kernel/plan-evidence.js";
 import { parseProjectScope } from "../../kernel/project-scope.js";
 import type { CaseRecord, StorePort } from "../../ports/store.js";
 import { isRenamedWorktreeLineage } from "./clean-sync.js";
+import { caseProject } from "./plan-history.js";
 import { judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope } from "./project-scope.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -145,17 +146,27 @@ export interface PlanIdentity {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-/** True while the round that approved `plan` still has its snapshot, its scope and its plan rules, and no later version of the same file was judged. */
-export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord): boolean {
+/**
+ * The latest answer to `plan`, or null unless it can be used again at `headSha`: it was given for this project on a commit that is still in
+ * the history, it has its snapshot, its scope and its plan rules, and no later version of the same file was judged.
+ */
+export function heldPlanAnswer(input: PlanIdentity, db: Ledger, plan: CaseRecord, headSha: string | null): RoundOutcome | null {
   const round = db.getRound(plan.caseId, plan.round), outcome = decodeRoundOutcome(round?.result), scope = readProjectScope(input.repoRoot);
-  const path = plan.planPath && normalizeWorktreePath(plan.planPath), approvedAt = Date.parse(round?.endedAt ?? "");
-  return plan.status === "approve" && !!round?.endedAt && outcome?.planHash === plan.planHash && outcome.effectiveResult === "APPROVE" &&
+  const path = plan.planPath && normalizeWorktreePath(plan.planPath), judgedAt = Date.parse(round?.endedAt ?? "");
+  const holds = !!round?.endedAt && !!outcome?.planHash && outcome.planHash === plan.planHash &&
+    (round.headSha === headSha || (!!round.headSha && !!headSha && isCommitAncestor(input.repoRoot, round.headSha, headSha))) &&
+    caseProject(input.repoRoot, readProjectSource(input.repoRoot), [round]) === "here" &&
     readPlanSnapshot(input.stateDir, plan, plan.round, plan.planHash) !== null && judgedUnderScope(input, round, scope) &&
     judgedUnderRules(outcome, readPlanRules(input.repoRoot, scope, input.env)) &&
     !db.listCases({ role: "oracle", kind: "plan", repo: input.repo, worktreePath: plan.worktreePath }).some((other) =>
       other.caseId !== plan.caseId && other.planPath && normalizeWorktreePath(other.planPath) === path &&
-      db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
+      db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > judgedAt));
+  return holds ? outcome : null;
 }
+
+/** True while the approval of `plan` can be used at `headSha`. */
+export const planStillHolds = (input: PlanIdentity, db: Ledger, plan: CaseRecord, headSha: string | null): boolean =>
+  plan.status === "approve" && heldPlanAnswer(input, db, plan, headSha)?.effectiveResult === "APPROVE";
 
 const PLAN_ID = /^plan-[0-9a-f]{8}$/;
 
@@ -167,7 +178,7 @@ function approvedPlan(input: PlanIdentity, db: Ledger, headSha: string, id: stri
     !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) ||
     (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, headSha))) return null;
   const round = db.getRound(id, c.round);
-  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c)) return null;
+  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c, headSha)) return null;
   return { plan: c, planHash: c.planHash, planHead: round.headSha };
 }
 

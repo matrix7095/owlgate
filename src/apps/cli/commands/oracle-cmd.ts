@@ -8,7 +8,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { isCommitAncestor, readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
+import { readProjectSource, resolveCurrentBranch, resolveHeadSha } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { decodeRoundOutcome, encodeConfirmedPlan, encodeRoundResult, isJudgedPlan, nonEmptyString } from "../../../kernel/round-outcome.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
@@ -33,7 +33,7 @@ import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
-import { inspectPlanGate, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
+import { inspectPlanGate, hasPlanReceipt, heldPlanAnswer, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { caseProject, collectPlanHistory } from "../../shared/plan-history.js";
 import { caseRoundDir, judgedUnderRules, judgedUnderScope, readPlanRules, readPlanSnapshot, readProjectScope, scopeBasis, scopeProblem, type ProjectScope } from "../../shared/project-scope.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
@@ -98,6 +98,7 @@ async function dispatchOracleSession(input: {
   readonly progress?: (line: string) => void;
   readonly requireSamePlan?: boolean;
   readonly linkedStops?: readonly string[];
+  readonly openBlockers?: readonly PriorPlanFindingContext[];
   readonly validationContext: OracleValidationContext; readonly hydrateRaw?: (raw: unknown) => unknown;
   readonly recovery?: ReviewRecovery;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
@@ -114,7 +115,9 @@ async function dispatchOracleSession(input: {
   let corrections = 0;
   const validateConclusion = (parsed: unknown) => {
     const checked = validateOracleConclusionSemantics(input.hydrateRaw ? input.hydrateRaw(parsed) : parsed, input.validationContext);
+    const unanswered = checked.ok && checked.conclusion.result === "APPROVE" && checked.conclusion.same_plan !== false ? omittedBlockers(checked.conclusion, input.openBlockers ?? []) : [];
     const missing = !checked.ok || corrections > 0 ? [] : [
+      ...(unanswered.length ? [`an approval must answer every prior open blocker, but ${unanswered.map((b) => b.id).join(", ")} is missing: list it in "resolved_prior_ids" if the plan resolves it, otherwise return "REVISE" and repeat it`] : []),
       ...(input.requireSamePlan && typeof checked.conclusion.same_plan !== "boolean" ? [SAME_PLAN_REQUIRED] : []),
       ...(input.linkedStops?.length && ["APPROVE", "REVISE"].includes(checked.conclusion.result) && !nonEmptyString(checked.conclusion.reopen_reason) ? [REOPEN_REASON_REQUIRED] : []),
     ];
@@ -578,10 +581,10 @@ export async function handleOracle(
       }) : [];
       const last = judged.at(-1), latestOutcome = latestPlan && last?.record.round === latestPlan.round ? last.outcome : null;
       const lastSnapshot = latestPlan && last ? readPlanSnapshot(stateDir, latestPlan, last.record.round, last.outcome.planHash) : null;
+      const planIdentity = { repo, repoRoot, branch, stateDir, ...(ctx.env ? { env: ctx.env } : {}) };
       const basisHolds = Boolean(last && lastSnapshot !== null && judgedUnderScope({ repoRoot, stateDir }, last.record, scope) && judgedUnderRules(last.outcome, rules));
       if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && earlyPolicy.ok && (!confirmOn || latestOutcome?.confirmed === true) &&
-        (latestPlan.lastReviewedSha === headSha || (headSha && latestPlan.lastReviewedSha && isCommitAncestor(repoRoot, latestPlan.lastReviewedSha, headSha))) &&
-        planStillHolds({ repo, repoRoot, branch, stateDir, ...(ctx.env ? { env: ctx.env } : {}) }, roStore!, latestPlan)) {
+        planStillHolds(planIdentity, roStore!, latestPlan, headSha)) {
         const storedSummary = latestOutcome?.summary ?? null;
         return {
           ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${latestPlan.caseId}`, planPath: planAbs, planHash, summary: storedSummary }, warn.list),
@@ -598,7 +601,7 @@ export async function handleOracle(
         };
       }
 
-      const answer = confirmOn && !forcePlan && latestPlan?.status === "human" && latestOutcome?.confirmPending && basisHolds
+      const answer = confirmOn && !forcePlan && latestPlan?.status === "human" && latestOutcome?.confirmPending && heldPlanAnswer(planIdentity, roStore!, latestPlan, headSha)
         ? confirmationState(lastSnapshot!, planContent, latestPlan) : "changed";
       if (answer === "confirmed" && latestPlan && latestOutcome && roStore) {
         const store = getStore(true), caseId = latestPlan.caseId, from = latestPlan.round, round = from + 1, now = new Date().toISOString();
@@ -684,12 +687,12 @@ export async function handleOracle(
         trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? ` (${planPickNotes})` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-        isFakeOrca: isFake, progress, linkedStops,
+        isFakeOrca: isFake, progress, linkedStops, openBlockers: priorOpenBlockers,
         validationContext: { kind: "plan", advisoryRubricIds: advisoryRubricIds(planRubrics.active) }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
         renderSpec: renderPlan,
         ...(round === 1 && headSha && !forcePlan && !authorNote && !isWorktreeTampered(repoRoot, headSha) ? {
           recovery: {
-            current: caseRec, stateDir, policy: JSON.stringify([policy, pick, planHash, planRules, scope.key, history]),
+            current: caseRec, stateDir, policy: JSON.stringify([policy, pick, planHash, planRules, scope.key, projectSource, history]),
             render: (id, path) => renderPlan(path, undefined, id),
             clean: () => {
               try { return resolveCurrentBranch(repoRoot) === branch && !isWorktreeTampered(repoRoot, headSha) && readFileSync(planAbs, "utf8") === planContent; }
@@ -719,13 +722,14 @@ export async function handleOracle(
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
-      const answered = capped.conclusion, omitted = answered.result === "REVISE" ? omittedBlockers(answered, priorOpenBlockers) : [];
-      const softLanded = answered.result === "REVISE" && blockersReachedRoundCap(answered, {
+      const omitted = ["APPROVE", "REVISE"].includes(capped.conclusion.result) ? omittedBlockers(capped.conclusion, priorOpenBlockers) : [];
+      const answered = capped.conclusion, rework = answered.result === "REVISE" || omitted.length > 0;
+      const softLanded = rework && blockersReachedRoundCap(answered, {
         earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], open: priorOpenBlockers, planMaxRounds,
       });
       const conclusion = softLanded && omitted.length ? { ...answered, findings: [...(answered.findings ?? []), ...omitted.map(outstandingBlocker)] } : answered, findings = conclusion.findings ?? [];
       const oracleAsk = conclusion.result === "ASK_OWNER", stopped = conclusion.result === "NO_CHANGE";
-      const oracleApproved = conclusion.result === "APPROVE" || softLanded;
+      const oracleApproved = softLanded || (conclusion.result === "APPROVE" && !rework);
       if (oracleApproved && linkedStop && !nonEmptyString(conclusion.reopen_reason)) {
         const message = `Oracle conclusion invalid after retry: ${REOPEN_REASON_REQUIRED}.`;
         await abandon(encodeRoundResult({ attention: "invalid_conclusion", summary: message, ...links }), true);
@@ -743,8 +747,7 @@ export async function handleOracle(
         : [])];
 
       const endIso = new Date().toISOString();
-      const stored = store.listFindings(caseId), settled = oracleApproved && !softLanded ? stored.filter((f) => f.status === "open" && f.severity === "blocker") : [];
-      const planFindings = mergeFindings(stored, caseId, round, [...(conclusion.resolved_prior_ids ?? []), ...settled.map((f) => f.findingId)],
+      const planFindings = mergeFindings(store.listFindings(caseId), caseId, round, conclusion.resolved_prior_ids ?? [],
         findings.map((f) => ({ ...f, file: f.section, line: null })));
       const saved = store.commitCase({ expected: dispatched.running, findings: planFindings,
         next: { ...caseRec, planHash, status: askOwner ? "human" : approved ? "approve" : stopped ? "decided" : "revise", round, updatedAt: endIso }, round: {
@@ -752,7 +755,7 @@ export async function handleOracle(
         result: encodeRoundResult({
           ...conclusion, same_plan: reusableCase ? true : null, plan_hash: planHash, plan_max_rounds: planMaxRounds, plan_rules: planRules, project_scope: scopeBasis(scope), project_source: projectSource, ...links,
           ...(dispatched.recoveredFrom ? { recovered_from: dispatched.recoveredFrom } : {}),
-          ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
+          ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : rework && conclusion.result === "APPROVE" ? { effective_result: "REVISE" } : {}),
           ...(confirmAsk ? { effective_result: "CONFIRM" } : {}),
           ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
           ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),

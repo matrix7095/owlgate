@@ -5,6 +5,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
+import { resolveHeadSha } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { listAvailableModels, resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
 import { failOracle, reviewProgress, waitingProgress } from "../../src/apps/cli/commands/review-output.js";
@@ -105,7 +106,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       listInstalledAgents: async () => [{ id: "codex", name: "Codex" }], listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
       listAgents: async () => [{ agent: "claude", state: "working" }], showTerminal: async (h) => ({ handle: h, status: "running" }), closeTerminal: async (h) => ({ ok: true, handle: h }),
       workerStart: async (req) => {
-        const p = mode === "plan" ? { kind: "plan", result: "APPROVE", same_plan: true, findings: [], resolved_prior_ids: [] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
+        const p = mode === "plan" ? { kind: "plan", result: "APPROVE", same_plan: true, findings: [], resolved_prior_ids: ["P1"] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
         writeFileSync(/conclusion_path:\s*`([^`]+)`/.exec(readFileSync(req.specPath, "utf8"))![1]!, JSON.stringify(p), "utf8");
         return { status: "ready", recoverableStartUnknown: false, runId: "r1", taskId: "t1", dispatchId: "d1", terminal: "term_1", state: "ready", keptOpen: true, notes: [] };
       },
@@ -125,7 +126,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       const rc = resolveRepoContext(repo), now = new Date().toISOString(), deadPlan = join(stateDir, "dead-plan.md"), store = new SqliteV1Store(dbPath);
       const judgedDir = join(stateDir, "cases", "plan-dead1", "round-1");
       mkdirSync(judgedDir, { recursive: true }); writeFileSync(join(judgedDir, "plan-snapshot.md"), "# Plan\nV1.\n"); writeFileSync(deadPlan, "# Plan\nV1 with a rollback.\n");
-      const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: createHash("sha256").update("# Plan\nV1.\n").digest("hex"), createdAt: now, updatedAt: now };
+      const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: resolveHeadSha(repo), planPath: deadPlan, planHash: createHash("sha256").update("# Plan\nV1.\n").digest("hex"), createdAt: now, updatedAt: now };
       try {
         store.upsertCase({ caseId: "rev-arb01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         store.upsertFinding({ caseId: "rev-arb01", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker", file: "app.ts", line: 1, claim: "False blocker", acceptanceCriteria: "Fix it", rubricId: null, status: "open", dispute: null, rulingReason: null });

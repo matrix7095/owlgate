@@ -44,7 +44,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly project_scope?: ScopeBasis;
   readonly project_source?: ProjectSource;
   readonly linked_stops?: readonly string[];
-  readonly effective_result?: "APPROVE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
+  readonly effective_result?: "APPROVE" | "REVISE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
   readonly soft_landed?: true;
   readonly confirmed?: true;
   readonly confirmed_from?: string;
