@@ -2,15 +2,7 @@
 
 [English](./usage.md)
 
-[README](../../README.zh-CN.md) 之外的全部内容：详细安装、三类任务、Orca 侧栏和完整命令索引。
-
-## 哪些任务需要我？
-
-打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
-
-![Orca 机器页示例，三个工作区里只有一个需要人工处理。](../media/host-zh.png)
-
-[查看筛选结果](../media/attention-zh.png) · [完整示例](./agent-workflow.zh-CN.md)
+[README](../../README.zh-CN.md) 之外的全部内容：详细安装、第一轮改进、三类任务、Orca 侧栏和完整命令索引。如果你是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
 
 ## 快速开始
 
@@ -35,7 +27,7 @@ owlgate guidance install
 
 skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会先只读检查，再起草项目定位请你确认，你同意后才运行 `owlgate init`。
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会先只读检查，再和你一起起草项目定位，你同意后才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
 **也可以自己运行命令。** 按当前阶段执行对应命令。初始化会安装推送前提醒，不生成策略文件。它不会修改分支规则。执行前请确认仓库负责人授权。
 
@@ -58,17 +50,26 @@ owlgate why HEAD
 
 ## 给 Agent 一个起点
 
-在使用 OwlGate 的项目中，可以让编程助手读取 [OwlGate Skill](../../skills/owlgate/SKILL.md)。第一次可以直接交给它这段任务。
+在你的仓库里打开 Agent 会话，说下面任意一句。该运行哪些命令，[OwlGate Skill](../../skills/owlgate/SKILL.md) 会告诉它。
 
-> 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。
+| 你想要 | 就说 |
+| --- | --- |
+| 接入一个项目 | 用 owlgate 技能为这个项目设置 OwlGate。 |
+| 跑一轮改进 | 用 OwlGate 改进这个项目，做到 PR 审查通过就停。 |
+| 只看看，不产生影响 | 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。 |
+| 每份方案都先过目 | 以后先出方案，等我确认再改。 |
 
-想在编程助手改代码前先看方案，就对它说：“以后先出方案，等我确认再改。”它会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
+最后一句会打开 `oracle.confirm_plans`。说“关掉计划确认”即可关闭。
 
 开发 OwlGate 本身时，遵循 [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](../protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
 
 ## 让改动符合项目定位
 
-Agent 可以每天改进项目，但不偏离项目要做的事。负责人只定一次方向，之后只处理会改变方向的决定。所有改进走[同一条流程](./agent-workflow.zh-CN.md#改进一个项目)。
+方向只要定一次。之后你只需要决定两件事：方向要不要变，Agent 能做到哪一步。你自己提的需求和 Agent 的发现，按同一套标准判断。
+
+**跑一轮改进。** 直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 自己不会发起。每一轮都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，也可以以“不改”结束。
+
+**随时可以介入。** `owlgate pause` 停掉新的方案审核和代码审查，`owlgate resume` 恢复。已经在跑的会跑完。
 
 - **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
@@ -89,7 +90,11 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 ## 代码审查
 
-提交修复并确认工作区干净后，运行 `owlgate review --json`。Reviewer 检查提交差异。作者修复阻塞项，再提交并复审。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
+![PR #178 的真实案例。Claude 批准方案，Codex 拦下把 --skip false 当成跳过的提交，修复后通过复审。](../media/review-zh.gif)
+
+**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 解析命令参数的方式。改动之后，`--skip false` 会被当成 `--skip`，也就是跳过审查的开关。Codex 拦下提交，作者修好解析器，Codex 复审通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
+
+提交改动并确认工作区干净后，运行 `owlgate review --json`。Reviewer 检查提交差异。作者修复阻塞项，再提交并复审。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
 
 后面的审查会看得更少。看多少由这个分支上一次的结果决定，JSON 结果的 `data.scope.kind` 会写明：
 
@@ -109,9 +114,17 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 
 ![夜间托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](../media/delegation-zh.gif)
 
-先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
+先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。托管只覆盖你授权的仓库和时长，到期自动停止。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
 
 [下载选项示例](../../skills/owlgate/examples/options.yaml) · [查看 8 小时托管设置](../media/lease-zh.png) · [托管指南](./overnight-autopilot.md)
+
+## 哪些任务需要我？
+
+打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
+
+![Orca 机器页示例，三个工作区里只有一个需要人工处理。](../media/host-zh.png)
+
+[查看筛选结果](../media/attention-zh.png) · [完整示例](./agent-workflow.zh-CN.md)
 
 ## 在 Orca 里分工协作
 
@@ -138,7 +151,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 | 命令 | 说明 |
 |---|---|
 | `owlgate init` | 安装 `pre-push` 提醒，报告项目定位状态 |
-| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
+| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限、钩子和项目定位。不改动项目 |
 | `owlgate review --sync-only [--base <ref>] [--pr <n>]` | 只补发当前干净工作区、相同提交和基线的有效 PASS，不启动评审。 |
 | `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 仅经用户明确授权时跳过当前提交的审查（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
@@ -383,6 +396,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 
 ## 文档索引
 
+- [Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)
 - [架构与代码导航](../../ARCHITECTURE.md)
 - [品牌与文档规范](../design/identity.md)
 - [快速上手](./getting-started.md)

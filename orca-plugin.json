@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "5.2.4",
-  "description": "Have another agent check your commits before you push. Code review, plan review and overnight delegation for Claude Code, Codex and Antigravity in Orca.",
+  "description": "You set the direction, your agents keep improving the project. Plan review, code review and overnight delegation for Claude Code, Codex and Antigravity in Orca.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate. Another agent checks your commits before you push. Code review, plan review and overnight delegation."
+    "alt": "OwlGate. You set the direction, agents keep improving. Plan review, code review and overnight delegation."
   },
   "screenshots": [
     {

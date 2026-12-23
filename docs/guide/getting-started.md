@@ -1,6 +1,6 @@
 # First review in Orca
 
-Start with the [installation instructions](../../README.md#quick-start). To inspect an existing project, run `owlgate policy test --explain` first. The [operator skill](../../skills/owlgate/SKILL.md) describes the same workflow for an agent.
+This page takes a person from an installed CLI to the first reviewed commit. Start with the [installation instructions](../../README.md#quick-start). The simplest way is to ask your agent to set up OwlGate: it follows [Set up a project](./agent-workflow.md#set-up-a-project) and drafts the scope with you. Agents start with [How agents work with OwlGate](./agent-workflow.md). To inspect an existing project, run `owlgate policy test --explain` first.
 
 ## Prerequisites
 
@@ -18,7 +18,7 @@ owlgate init
 
 It does not change branch rules. To make reviews mandatory, [require `owlgate/review` on your Git host](./forges.md#reminders-and-optional-enforcement).
 
-It also reports whether the default branch has a `## Project Scope` (`data.scope`); `owlgate doctor` reports the same without writing. The simplest path is to ask your agent to set up OwlGate. It follows [Set up a project](./agent-workflow.md#set-up-a-project), drafts the scope with you and commits it only after you agree. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
+It also reports whether the default branch has a `## Project Scope` (`data.scope`); `owlgate doctor` reports the same without writing. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
 
 ## 2. Check Health
 

@@ -2,15 +2,7 @@
 
 [简体中文](./usage.zh-CN.md)
 
-Everything the [README](../../README.md) leaves out: setup in detail, the three tasks, the Orca sidebar and the full CLI reference.
-
-## What needs my attention?
-
-The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. Select **Needs attention** to narrow the list.
-
-![Orca Host view with three example worktrees and one request for human input.](../media/host.png)
-
-[See the filtered view](../media/attention.png) · [Walk through the example](./agent-workflow.md)
+Everything the [README](../../README.md) leaves out: setup in detail, the first improvement round, the three tasks, the Orca sidebar and the full CLI reference. If you are an agent, read [How agents work with OwlGate](./agent-workflow.md) instead.
 
 ## Quick Start
 
@@ -35,9 +27,9 @@ owlgate guidance install
 
 The skill ships with the CLI (4.10 or later) and follows its version. A copy that you edited or that another tool manages stays unchanged. To manage it with the skills CLI instead, run `npx skills add matrix7095/owlgate --skill owlgate -g` first.
 
-Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval.
+Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent looks first, drafts the project scope with you and runs `owlgate init` only after you agree. The steps are in [Set up a project](./agent-workflow.md#set-up-a-project).
 
-**Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, and installs a pre-push reminder. It does not change branch rules. Get the repository owner's authorization first.
+**Or run the commands yourself.** Run each step when it applies. Initialization installs a pre-push reminder. It creates no policy file and does not change branch rules. Get the repository owner's authorization first.
 
 ```bash
 # Once per repository
@@ -58,17 +50,26 @@ On GitHub, `owlgate doctor --json` checks whether the default branch requires `o
 
 ## Give your agent a starting point
 
-Use the [OwlGate skill](../../skills/owlgate/SKILL.md) in a project that uses OwlGate. For a first session, try this prompt.
+Say one of these in an agent session in your repository. The [OwlGate skill](../../skills/owlgate/SKILL.md) tells the agent which commands to run.
 
-> Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview.
+| You want | Say |
+| --- | --- |
+| Set up a project | Use the owlgate skill to set up OwlGate in this project. |
+| One improvement round | Improve this project with OwlGate and stop at a reviewed pull request. |
+| A look without any effect | Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview. |
+| To see every plan first | From now on, show me the plan and wait for my confirmation before editing. |
 
-To see every plan before your agent edits code, tell it: "From now on, show me the plan and wait for my confirmation before editing." It turns on `oracle.confirm_plans`; say "stop confirming plans" to turn it off.
+The last one turns on `oracle.confirm_plans`. Say "stop confirming plans" to turn it off.
 
 When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md). For integrations, use the [JSON protocol and exit codes](../protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
 ## Keep work within project scope
 
-Agents can improve a project every day without drifting from its purpose. The owner sets the direction once and decides only what changes it. Every improvement follows [one workflow](./agent-workflow.md#improve-a-project).
+You agree on the direction once. After that you decide only what would change it, and how far agents may go. Your own requests follow the same rules as ideas that an agent finds.
+
+**Run a round.** Ask for one, or give the sentence from [the table above](./usage.md#give-your-agent-a-starting-point) to the scheduler you already use. OwlGate does not start rounds itself. Each round follows [one procedure](./agent-workflow.md#improve-a-project) and can end without a change.
+
+**Step in when you like.** `owlgate pause` stops new plan and code reviews, and `owlgate resume` allows them again. A worker that is already running finishes.
 
 - **Set the direction.** Ask your agent to onboard the project. It drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. See [Set up a project](./agent-workflow.md#set-up-a-project). `owlgate doctor` reports the scope; ordinary sessions do not ask for one.
 - **Lock the direction.** Once the scope is on the default branch, `owlgate review` stops on a change to it (the section or its linked file) until the owner agrees in the conversation, and the push check reminds about it. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
@@ -89,7 +90,11 @@ Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REV
 
 ## Pre-push code review
 
-With the fix committed and the worktree clean, run `owlgate review --json`. Reviewer examines the diff. The author fixes blockers and submits the next commit for review. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
+![Real case from PR #178. Claude approves the plan, Codex blocks a commit that reads --skip false as skip, and the fix passes a second review.](../media/review.gif)
+
+**A bug it caught in this repository.** In [PR #178](https://github.com/matrix7095/owlgate/pull/178), Antigravity changed how OwlGate reads its command flags. After the change, `--skip false` counted as `--skip`, the switch that skips a review. Codex blocked the commit, the author fixed the parser and Codex passed the fix before the merge. The pull request names both cases, `plan-91430eca` and `rev-8105e16b`. The author's agent and the blocked first round come from our local review records.
+
+With your change committed and the worktree clean, run `owlgate review --json`. Reviewer examines the diff. The author fixes blockers and submits the next commit for review. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
 
 A later review reads less. The last result on the branch decides the range, and the JSON result names it in `data.scope.kind`:
 
@@ -109,9 +114,17 @@ When you push, the push check only reminds. An unreviewed commit still goes out,
 
 ![Example. The owner delegates for eight hours in one repository. Oracle chooses the existing function and the coding agent continues writing tests.](../media/delegation.gif)
 
-Check `owlgate presence status` first. During authorized delegation, the running agent submits at least two reversible options with `owlgate oracle decide <file>`. Follow the selection only on `DECIDE`. Unclear or high-risk choices stay with you. In the morning, run `owlgate report`.
+Check `owlgate presence status` first. During authorized delegation, the running agent submits at least two reversible options with `owlgate oracle decide <file>`. Follow the selection only on `DECIDE`. Delegation covers the repository and the hours you grant, then it stops. Unclear or high-risk choices stay with you. In the morning, run `owlgate report`.
 
 [Example options](../../skills/owlgate/examples/options.yaml) · [Set an eight-hour window](../media/lease.png) · [Delegation guide](./overnight-autopilot.md)
+
+## What needs my attention?
+
+The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. Select **Needs attention** to narrow the list.
+
+![Orca Host view with three example worktrees and one request for human input.](../media/host.png)
+
+[See the filtered view](../media/attention.png) · [Walk through the example](./agent-workflow.md)
 
 ## Model routing in Orca
 
@@ -383,6 +396,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 
 ## Documentation
 
+- [How agents work with OwlGate](./agent-workflow.md)
 - [Architecture and code map](../../ARCHITECTURE.md)
 - [Brand and documentation guidelines](../design/identity.md)
 - [Getting Started](./getting-started.md)

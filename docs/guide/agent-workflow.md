@@ -1,26 +1,44 @@
-# Plan review, code review and overnight delegation in Orca
+# How agents work with OwlGate
 
-[简体中文](./agent-workflow.zh-CN.md) · [Setup](../../README.md#quick-start) · [Operator skill](../../skills/owlgate/SKILL.md)
+[简体中文](./agent-workflow.zh-CN.md) · [Install](../../README.md#quick-start) · [Operator skill](../../skills/owlgate/SKILL.md) · [JSON fields and exit codes](../protocol.md)
 
-Use this workflow when an agent in Orca can ask another agent to inspect its plan or commit. A running agent can also request a routine decision during authorized delegation. Orca supplies the sessions, available models and account information. OwlGate applies policy, requests a review and records the outcome. The Git host decides whether to allow a merge.
+The owner sets the direction. An agent finds an improvement, makes it and tests it. OwlGate judges the plan before code is written and has another agent review the commit. Orca runs the sessions, and the Git host controls merging.
 
-## Start with a preview
+## Start here
 
-From an existing checkout with the CLI installed, try `owlgate policy test --explain --json`. Inspect `data.action`, `data.ruleIndex` and `data.explanation`. The preview can query Orca. It does not start a review or publish a status. If a user asks for a preview, stop here.
+| What you have | Go to | You are done when |
+| --- | --- | --- |
+| A project you have never seen | [Set up a project](./agent-workflow.md#set-up-a-project) | The owner agreed to a scope and the hand-off is written. Without an answer, nothing has changed. |
+| A request, a defect or your own idea | [Improve a project](./agent-workflow.md#improve-a-project) | The result is recorded: delivered, no change, failed, missed or not verified. |
+| A plan or a commit to check | [Plan review](./agent-workflow.md#1-plan-review-before-coding) or [code review](./agent-workflow.md#2-pre-push-code-review) | You acted on the answer, as listed below. |
+| A small choice while the owner is away | [Overnight delegation](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) | The answer is `DECIDE`, or the choice waits. |
+| Only the question "what would happen?" | [Start with a preview](./agent-workflow.md#start-with-a-preview) | You showed the preview. It starts nothing. |
 
-Check the environment and available quota from the project's Orca terminal. These commands query the host without granting delegation.
+### Read the answer
 
-~~~sh
-owlgate doctor --json
-owlgate quotas --json
-owlgate policy test --explain --json
-~~~
+Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for an error. The exit code is not enough: `1` has several meanings, and a skipped review also exits `0`.
 
-In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
+| Answer | Exit | What you do |
+| --- | --- | --- |
+| `APPROVE` | 0 | Make the change. Add `data.commitTrailer` to its commits. This approves the plan, not the code. |
+| `REVISE` | 1 | Fix the named blockers and submit the same file again. |
+| `NO_CHANGE` | 1 | Stop. The plan is not worth doing now, and that is a valid result. Report `data.summary` and `data.revisitWhen`. Do not reword it. |
+| `ASK_OWNER` | 3 | Stop. Show the owner the options in `data.askOwner`. |
+| `CONFIRM` | 3 | The plan passed, but the owner wants to see it first. Show it with `data.options` and wait. |
+| `PASS` | 0 | Compare `data.headSha` with your commit. Continue as far as you are allowed. |
+| `BLOCK` | 1 | Fix the findings, commit and review again. |
+| `data.status: skipped` | 0 | No agent looked at the commit. Report a skip, never a pass. |
+| `SCOPE_OWNER_REQUIRED` | 3 | The commit changes the project scope or the plan policy. Wait for the owner's words. |
 
-The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
+### Leave these to the owner
 
-The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
+- **Direction:** the project scope and every change to it.
+- **Lasting cost:** a new permanent duty, a cost moved to users or a step that cannot be undone.
+- **Permission:** how far delivery goes, delegation, a schedule, merging and skipping a review.
+
+A one-time exception covers the object, action and period it names, and nothing after that. No answer means no change. The owner can stop new plan and code reviews at any time with `owlgate pause` and allow them again with `owlgate resume`.
+
+Everything else inside an approved plan is yours to settle. Do not ask the owner to pick between engineering options that you can compare and undo.
 
 ## Set up a project
 
@@ -34,8 +52,68 @@ This is the only setup procedure. It works with or without the OwlGate skill.
    - `invalid`: report `reason` and `path`. Repairs within existing permissions can continue, also without a valid scope.
    - `unavailable`: the reason names what is missing. Local text is not a trusted scope. For a new repository, draft in the root `AGENTS.md` and push the default branch after the owner agrees. Otherwise fetch it and look again.
 3. **Draft from evidence.** Read the entry points, who uses them, who handles a failure and which features were refused before. Write the shortest scope: who uses the project, what it does and what belongs elsewhere. Label assumptions. Ask only questions whose answer changes the direction. Keep the draft in the conversation until the owner agrees. No answer means no change.
-4. **After the owner agrees**, run `owlgate init`. It installs the `pre-push` reminder and keeps existing settings and hooks. With Lefthook it adds one command to the Lefthook file. That is a project change: show it and commit it, also when nothing else changed. Then commit the scope with `OwlGate-Scope-Approved: <the owner's words>` and run `owlgate review`.
+4. **After the owner agrees**, run `owlgate init`. It installs the `pre-push` reminder and keeps existing settings and hooks. With Lefthook it adds one command to the Lefthook file. That is a project change: show it and commit it, also when nothing else changed. Then commit the scope with `OwlGate-Scope-Approved: <the owner's words>` and run `owlgate review`. By default a commit that touches only Markdown returns `data.status: skipped`. That is expected here and is not a pass.
 5. **Write the hand-off in the original task**: repository and base commit, OwlGate version, how far delivery may go (research, reviewed pull request or merge), budget, what may be shared and who is notified, and how to stop. Setup permits none of these by itself. Delegation, a schedule and automatic delivery each need their own approval.
+
+## Improve a project
+
+One workflow covers a request from the owner, a defect and an idea that an agent found. The same evidence gets the same answer, whoever proposed it. An external agent or scheduler starts the round, does the research and makes the change. OwlGate judges the plan and the commit. It has no schedule, search or memory of its own.
+
+1. **Start from facts.** In the original task, check the project and its current scope, how far delivery may go, whether the work is paused, the last commit that was actually checked, what has merged since and which promises are open. Confirm that earlier work was not already delivered.
+2. **Study one thing.** Read the primary source: the interface, the change record, the upstream code or the maintainers' decision. Hold it against waiting users, corrections by people, repeated causes and the cost of existing code. Compare no change, removal, reuse, simplification and addition. Pick the one with the best net benefit that you can verify completely, including current callers, failure paths and users without the skill.
+3. **Submit the plan.** Every substantial improvement goes through `owlgate oracle plan`. The usual exemption for docs, tests, typos and one-line changes ends where a responsibility moves: one line that makes the project store, schedule, call out or recover something new needs a plan. `owlgate oracle decide` picks between reversible engineering options inside an approved direction. It never replaces the plan.
+4. **Check again before every outward write.** Pause state, permission and the current state of the target can change during a round. If you do not know whether an earlier write arrived, look it up before you repeat it. Stopping a timer does not undo what was sent.
+5. **Close in the original task.** Record the result, cost, evidence and the next condition. Keep these apart: delivered, no change, failed, missed run and could not verify. No record means unconfirmed, not "nothing to do". Do not look for more work to fill a round.
+
+Research permission ends at research. Permission to improve a project on your own should end at a reviewed pull request unless the owner allows merging. Passing tests raise no permission, and neither does this page.
+
+### A round that an agent started
+
+[PR #357](https://github.com/matrix7095/owlgate/pull/357) is a public example from this repository. Nobody had asked for it.
+
+![Real case from PR #357. An agent finds a wasted turn after most reviews, Oracle approves its plan, a reviewer passes the commit and the owner merges the pull request.](../media/improve.gif)
+
+- **Fact.** After 15 of 21 reviews and plans, Orca reminded the calling agent of a message that needed no action. [PR #303](https://github.com/matrix7095/owlgate/pull/303) had explained a related message without removing the cause.
+- **Cause.** OwlGate ran two commands before it could collect the message, and on a slow host it often came too late.
+- **Plan.** `plan-6af0ab59` was approved in the first round. The change is about seven lines of product code, with no new command, setting or table.
+- **Review.** `rev-389032e8` passed. GitHub shows `owlgate/review` on the commit.
+- **Stop.** The agent stopped at the reviewed pull request. The owner merged it.
+
+The next three runs had no reminder. The pull request calls that a first sign and not proof: one host, three runs.
+
+### When a responsibility moves
+
+Compare the project now with the last commit that was checked, not only with the parent commit. Ask who starts the work, stores the data, uses the network, writes to other systems and answers for failures and compatibility. A series of small changes can move one of these without any single diff showing it. When one moved, look at the whole capability again. In each round, also look at one existing cost in turn. Check who allowed it and what it delivered before you propose to remove it.
+
+### When the scope changes
+
+While the owner confirms a new scope, check behavior that the pull request does not touch against the new text, and attach the conflicts to the same pull request. OwlGate missed this once. The scope that `64f8afa` added ruled out hard enforcement through Git hooks, while `check-push` still stopped unreviewed pushes. The code followed the scope only 48 commits later, in `c633a8b`. Safety rules that stand on their own, such as the block on force pushes to `main`, stay.
+
+### Another agent, machine or client
+
+Without Orca, continue the research and preparation that you may do and hand over in the original task. Whoever continues takes new evidence in the worktree that implements the change. An approval does not move there. If nobody can run the required review, report the work as blocked.
+
+### A promise to look again
+
+Most work needs no such file. Use `.owlgate/checks/<id>.json` only when the main benefit cannot be verified at delivery, a later observation would change whether the change stays, and the original task cannot carry the promise reliably.
+
+~~~json
+{
+  "id": "confirmation-wait",
+  "source": "https://example.com/task/123",
+  "claim": "Fewer repeated questions",
+  "check": "Compare waiting time and repeated confirmations in similar tasks. No required confirmation is lost.",
+  "due": "2027-02-01T00:00:00Z",
+  "ifMiss": "Shrink or withdraw the reminder. Keep the confirmation."
+}
+~~~
+
+- Never store commands or credentials in it. OwlGate does not read these files, remind you or block on them.
+- Run `git check-ignore .owlgate/checks/<id>.json` first. If the file is ignored, keep the promise in the original task. It counts as registered only once it is on the default branch.
+- Read it from the default branch: `git ls-tree -r --name-only origin/HEAD -- .owlgate/checks`, then `git show origin/HEAD:.owlgate/checks/<id>.json`. If `origin/HEAD` is missing, run `git remote set-head origin --auto` first.
+- Before you close one, compare the file sets at both ends with `git diff --no-renames --name-status <first>..origin/HEAD -- .owlgate/checks` and read the first version of the promise. Moving, deleting, renaming, relaxing or postponing it needs new measurements and an independent review.
+- A shallow clone without the first version, no sample, a skipped check or a damaged file means unconfirmed. A missing file never closes a promise.
+- When it is due, keep the change if the benefit is real, shrink or withdraw it if the evidence is against it, and leave it unconfirmed without enough samples. A correction goes through the same plan and review.
 
 ## Project scope
 
@@ -71,6 +149,24 @@ Use positive repository-relative globs. Run `owlgate policy test --explain` to p
 
 Review the full default-branch range. Run `owlgate why HEAD` to inspect the recorded evidence. If a commit lacks attribution, keep the work and prepare a correctly attributed delivery from an approved baseline. Never silently rewrite shared history or claim retroactive review preceded the edits. Changing scope or weakening the rule requires the owner. Missing evidence cannot be fixed with a skip reason. After push, use `owlgate review --sync-only` on the unchanged commit to sync a missing status and check the platform before merge.
 
+## Start with a preview
+
+From an existing checkout with the CLI installed, try `owlgate policy test --explain --json`. Inspect `data.action`, `data.ruleIndex` and `data.explanation`. The preview can query Orca. It does not start a review or publish a status. If a user asks for a preview, stop here.
+
+Check the environment and available quota from the project's Orca terminal. These commands query the host without granting delegation.
+
+~~~sh
+owlgate doctor --json
+owlgate quotas --json
+owlgate policy test --explain --json
+~~~
+
+In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
+
+The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
+
+The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
+
 ## 1. Plan review before coding
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.
@@ -79,7 +175,14 @@ Two hosts use the same project path. Keying the cache by host fixes one problem.
 owlgate oracle plan skills/owlgate/examples/plan.md --json
 ```
 
-Read `data.result`. On `REVISE`, address blockers and resubmit the same file. Oracle first checks that it is still the same plan; a different goal or a new long-term duty starts a full first review. On `NO_CHANGE` (exit 1), stop: do not implement or reword the plan. Report `data.summary` and `data.revisitWhen`. Submit it again only when that condition is met, and cite the case ID. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. On `CONFIRM` (exit 3), the plan cleared Oracle (`APPROVE`, or a round-cap soft-land with watchpoints) and the owner asked to confirm plans: show the plan and `data.options`, then stop until the owner approves. Append the answer to the plan without editing the text above it. A quoted owner decision counts only for the object, action and period it names: before you act on it, confirm that it is still in force. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
+Act on `data.result` as listed in [Read the answer](./agent-workflow.md#read-the-answer). Four details matter:
+
+- **Same plan or a new one.** On a resubmission Oracle first checks that it is still the same plan. A different goal or a new long-term duty starts a full first review.
+- **A stopped plan.** Submit it again only when the condition in `data.revisitWhen` is met, and cite the case ID.
+- **The owner's words.** After `ASK_OWNER`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. After `CONFIRM`, append the answer without editing the text above it. `CONFIRM` can also follow a round limit that turned open blockers into watchpoints: name them to the owner.
+- **Old decisions.** A quoted owner decision counts only for the object, action and period it names. Confirm that it is still in force before you act on it.
+
+Carry any remaining watchpoints into the implementation. Plan approval does not pass a commit.
 
 ![Plan detail in Orca. Ignore late replies from the previous host.](../media/plan.png)
 
@@ -133,52 +236,6 @@ The following is a separate example. Start the author in Antigravity with Gemini
 For a morning handoff, run `owlgate report` or open **Host** and select **Needs attention**. [Compare all worktrees](../media/host.png) with the [filtered list](../media/attention.png). The totals still cover the full host. Retry errors that later passed on the exact same snapshot move out of `Needs attention` into `Superseded retry errors` (`supersededErrors` and `errorSummary` in JSON), and each error remains traceable through `owlgate why`.
 
 Screenshots use isolated example data rendered in Orca. Names, timings, token counts and outcomes illustrate the workflow. Scenario replay uses placeholders for model icons. These are independent examples, not measurements of PR #236.
-
-## Improve a project
-
-One workflow covers a request from the owner, a defect and an idea that an agent found. The same evidence gets the same answer, whoever proposed it. An external agent or scheduler starts the round, does the research and makes the change. OwlGate judges the plan and the commit. It has no schedule, search or memory of its own.
-
-1. **Start from facts.** In the original task, check the project and its current scope, how far delivery may go, whether the work is paused, the last commit that was actually checked, what has merged since and which promises are open. Confirm that earlier work was not already delivered.
-2. **Study one thing.** Read the primary source: the interface, the change record, the upstream code or the maintainers' decision. Hold it against waiting users, corrections by people, repeated causes and the cost of existing code. Compare no change, removal, reuse, simplification and addition. Pick the one with the best net benefit that you can verify completely, including current callers, failure paths and users without the skill.
-3. **Submit the plan.** Every substantial improvement goes through `owlgate oracle plan`. The usual exemption for docs, tests, typos and one-line changes ends where a responsibility moves: one line that makes the project store, schedule, call out or recover something new needs a plan. `owlgate oracle decide` picks between reversible engineering options inside an approved direction. It never replaces the plan.
-4. **Check again before every outward write.** Pause state, permission and the current state of the target can change during a round. If you do not know whether an earlier write arrived, look it up before you repeat it. Stopping a timer does not undo what was sent.
-5. **Close in the original task.** Record the result, cost, evidence and the next condition. Keep these apart: delivered, no change, failed, missed run and could not verify. No record means unconfirmed, not "nothing to do". Do not look for more work to fill a round.
-
-Research permission ends at research. Permission to improve a project on your own should end at a reviewed pull request unless the owner allows merging. Passing tests raise no permission, and neither does this page.
-
-### When a responsibility moves
-
-Compare the project now with the last commit that was checked, not only with the parent commit. Ask who starts the work, stores the data, uses the network, writes to other systems and answers for failures and compatibility. A series of small changes can move one of these without any single diff showing it. When one moved, look at the whole capability again. In each round, also look at one existing cost in turn. Check who allowed it and what it delivered before you propose to remove it.
-
-### When the scope changes
-
-While the owner confirms a new scope, check behavior that the pull request does not touch against the new text, and attach the conflicts to the same pull request. OwlGate missed this once. The scope that `64f8afa` added ruled out hard enforcement through Git hooks, while `check-push` still stopped unreviewed pushes. The code followed the scope only 48 commits later, in `c633a8b`. Safety rules that stand on their own, such as the block on force pushes to `main`, stay.
-
-### Another agent, machine or client
-
-Without Orca, continue the research and preparation that you may do and hand over in the original task. Whoever continues takes new evidence in the worktree that implements the change. An approval does not move there. If nobody can run the required review, report the work as blocked.
-
-### A promise to look again
-
-Most work needs no such file. Use `.owlgate/checks/<id>.json` only when the main benefit cannot be verified at delivery, a later observation would change whether the change stays, and the original task cannot carry the promise reliably.
-
-~~~json
-{
-  "id": "confirmation-wait",
-  "source": "https://example.com/task/123",
-  "claim": "Fewer repeated questions",
-  "check": "Compare waiting time and repeated confirmations in similar tasks. No required confirmation is lost.",
-  "due": "2027-02-01T00:00:00Z",
-  "ifMiss": "Shrink or withdraw the reminder. Keep the confirmation."
-}
-~~~
-
-- Never store commands or credentials in it. OwlGate does not read these files, remind you or block on them.
-- Run `git check-ignore .owlgate/checks/<id>.json` first. If the file is ignored, keep the promise in the original task. It counts as registered only once it is on the default branch.
-- Read it from the default branch: `git ls-tree -r --name-only origin/HEAD -- .owlgate/checks`, then `git show origin/HEAD:.owlgate/checks/<id>.json`. If `origin/HEAD` is missing, run `git remote set-head origin --auto` first.
-- Before you close one, compare the file sets at both ends with `git diff --no-renames --name-status <first>..origin/HEAD -- .owlgate/checks` and read the first version of the promise. Moving, deleting, renaming, relaxing or postponing it needs new measurements and an independent review.
-- A shallow clone without the first version, no sample, a skipped check or a damaged file means unconfirmed. A missing file never closes a promise.
-- When it is due, keep the change if the benefit is real, shrink or withdraw it if the evidence is against it, and leave it unconfirmed without enough samples. A correction goes through the same plan and review.
 
 ## Measure outcomes
 
