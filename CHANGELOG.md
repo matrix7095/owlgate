@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.2.7
+
+### Patch Changes
+
+- 88e3b71: The usage guide now says that while plan confirmation is on, a plan counts only after the owner confirms it, also one that Oracle approved before the switch was turned on.
+- be093f2: The plan reminder at the start of a turn no longer fires for a new folder that holds only Markdown. Before, it saw the folder name instead of the files in it, and a folder with a non-ASCII name was read as escaped bytes. Code in a new folder still gets the reminder. The check also no longer rewrites the Git index while the agent works.
+
 ## 5.2.6
 
 ### Patch Changes
