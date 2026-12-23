@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.2.5
+
+### Patch Changes
+
+- 016e686: Close four more gaps in plan approvals. An approval or a waiting confirmation no longer counts after the remote moved to another host, and a waiting confirmation or an optional plan no longer counts after its commit was amended or rebased. If Oracle approves a plan without answering every open blocker, it is asked once more, and otherwise the plan stays in rework and `data.stillOpen` names what is missing. Open plans that were judged before 5.2.0 need one new review.
+- 94c3778: The README, the docs site, the plugin page and the guides now start from two problems of agents that improve a project on their own, and say who does what: you set the direction, agents make the improvements, and OwlGate reviews the plan and has another agent review the code. They show an improvement that an agent started itself (PR #357), and keep apart what is available now, what was done once and what is not verified yet. Agents get one page with "Start here", "Set up a project", "Improve a project" and what each answer means, and the site has an `llms.txt`. The operator skill opens with the same choices. No command or setting changes.
+
 ## 5.2.4
 
 ### Patch Changes
