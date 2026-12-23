@@ -157,16 +157,38 @@ export function planStillHolds(input: PlanIdentity, db: Ledger, plan: CaseRecord
       db.listRounds(other.caseId).some((r) => isJudgedPlan(decodeRoundOutcome(r.result)) && Date.parse(r.endedAt ?? "") > approvedAt));
 }
 
-function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
-  if (!/^plan-[0-9a-f]{8}$/.test(id)) return null;
+const PLAN_ID = /^plan-[0-9a-f]{8}$/;
+
+/** The approved plan `id` of this repository and worktree line, with the commit it was approved at, while it still holds. */
+function approvedPlan(input: PlanIdentity, db: Ledger, headSha: string, id: string) {
+  if (!PLAN_ID.test(id)) return null;
   const c = db.getCase(id);
   if (!c || c.kind !== "plan" || c.role !== "oracle" || c.repo !== input.repo ||
     !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) ||
-    (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha))) return null;
+    (c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, headSha))) return null;
   const round = db.getRound(id, c.round);
   if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !planStillHolds(input, db, c)) return null;
-  const receipt: PlanReceipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
-  return { plan: c, receipt };
+  return { plan: c, planHash: c.planHash, planHead: round.headSha };
+}
+
+function lookup(input: PlanIdentity, db: Ledger, gate: Guard, id: string) {
+  const found = approvedPlan(input, db, gate.headSha, id);
+  if (!found) return null;
+  const receipt: PlanReceipt = { caseId: id, planHash: found.planHash, planHead: found.planHead, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
+  return { plan: found.plan, receipt };
+}
+
+/**
+ * The plan named by the newest commit in `baseSha..headSha` that names one, without the commits already in `passedSha`.
+ * Undefined when no commit names a plan. Null when the named plan does not hold: another plan would be the wrong one.
+ * A hint for the reviewer, never evidence for a required plan.
+ */
+export function findNamedPlan(input: PlanIdentity, db: Ledger, baseSha: string, headSha: string, passedSha: string | null): CaseRecord | null | undefined {
+  try {
+    const id = git(input.repoRoot, "log", "--no-show-signature", "--format=%(trailers:key=OwlGate-Plan,valueonly,separator=%x2C)", `${baseSha}..${headSha}`, ...(passedSha ? [`^${passedSha}`] : []), "--")
+      .split("\n").map((line) => line.trim()).find((line) => PLAN_ID.test(line));
+    return id ? approvedPlan(input, db, headSha, id)?.plan ?? null : undefined;
+  } catch { return undefined; }
 }
 
 export function verifyPlanCommits(input: PlanIdentity, db: Ledger, gate: Guard) {

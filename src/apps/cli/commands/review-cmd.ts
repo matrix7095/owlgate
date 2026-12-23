@@ -32,7 +32,7 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
-import { inspectPlanGate, verifyPlanCommits, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
+import { findNamedPlan, inspectPlanGate, verifyPlanCommits, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { judgedUnderScope, readProjectScope, scopeBasis, scopeProblem } from "../../shared/project-scope.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { failReview, FIX_BLOCKERS, publishNote, reviewProgress, trackingLine, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
@@ -434,7 +434,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       store, repoRoot, repo, branch, worktreePath, baseSha, headSha, hasExplicitBase, reusableCase?.caseId ?? null, changedPathSet,
       (c) => judgedUnderScope(identity, store.getRound(c.caseId, c.round), projectScope),
     );
-    const latestApproved = proof?.plan ?? store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
+    const passed = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch, worktreePath, status: "pass" })?.lastReviewedSha;
+    const passedSha = passed && passed !== headSha && isCommitAncestor(repoRoot, passed, headSha) ? passed : null;
+    const named = proof ? proof.plan : findNamedPlan(identity, store, baseSha, headSha, passedSha);
+    const latestApproved = named !== undefined ? named : store.findLatestCase({ role: "oracle", kind: "plan", repo, branch, status: "approve" }) ??
       store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, status: "approve", limit: 10 }).find((c) => isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
     const approvedPlan = proof || (latestApproved && planStillHolds(identity, store, latestApproved)) ? latestApproved : null;
     const planAdvisoryWatchpoints = approvedPlan

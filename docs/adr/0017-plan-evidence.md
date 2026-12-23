@@ -20,6 +20,12 @@ A merged scope edit becomes the baseline for every later gate, so the scope lock
 
 The owner may let the agent release a scope change. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` to a commit. The change passes only when a commit in the range carries a non-empty trailer and already had the effective scope now at head. Any later scope edit needs a new approval. Removing a required plan pattern never passes this way. OwlGate cannot verify that the owner was asked or present; the operator skill forbids the trailer while the owner is away and in gate workers. This follows the trust model of [ADR-0002](0002-agent-delegated-manual-attest.md).
 
+## Amendment: the named plan comes first where none is required
+
+Without a required plan, the review took the latest approved plan of the branch. An author who had the next plan approved before the current commit was reviewed got the wrong plan, its watchpoints and its hash on the review case. The review now looks for the `OwlGate-Plan` trailer first, in the commits of the range that have not passed review. The newest one wins. It must be an approved plan of the same worktree and branch lineage that still holds. When it is not, no plan is attached, because another plan would be the wrong one. Commits without a trailer keep the latest approved plan.
+
+The named plan is a hint for the reviewer. It creates no plan evidence, no stop and no permission, and it never satisfies a required plan.
+
 ## Consequences
 
 Reading the trusted policy costs local Git queries even for a cached verdict. Keep the hook offline and avoid walking the commit history on push. No new ledger tables or services. A local ledger cannot prove edit timing or authenticate remote status issuers. A protected branch must independently require the review status. Check automated releases before enabling the platform restriction.
