@@ -2,7 +2,7 @@
 
 [English](./usage.md)
 
-[README](../../README.zh-CN.md) 之外的全部内容：详细安装、第一轮改进、三类任务、Orca 侧栏和完整命令索引。如果你是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
+[README](../../README.zh-CN.md) 只讲了大概，细节都在这里：怎么装，怎么让 Agent 改第一次，平时怎么用，有哪些命令。你要是 Agent，请直接读[Agent 如何使用 OwlGate](./agent-workflow.zh-CN.md)。
 
 ## 快速开始
 
@@ -27,7 +27,7 @@ owlgate guidance install
 
 skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会先只读检查，再和你一起起草项目定位，你同意后才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 先把项目看一遍，再和你商量着写下“项目定位”，也就是几句话：这个项目做什么，不做什么。你同意后，它才运行 `owlgate init`。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。
 
 **也可以自己运行命令。** 按当前阶段执行对应命令。初始化会安装推送前提醒，不生成策略文件。它不会修改分支规则。执行前请确认仓库负责人授权。
 
@@ -65,7 +65,7 @@ owlgate why HEAD
 
 ## 让改动符合项目定位
 
-方向只要定一次。之后你只需要决定两件事：方向要不要变，Agent 能做到哪一步。你自己提的需求和 Agent 的发现，按同一套标准判断。
+项目定位就是几句话：这个项目做什么，不做什么。写好一次就行，以后只有想改主意，或者想让 Agent 多做一点、少做一点时，才需要你出面。你自己提的需求也一样要过这一关，和 Agent 自己找到的活没有区别。
 
 **跑一轮改进**：直接开口，或者把[上面表格](./usage.zh-CN.md#给-agent-一个起点)里的那句话交给你现有的定时工具。OwlGate 自己不会发起。每一轮都走[同一套步骤](./agent-workflow.zh-CN.md#改进一个项目)，也可以以“不改”结束。
 
@@ -82,19 +82,19 @@ owlgate why HEAD
 
 ## 方案审核
 
-动手前，把目标、限制和验证方法交给 Oracle。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
+方案就是动手前写的一小段说明：想改什么，有什么限制，改完怎么验证。看方案的那个 Agent 叫 Oracle，它回答值不值得做。[示例方案](../../skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
 
 在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `NO_CHANGE` 就停手：这个方案不值得做，答复里写明理由和重新考虑的条件。收到 `ASK_OWNER` 就请负责人选一个选项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。收到 `CONFIRM` 说明打开了方案确认，方案已通过 Oracle，先拿给负责人看，等确认后再动手。批准只针对方案。[查看方案意见](../media/plan-zh.png)。
 
-![方案审核的五种答复。APPROVE 可以开始实现，REVISE 退回阻塞项，NO_CHANGE 就此停手，ASK_OWNER 请负责人选择，CONFIRM 等负责人确认。](../media/plan-results-zh.png)
+![方案审核的五种答复。APPROVE 可以动手，REVISE 先把几处改好，NO_CHANGE 不值得做，ASK_OWNER 得由你来定，CONFIRM 可以做但先等你点头。](../media/plan-results-zh.png)
 
 ## 代码审查
 
-![PR #178 的真实案例。Claude 批准方案，Codex 拦下把 --skip false 当成跳过的提交，修复后通过复审。](../media/review-zh.gif)
+![PR #178 的真实案例。Claude 同意了想法，Codex 查出写着不跳过却照样跳过的代码，拦了下来，修好后再查一遍才通过。](../media/review-zh.gif)
 
-**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 解析命令参数的方式。改动之后，`--skip false` 会被当成 `--skip`，也就是跳过审查的开关。Codex 拦下提交，作者修好解析器，Codex 复审通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
+**它在本仓库拦下的一个 bug。** 在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，Antigravity 改了 OwlGate 读命令的方式。改完之后，明明写着“不跳过”（`--skip false`），它却照样跳过审查。Codex 看出来了，拦下这次提交。作者修好，Codex 再看一遍，通过后才合并。PR 正文记录了 `plan-91430eca` 和 `rev-8105e16b` 两个案例。作者所用的 Agent 和首轮拦截来自我们本地的审查记录。
 
-提交改动并确认工作区干净后，运行 `owlgate review --json`。Reviewer 检查提交差异。作者修复阻塞项，再提交并复审。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
+写代码的 Agent 往往看不出自己的错，所以换一个 Agent 来看。它叫 Reviewer，只看你提交的改动。提交后确认工作区干净，再运行 `owlgate review --json`。查出必须修的问题，作者修好、提交，再审一次。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
 
 后面的审查会看得更少。看多少由这个分支上一次的结果决定，JSON 结果的 `data.scope.kind` 会写明：
 
@@ -110,9 +110,9 @@ owlgate why HEAD
 
 ## 智能托管
 
-**别让一个小决定卡住一整晚。** 凌晨一点二十，编程助手遇到了一个选择。复用现有函数，还是另写一个？在你授权的时段内，助手可以请 Oracle 比较两种做法，选定后继续写测试。
+**别让一个小决定卡住一整晚。** 凌晨一点二十，你睡着了，Agent 碰上一个选择：用现成的函数，还是新写一个？你睡前打开过托管的话，它可以请 Oracle 比较一下，选定了接着往下写。风险大的、拿不准的，留到你醒来再定。
 
-![夜间托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](../media/delegation-zh.gif)
+![夜间托管示例。睡前给一个仓库打开 8 小时托管。半夜碰上小选择，OwlGate 选了现成的函数，Agent 接着写测试。](../media/delegation-zh.gif)
 
 先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。托管只覆盖你授权的仓库和时长，到期自动停止。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
 

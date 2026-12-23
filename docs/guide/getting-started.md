@@ -1,6 +1,6 @@
 # First review in Orca
 
-This page takes a person from an installed CLI to the first reviewed commit. Start with the [installation instructions](../../README.md#quick-start). The simplest way is to ask your agent to set up OwlGate: it follows [Set up a project](./agent-workflow.md#set-up-a-project) and drafts the scope with you. Agents start with [How agents work with OwlGate](./agent-workflow.md). To inspect an existing project, run `owlgate policy test --explain` first.
+This page takes a person from an installed CLI to the first reviewed commit. Start with the [installation instructions](../../README.md#quick-start). The simplest way is to ask your agent to set up OwlGate: it follows [Set up a project](./agent-workflow.md#set-up-a-project) and works out with you what the project does and what it does not. Agents start with [How agents work with OwlGate](./agent-workflow.md). To inspect an existing project, run `owlgate policy test --explain` first.
 
 ## Prerequisites
 

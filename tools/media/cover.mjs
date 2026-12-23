@@ -2,9 +2,9 @@ import { backdrop, card, glow, INK, owlMark, text } from "./owl.mjs";
 
 // Catalog cover: 1600 x 1000, English, no versions (see docs/design/identity.md).
 const TASKS = [
-  { title: "Plan review", body: "In scope? Worth doing?", icon: "plan", color: "#E8A33A" },
-  { title: "Code review", body: "Another agent checks the commit.", icon: "check", color: "#4ADE80" },
-  { title: "Overnight delegation", body: "Small choices, within your limits.", icon: "moon", color: "#A78BFA" },
+  { title: "Plan review", body: "Is this change worth making?", icon: "plan", color: "#E8A33A" },
+  { title: "Code review", body: "Another agent looks for mistakes.", icon: "check", color: "#4ADE80" },
+  { title: "Overnight delegation", body: "Small choices, while you sleep.", icon: "moon", color: "#A78BFA" },
 ];
 
 const icon = (kind, cx, cy, color) => {
@@ -31,7 +31,7 @@ export function coverSvg() {
   ${owlMark(160, 170, 300)}
   ${text(92, 652, "OwlGate", { size: 132, weight: 900, fill: INK.title })}
   ${text(98, 728, "You set the direction.", { size: 44, fill: "#C3CAD6" })}
-  ${text(98, 784, "Agents keep improving.", { size: 44, fill: "#C3CAD6" })}
+  ${text(98, 784, "Agents do the improving.", { size: 44, fill: "#C3CAD6" })}
   <rect x="98" y="828" width="110" height="6" rx="3" fill="${INK.amber}"/>
   ${cards}
 </svg>`;

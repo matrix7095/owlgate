@@ -2,7 +2,7 @@
 
 This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, the usage guides (`docs/guide/usage.md`, `usage.zh-CN.md`), `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
 
-Follow the [identity guide](../design/identity.md). Lead the first screen with the division of work (the owner sets the direction, agents keep improving the project, OwlGate judges and reviews) and the plugin install command. Then show one real round, who decides what and the entry for agents. Plan review, code review and overnight delegation are the three tasks behind it. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
+Follow the [identity guide](../design/identity.md). Start the first screen with what goes wrong when agents work alone and what is different with OwlGate, then the plugin install command. Then tell one real improvement as a story, say who does what and point agents to their entry. Write for a person who has never heard of the project, as [How we talk](../design/identity.md#how-we-talk) describes. Plan review, code review and overnight delegation are the three tasks behind it. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
 
 ## Cadence & Precheck
 

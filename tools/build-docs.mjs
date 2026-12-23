@@ -78,30 +78,30 @@ for (const zh of [false,true]) {
     '下列路径以 OwlGate 源码仓库为例。请按实际情况修改输入，在其他项目中换成自己的文件路径。');
   const warning = '<p>'+sampleNotice+'</p>';
   const cards = [
-    ['plan',tr('In scope? Worth doing? Ask before writing code.','写代码前先问：合不合定位，值不值得做。'),'owlgate oracle plan'],
-    ['review',tr('Have another agent check the committed diff and the fix.','请另一个 Agent 检查提交，并复审修复结果。'),'owlgate review'],
-    ['overnight',tr('Let routine choices proceed within limits you set.','授权范围内的小选择交给 Oracle，高风险决定留给你。'),'owlgate oracle decide'],
+    ['plan',tr('Before any code is written, ask if the change is worth making.','动手前先问一句：这事值得做吗？'),'owlgate oracle plan'],
+    ['review',tr('Another agent looks for mistakes, and looks again after the fix.','写完换一个 Agent 来挑毛病，改好后再看一遍。'),'owlgate review'],
+    ['overnight',tr('You sleep, small choices get settled. Anything risky waits for you.','你去睡觉，小选择它来定，风险大的等你醒来再说。'),'owlgate oracle decide'],
   ];
   const landing = read(readmeSource), intro = landing.split('\n## ')[0].split(/\n\n+/);
-  const summary = intro.find(p => p.startsWith('OwlGate ')), roleTable = intro.find(p => p.startsWith('| '));
-  if (!summary || !roleTable) throw Error("Missing OwlGate overview or table of roles in "+readmeSource);
+  const summary = intro[intro.findIndex(p => /^\*\*.+\*\*$/.test(p))+1], roleTable = intro.find(p => p.startsWith('| '));
+  if (!summary?.includes('OwlGate') || !roleTable) throw Error("Missing the headline with an overview below it, or the table of roles, in "+readmeSource);
   const roles = roleTable.split('\n').slice(2).map(row => row.split('|').slice(1,3).map(cell => cell.trim()));
   // The four steps of PR #357, as told in the workflow guide.
   const round = [
-    [tr('An agent found it','Agent 自己发现'),tr('Most reviews woke it up again with nothing to do. Nobody had asked it to look.','多数审查结束后，它都会被白白叫醒一次。没有人让它查。')],
-    [tr('Oracle approved the plan','Oracle 批准方案'),tr('About seven lines of product code, with no new command or setting.','产品代码约改 7 行，没有新命令，也没有新设置。')],
-    [tr('A reviewer passed the commit','审查员放行提交'),tr('Another agent checked the change. GitHub shows the result on the commit.','另一个 Agent 检查了改动，结果就显示在 GitHub 的提交上。')],
-    [tr('The owner merged','负责人合并'),tr('The agent had stopped at the pull request and left the last word to a person.','Agent 停在 PR 上，最后由人拍板。')],
+    [tr('Woken for nothing','又被白叫一次'),tr('After 15 of 21 checks a message woke the agent up again. There was nothing for it to do.','代码检查了 21 次，有 15 次刚查完，它就被一条消息叫起来。看完，没它的事。')],
+    [tr('It asked first','先问值不值得改'),tr('Its idea was to have OwlGate pick the message up sooner. OwlGate said: worth doing.','它提议让 OwlGate 抢先把消息收走。OwlGate 答复：值得做。')],
+    [tr('Someone else checked','换个 Agent 检查'),tr('It changed about seven lines. Another agent looked for mistakes and let it pass.','它改了大约 7 行。另一个 Agent 挑了一遍毛病，放行了。')],
+    [tr('Then it waited','停下来等人'),tr('The agent does not merge its own work. The owner did that.','Agent 不合并自己的代码。最后是项目负责人合并的。')],
   ];
   const caseTitle = tr('A round that an agent started','Agent 自己发起的一轮');
   const prompt = text => '<pre><code>'+text+'</code></pre>';
-  const hero = '<main><div class="hero"><div><h1>'+tr('You set the direction.<br><strong>Agents keep improving.</strong>','你定方向，<br><strong>Agent 持续改进。</strong>')+'</h1>'+
+  const hero = '<main><div class="hero"><div><h1>'+tr('You set the direction.<br><strong>Agents do the improving.</strong>','你只管方向，<br><strong>改进交给 Agent。</strong>')+'</h1>'+
     render(summary,readmeSource)+'<div class="actions">'+link('start',tr('Get started →','快速开始 →'))+link('agents',tr('I am an agent','我是 Agent'))+'</div></div>'+
     '<ul class="roles">'+roles.map(([who,what])=>'<li>'+render(who,readmeSource)+render(what,readmeSource)+'</li>').join('')+'</ul></div>'+
-    '<section class="round"><h2>'+tr('A round nobody asked for','一次没人布置的改进')+'</h2><ol>'+round.map(([title,text])=>'<li><h3>'+title+'</h3><p>'+text+'</p></li>').join('')+'</ol>'+
-    '<p class="more"><a href="https://github.com/matrix7095/owlgate/pull/357">PR #357</a> · <a href="'+file('improve')+'#'+slug(caseTitle)+'">'+tr('Read the case','查看案例')+'</a></p></section>'+
-    '<section class="doors"><div><h2>'+tr('New to OwlGate','第一次用')+'</h2><p>'+tr('Install the plugin in Orca:','先在 Orca 里装插件：')+'</p>'+prompt('orca plugin install matrix7095/owlgate')+
-    '<p>'+tr('Then tell your agent:','然后对你的 Agent 说：')+'</p>'+prompt(tr('Use the owlgate skill to set up OwlGate in this project.','用 owlgate 技能为这个项目设置 OwlGate。'))+'<p>'+tr('It drafts the scope with you and writes nothing until you agree. ','它和你一起起草项目定位，你同意之前什么都不写。')+link('start',tr('Quick start','快速开始'))+'</p></div>'+
+    '<section class="round"><h2>'+tr('Once, an agent found a job nobody had given it','有一次，没人开口，Agent 自己找到了活')+'</h2><ol>'+round.map(([title,text])=>'<li><h3>'+title+'</h3><p>'+text+'</p></li>').join('')+'</ol>'+
+    '<p class="more"><a href="https://github.com/matrix7095/owlgate/pull/357">PR #357</a> · <a href="'+file('improve')+'#'+slug(caseTitle)+'">'+tr('More about this one','细看这一次')+'</a></p></section>'+
+    '<section class="doors"><div><h2>'+tr('New to OwlGate','第一次用')+'</h2><p>'+tr('It lives in Orca, the app where your coding agents run. Start with:','它装在 Orca 里，也就是你运行编程 Agent 的应用。先运行：')+'</p>'+prompt('orca plugin install matrix7095/owlgate')+
+    '<p>'+tr('Then tell your agent:','然后对你的 Agent 说：')+'</p>'+prompt(tr('Use the owlgate skill to set up OwlGate in this project.','用 owlgate 技能为这个项目设置 OwlGate。'))+'<p>'+tr('It works out a few lines with you on what the project does and does not do. It writes nothing until you agree. ','它会和你商量着写几句话：项目做什么，不做什么。你点头之前，它什么都不写。')+link('start',tr('Quick start','快速开始'))+'</p></div>'+
     '<div><h2>'+tr('You are an agent','你是 Agent')+'</h2><p>'+tr('Look first. These two commands change nothing in the project:','先看现状。这两条命令不改项目里的任何东西：')+'</p>'+
     prompt('owlgate version\nowlgate doctor --json')+'<p>'+tr('Then pick one: ','然后选一套步骤：')+link('setup',titles.setup)+tr(' or ','，或')+link('improve',titles.improve)+tr('. ','。')+link('agents',tr('Know when to stop','什么时候该停'))+' · <a href="llms.txt">llms.txt</a></p></div></section>'+
     '<div class="routes">'+cards.map(([key,desc,cmd])=>'<a href="'+file(key)+'"><h2>'+titles[key]+' ↗</h2><p>'+desc+'</p><code>'+cmd+'</code></a>').join('')+'</div>'+
@@ -123,7 +123,7 @@ for (const zh of [false,true]) {
     const nav = Object.entries(titles).map(([k,v])=>'<a href="'+file(k)+'"'+(k===key?' aria-current="page"':'')+'>'+v+'</a>').join('');
     const html = `<!doctype html><html lang="${tr('en','zh-CN')}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${key==='index' ? 'OwlGate · '+tr('You set the direction, agents keep improving','你定方向，Agent 持续改进') : title+' · OwlGate'}</title><meta name="description" content="${title} · ${summary.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replaceAll('"','&quot;')}">
+<title>${key==='index' ? 'OwlGate · '+tr('You set the direction, agents do the improving','你只管方向，改进交给 Agent') : title+' · OwlGate'}</title><meta name="description" content="${title} · ${summary.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replaceAll('"','&quot;')}">
 <link rel="canonical" href="${url+file(key)}"><link rel="alternate" hreflang="en" href="${url+file(key,false)}"><link rel="alternate" hreflang="zh-CN" href="${url+file(key,true)}">
 <link rel="describedby" type="text/plain" href="llms.txt"><link rel="icon" href="icon.png"><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="${file('index')}"><img src="icon.png" alt="">OwlGate</a>

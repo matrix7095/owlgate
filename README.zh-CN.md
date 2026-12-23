@@ -2,9 +2,11 @@
 
 > [English README](./README.md)
 
-**你定方向，Agent 持续改进项目。**
+**你只管方向，改进交给 Agent。**
 
-OwlGate 是编程 Agent 和你之间的决策关口。动手前，它先判断一项改动合不合项目定位、值不值得做。提交后，它请另一个 Agent 审查。会改变方向的事，交给你定。
+放手让编程 Agent 自己改项目，容易出两个问题：做了没人需要的东西，做完又自己给自己批卷子。有了 OwlGate，动手前先过一关：这事值不值得做？改完再换另一个 Agent 来挑毛病。项目要不要换个方向，还是你说了算。
+
+它装在 Orca 里，也就是你运行编程 Agent 的应用。从这条命令开始：
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -12,17 +14,17 @@ orca plugin install matrix7095/owlgate
 
 [开始设置](#快速开始) · [我是 Agent](#给-agent) · [插件主页](https://orca.dev/plugins/matrix7095/owlgate)
 
-**一次没人布置的改进。** 有个 Agent 发现，多数审查结束后自己都会被白白叫醒一次。它写了方案，获批后才动手；另一个 Agent 审查通过，它就停在 PR 上。最后由负责人合并：[PR #357](https://github.com/matrix7095/owlgate/pull/357)。
+**有一次，没人开口，Agent 自己找到了活。** 代码检查了 21 次，有 15 次刚查完，它就被一条没用的消息叫起来。它提议让 OwlGate 抢先把消息收走。OwlGate 说值得做，它才动手，改了大约 7 行。另一个 Agent 看过没问题，它就停下来等，最后由项目负责人合并：[PR #357](https://github.com/matrix7095/owlgate/pull/357)。
 
-![PR #357 的真实案例。Agent 发现多数审查后会被白白叫醒一次，Oracle 批准方案，审查员放行提交，负责人合并 PR。](./docs/media/improve-zh.gif)
+![PR #357 的真实案例。Agent 提出想法，OwlGate 说值得做，另一个 Agent 检查代码，项目负责人合并。](./docs/media/improve-zh.gif)
 
 | 谁 | 做什么 |
 | --- | --- |
-| **你** | 认可一段简短的项目定位。定位要不要改、Agent 能做到哪一步，由你决定。 |
-| **你的 Agent** | 找到值得改的地方，动手改，自己测。由你开口，或由你的定时任务启动。 |
-| **OwlGate** | 对每份方案给出答复：可以做、先改改、不值得做，或者请你定。提交后请另一个 Agent 审查。 |
+| **你** | 说清楚项目做什么、不做什么。Agent 能放手到哪一步，也是你定。 |
+| **你的 Agent** | 找哪里值得改，改完自己先测。你说一声它就开始，挂个定时任务也行。 |
+| **OwlGate** | 不写代码，只给答复：做吧、先改改、别做了，或者去问你。写完的代码，它找另一个 Agent 检查。 |
 
-“不值得做”也是好结果。你会看到理由，以及什么情况下值得再提。
+听到“别做了”也不亏，你少养一段没用的代码，理由也会写清楚。
 
 ## 快速开始
 
@@ -30,8 +32,8 @@ orca plugin install matrix7095/owlgate
 
 1. 运行 `orca plugin install matrix7095/owlgate`。Orca 会显示来源、申请的权限和指纹。核对后如果信任，就运行 Orca 给出的批准命令。
 2. 按 `Mod+Alt+G` 打开 OwlGate。面板提示时点「安装 CLI」，再到「设置 → 主机与系统 → Agent 接入」点「一键安装」。
-3. 在你的仓库里对 Agent 说：*用 owlgate 技能为这个项目设置 OwlGate。* 它先看现状，再和你一起起草定位。你同意之前，它什么都不写。
-4. 然后说：*用 OwlGate 改进这个项目，做到 PR 审查通过就停。*
+3. 在你的仓库里对 Agent 说：*用 owlgate 技能为这个项目设置 OwlGate。* 它先看一遍项目，再和你商量着写几句话：项目做什么，不做什么。你点头之前，它什么都不写。
+4. 然后说：*用 OwlGate 改进这个项目，做到 PR 审查通过就停。* 它挑一处来改，留下 PR 等你合并，也可能说这次没什么要改。
 
 <details>
 <summary>只装 CLI，或固定版本</summary>
@@ -63,9 +65,9 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.4.ta
 
 ## 目前做到哪一步
 
-- **现在就能用**：审方案、审提交。在 [PR #178](https://github.com/matrix7095/owlgate/pull/178) 里，审查拦下过一个真实的 bug。
-- **做成过一次**：Agent 自己发起的改进，就是 [PR #357](https://github.com/matrix7095/owlgate/pull/357)。
-- **还没证明**：没人在场的定时任务能走完全程，以及几个月后收益还在。OwlGate 只提醒和记录，没法强迫 Agent 照流程走。
+- **现在就能用**：动手前问值不值得做，写完换个 Agent 检查。[PR #178](https://github.com/matrix7095/owlgate/pull/178) 里就拦下过一个真 bug。
+- **只成过一次**：Agent 自己找活、改好，再等人合并，就是 [PR #357](https://github.com/matrix7095/owlgate/pull/357)。
+- **还不敢说**：没人看着，定时任务能不能从头跑到尾；过了几个月，那些改动还有没有用。另外，OwlGate 只提醒和记录，Agent 真要跳过步骤，它拦不住。
 
 ## 了解更多
 

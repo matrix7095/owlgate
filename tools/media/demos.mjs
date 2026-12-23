@@ -45,31 +45,31 @@ const pill = (x, cy, label, color, lang, { anchor = "end" } = {}) => {
 
 const REVIEW = {
   en: {
-    counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Gate timeline",
+    counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Who did what",
     steps: [
-      { title: "Approve the plan", sub: ["The plan reworks how OwlGate", "reads its own command flags."], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "Block the commit", sub: ["After the change, --skip false", "counts as --skip."], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
-      { title: "Fix the parser", sub: ["The author makes the parser", "keep an explicit false."], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
-      { title: "Pass the fix", sub: ["The reviewer checks the new commit.", "Both blockers are resolved."], code: [["$", "owlgate review"]] },
+      { title: "Ask first", sub: ["OwlGate would read its own", "commands in a new way. Good idea?"], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "Caught in the check", sub: ["You write “don't skip”.", "The new code skips anyway."], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
+      { title: "The author fixes it", sub: ["When you write false,", "it now means false."], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
+      { title: "Checked once more", sub: ["Codex reads the new code.", "Both problems are gone."], code: [["$", "owlgate review"]] },
     ],
     rows: [
-      { label: "Plan", by: "Claude", verdict: "Approve", tone: GREEN, note: "Claude · no blockers" },
-      { label: "Review R1", by: "Codex", verdict: "Block", tone: RED, note: "Codex · --skip false turns skip on" },
-      { label: "Review R2", by: "Codex", verdict: "Pass", tone: GREEN, note: "Codex · both blockers resolved" },
+      { label: "Idea", by: "Claude", verdict: "Approve", tone: GREEN, note: "Claude · go ahead" },
+      { label: "First check", by: "Codex", verdict: "Block", tone: RED, note: "Codex · it skips when told not to" },
+      { label: "Second check", by: "Codex", verdict: "Pass", tone: GREEN, note: "Codex · both problems fixed" },
     ],
   },
   zh: {
-    counter: (n) => `真实案例 0${n} / 04`, timeline: "门禁时间线",
+    counter: (n) => `真实案例 0${n} / 04`, timeline: "谁做了什么",
     steps: [
-      { title: "批准方案", sub: ["方案要改写 OwlGate", "解析命令参数的方式。"], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "拦下提交", sub: ["改动之后，--skip false", "被当成了 --skip。"], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
-      { title: "作者修复", sub: ["作者修改解析器，", "保留明确写出的 false。"], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
-      { title: "复审放行", sub: ["审查员检查新提交，", "两个阻塞问题都已解决。"], code: [["$", "owlgate review"]] },
+      { title: "动手前先问", sub: ["OwlGate 读命令的方式要改，", "这么改行不行？"], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "检查时露馅了", sub: ["明明写着“不跳过”，", "新代码却照样跳过。"], code: [["$", "owlgate review"], ["-", "--skip false → skip = true"]] },
+      { title: "作者改好", sub: ["写的是 false，", "就按 false 来。"], code: [["-", "--skip false → skip = true"], ["+", "--skip false → skip = false"]] },
+      { title: "再查一遍", sub: ["Codex 看了新代码，", "两个问题都没了。"], code: [["$", "owlgate review"]] },
     ],
     rows: [
-      { label: "方案", by: "Claude", verdict: "批准", tone: GREEN, note: "Claude · 没有阻塞问题" },
-      { label: "审查 R1", by: "Codex", verdict: "拦截", tone: RED, note: "Codex · --skip false 变成了跳过" },
-      { label: "审查 R2", by: "Codex", verdict: "放行", tone: GREEN, note: "Codex · 两个阻塞问题已解决" },
+      { label: "想法", by: "Claude", verdict: "批准", tone: GREEN, note: "Claude · 可以动手" },
+      { label: "第一次检查", by: "Codex", verdict: "拦下", tone: RED, note: "Codex · 写了不跳过，还是跳过了" },
+      { label: "第二次检查", by: "Codex", verdict: "通过", tone: GREEN, note: "Codex · 两个问题都修好了" },
     ],
   },
 };
@@ -82,31 +82,31 @@ const IMPROVE = {
   en: {
     counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Who did what",
     steps: [
-      { title: "Find something", sub: ["Most reviews woke the agent again,", "and it had nothing to do."], code: [["!", "1 orchestration message"]] },
-      { title: "Ask if it is worth it", sub: ["Oracle checks scope and value", "before any code is written."], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "Fix it, get a review", sub: ["About seven lines of product code.", "Another agent checks the commit."], code: [["$", "owlgate review"]] },
-      { title: "Stop at the PR", sub: ["The agent does not merge.", "That is the owner's decision."], code: [["+", "PR #357 merged"]] },
+      { title: "Woken for nothing", sub: ["A review ends, a message wakes the", "agent, and there is nothing to do."], code: [["!", "1 orchestration message"]] },
+      { title: "“Worth fixing?”", sub: ["It asks OwlGate first,", "before it writes any code."], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "Someone else checks", sub: ["It changes about seven lines.", "Another agent looks for mistakes."], code: [["$", "owlgate review"]] },
+      { title: "Then it waits", sub: ["The agent does not merge", "its own work. The owner does."], code: [["+", "PR #357 merged"]] },
     ],
     rows: [
-      { label: "Idea", by: "Agent", verdict: "Found", tone: BLUE, note: "Agent · nobody asked for it" },
-      { label: "Plan", by: "Oracle", verdict: "Approve", tone: GREEN, note: "Oracle · in the first round" },
-      { label: "Commit", by: "Reviewer", verdict: "Pass", tone: GREEN, note: "Reviewer · another agent" },
+      { label: "Idea", by: "Agent", verdict: "Found", tone: BLUE, note: "Agent · nobody had asked" },
+      { label: "Worth it?", by: "OwlGate", verdict: "Yes", tone: GREEN, note: "OwlGate · on the first try" },
+      { label: "Code", by: "Another agent", verdict: "Pass", tone: GREEN, note: "Another agent · checked it" },
       { label: "Merge", by: "Owner", verdict: "Merged", tone: INK.amber, note: "Owner · has the last word" },
     ],
   },
   zh: {
-    counter: (n) => `真实案例 0${n} / 04`, timeline: "每一步是谁做的",
+    counter: (n) => `真实案例 0${n} / 04`, timeline: "谁做了什么",
     steps: [
-      { title: "自己发现问题", sub: ["多数审查结束后，Agent 都会", "被叫醒一次，却无事可做。"], code: [["!", "1 orchestration message"]] },
-      { title: "先问值不值得做", sub: ["写代码之前，Oracle 判断", "合不合定位、有没有价值。"], code: [["$", "owlgate oracle plan plan.md"]] },
-      { title: "改好，再送审查", sub: ["产品代码只改了约 7 行，", "由另一个 Agent 检查提交。"], code: [["$", "owlgate review"]] },
-      { title: "停在 PR，等你定", sub: ["Agent 不自己合并，", "合不合由负责人决定。"], code: [["+", "PR #357 merged"]] },
+      { title: "又被白叫一次", sub: ["代码一检查完就来条消息，", "看完发现没自己的事。"], code: [["!", "1 orchestration message"]] },
+      { title: "先问：值得改吗？", sub: ["写代码之前，", "先拿想法去问 OwlGate。"], code: [["$", "owlgate oracle plan plan.md"]] },
+      { title: "换个 Agent 检查", sub: ["它改了大约 7 行，", "另一个 Agent 来挑毛病。"], code: [["$", "owlgate review"]] },
+      { title: "停下来，等人点头", sub: ["Agent 不合并自己的代码，", "这一步留给项目负责人。"], code: [["+", "PR #357 merged"]] },
     ],
     rows: [
-      { label: "发现", by: "Agent", verdict: "提出", tone: BLUE, note: "Agent · 没人布置" },
-      { label: "方案", by: "Oracle", verdict: "批准", tone: GREEN, note: "Oracle · 第一轮就通过" },
-      { label: "提交", by: "Reviewer", verdict: "放行", tone: GREEN, note: "Reviewer · 另一个 Agent" },
-      { label: "合并", by: "负责人", verdict: "合并", tone: INK.amber, note: "负责人 · 最后拍板" },
+      { label: "想法", by: "Agent", verdict: "有了", tone: BLUE, note: "Agent · 没人让它找" },
+      { label: "值得做吗", by: "OwlGate", verdict: "值得", tone: GREEN, note: "OwlGate · 问一次就同意了" },
+      { label: "代码", by: "另一个 Agent", verdict: "通过", tone: GREEN, note: "另一个 Agent · 检查过了" },
+      { label: "合并", by: "项目负责人", verdict: "已合并", tone: INK.amber, note: "项目负责人 · 最后说了算" },
     ],
   },
 };
@@ -158,15 +158,15 @@ export const reviewDemo = (lang) => caseDemo(lang, REVIEW, "PR #178", REVIEW_DON
 const DELEGATION = {
   en: {
     context: "Overnight delegation", counter: "EXAMPLE",
-    head: ["Keep work moving", "overnight."], body: ["Delegate routine choices to Oracle", "so your agent can keep working."],
-    note: "High-risk decisions still need your approval.",
-    rows: [["23:00", "Delegation starts", "Just this repo, for 8 hours."], ["01:20", "A choice comes up", "Reuse a function or write a new one?"], ["01:21", "Oracle picks reuse", "The agent continues writing tests."]],
+    head: ["Keep work moving", "overnight."], body: ["While you sleep, OwlGate settles", "the small choices for your agent."],
+    note: "Anything risky waits until you are up.",
+    rows: [["23:00", "You turn it on", "Just this repo, for 8 hours."], ["01:20", "A small choice", "Use what we have, or write a new one?"], ["01:21", "Use what we have", "It does the job. On with the tests."]],
   },
   zh: {
-    context: "夜间托管", counter: "示例",
-    head: ["别让一个小决定", "卡住一整晚。"], body: ["托管期间，Oracle 在授权范围内", "辅助决策，编程助手继续工作。"],
-    note: "高风险决定仍由你确认。",
-    rows: [["23:00", "睡前开启托管", "仅当前仓库，托管 8 小时。"], ["01:20", "遇到一个小选择", "复用现有函数，还是另写一个？"], ["01:21", "Oracle 选择复用", "现有函数够用，助手继续写测试。"]],
+    context: "智能托管", counter: "示例",
+    head: ["别让一件小事", "卡住一整晚。"], body: ["你睡着的时候，小选择由", "OwlGate 来定，Agent 接着写。"],
+    note: "风险大的，等你醒来再定。",
+    rows: [["23:00", "睡前打开托管", "只管这个仓库，管 8 小时。"], ["01:20", "碰上一个小选择", "用现成的函数，还是新写一个？"], ["01:21", "用现成的", "它够用了，接着写测试。"]],
   },
 };
 
