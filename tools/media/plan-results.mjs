@@ -2,24 +2,26 @@ import { fontFor, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./
 
 const COPY = {
   en: {
-    eyebrow: "PLAN REVIEW", title: "Four answers from Oracle",
+    eyebrow: "PLAN REVIEW", title: "Five answers from Oracle",
     subtitle: "Your agent sends a short plan before it edits code.",
     plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
     rows: [
       { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Keep the watchpoints while coding." },
       { tag: "REVISE", exit: "exit 1", head: "Fix the blockers first", body: "Each blocker names its source." },
+      { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing, stop", body: "Says why and when to look again." },
       { tag: "ASK_OWNER", exit: "exit 3", head: "Only you can decide", body: "Numbered options and a recommendation." },
       { tag: "CONFIRM", exit: "exit 3", head: "Passed, waiting for your OK", body: "Shown when plan confirmation is on." },
     ],
     footer: "Approval covers the plan. The commit still gets its own review before push.",
   },
   "zh-CN": {
-    eyebrow: "方案审核", title: "Oracle 的四种答复",
+    eyebrow: "方案审核", title: "Oracle 的五种答复",
     subtitle: "编程助手改代码前，先交一份简短方案。",
     plan: "方案", planLines: ["缓存键加上", "主机和项目路径"], oracle: "Oracle",
     rows: [
       { tag: "APPROVE", exit: "退出码 0", head: "可以动手", body: "写代码时留意提示的风险点。" },
       { tag: "REVISE", exit: "退出码 1", head: "先改掉阻塞项", body: "每个阻塞项都注明来源。" },
+      { tag: "NO_CHANGE", exit: "退出码 1", head: "不值得做，就此停手", body: "写明理由和重新考虑的条件。" },
       { tag: "ASK_OWNER", exit: "退出码 3", head: "需要你来拍板", body: "附编号选项和推荐做法。" },
       { tag: "CONFIRM", exit: "退出码 3", head: "已通过，等你确认", body: "打开“方案先确认”时出现。" },
     ],
@@ -27,13 +29,13 @@ const COPY = {
   },
 };
 
-const TONES = ["#4ADE80", "#F59E0B", "#A78BFA", "#E8A33A"];
+const TONES = ["#4ADE80", "#F59E0B", "#94A3B8", "#A78BFA", "#E8A33A"];
 
 export function planResultsSvg(lang = "en") {
   const T = (x, y, str, o = {}) => text(x, y, str, { family: fontFor(lang), ...o });
   const c = COPY[lang], W = 1600, H = 900;
-  const planX = 96, planY = 338, planW = 300, planH = 176, gateCX = 572, gateCY = 426;
-  const rowX = 792, rowW = 712, rowH = 108, rowGap = 24, rowY0 = 226, tagW = 188;
+  const planX = 96, planY = 368, planW = 300, planH = 176, gateCX = 572, gateCY = 456;
+  const rowX = 792, rowW = 712, rowH = 108, rowGap = 16, rowY0 = 206, tagW = 188;
   const rows = c.rows.map((r, i) => {
     const y = rowY0 + i * (rowH + rowGap), tone = TONES[i], midY = y + rowH / 2;
     return `
