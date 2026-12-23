@@ -44,7 +44,7 @@ Everything else inside an approved plan is yours to settle. Do not ask the owner
 
 This is the only setup procedure. It works with or without the OwlGate skill.
 
-1. **Look first and write nothing.** Run `owlgate version` and `owlgate doctor --json`. Read `data.scope`, `data.checks.policy` and `data.checks.prePushHook`. Check Lefthook, uncommitted work, and open branches or pull requests for an earlier draft. Continue that draft and do not ask its questions again.
+1. **Look first and write nothing.** Run `owlgate version` and `owlgate doctor --json`. If the command is missing, ask the owner before you install it with `npm install -g owlgate` (Node.js 24+). Read `data.scope`, `data.checks.policy` and `data.checks.prePushHook`. Check Lefthook, uncommitted work, and open branches or pull requests for an earlier draft. Continue that draft and do not ask its questions again.
    - Before 5.0.0, `owlgate init` could change branch protection on the host. Without `data.scope` the client cannot report the scope. In both cases stay read-only, name what you could not check and ask the owner to upgrade.
 2. **Act on `data.scope.status`.**
    - `present`: show the scope and reuse it. Draft nothing.

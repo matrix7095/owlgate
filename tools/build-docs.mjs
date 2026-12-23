@@ -113,7 +113,7 @@ for (const zh of [false,true]) {
     overnight:warning+agentGuide('overnight')+'<h2>options.yaml</h2>'+render('\n\n~~~yaml\n'+read('skills/owlgate/examples/options.yaml')+'~~~',entry),
     models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',readmeSource)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
     scope:body(tr('Keep work within project scope','让改动符合项目定位'))+render(section(workflow,'## '+tr('Project scope','项目定位'),'## '+tr('Required plan evidence','需要方案的路径')),entry),
-    agents:agentGuide('start')+titled('preview',agentGuide('preview')),
+    agents:render(workflow.split('\n## ')[0].split(/\n\n+/).pop(),entry)+agentGuide('start')+titled('preview',agentGuide('preview')),
     setup:agentGuide('setup'), improve:agentGuide('improve'),
     cli:body(tr('CLI reference','命令索引')).replace('<details>','<details open>'),
     remove:render(section(readme,'### '+tr('Uninstalling & Cleaning Up','卸载与清理'),'</details>'),source),

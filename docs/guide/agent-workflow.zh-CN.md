@@ -44,7 +44,7 @@
 
 接入只有这一套步骤。有没有加载 OwlGate Skill 都适用。
 
-1. **先看，不写。** 运行 `owlgate version` 和 `owlgate doctor --json`。读 `data.scope`、`data.checks.policy` 和 `data.checks.prePushHook`。再看 Lefthook、未提交的改动，以及可能存有旧草稿的分支和 PR。有旧草稿就接着做，不重复提问。
+1. **先看，不写。** 运行 `owlgate version` 和 `owlgate doctor --json`。没有这个命令，先问过负责人再装：`npm install -g owlgate`（需要 Node.js 24+）。读 `data.scope`、`data.checks.policy` 和 `data.checks.prePushHook`。再看 Lefthook、未提交的改动，以及可能存有旧草稿的分支和 PR。有旧草稿就接着做，不重复提问。
    - 5.0.0 之前的 `owlgate init` 可能修改托管平台的分支保护。没有 `data.scope` 的版本报告不了定位。两种情况都只读不写，说明哪些没能核对，请负责人升级。
 2. **按 `data.scope.status` 处理。**
    - `present`：展示并沿用，不再起草。
