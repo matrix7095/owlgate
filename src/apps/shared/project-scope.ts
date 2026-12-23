@@ -5,6 +5,7 @@ import { readLocalTextFileAtRef, resolveHeadSha, resolveOriginDefaultSha, runGit
 import { appendUntrustedBlock } from "../../kernel/oracle-roles.js";
 import { MAX_SCOPE_FILE_BYTES, parseProjectScope } from "../../kernel/project-scope.js";
 import { resolveOracleConfig } from "../../kernel/policy.js";
+import { resolveEffectiveRubricEnforcement } from "../../kernel/rubrics.js";
 import { decodeRoundOutcome, type RoundOutcome, type ScopeBasis } from "../../kernel/round-outcome.js";
 import type { CaseRecord, RoundRecord } from "../../ports/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
@@ -90,7 +91,7 @@ export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJ
   if (!loaded.ok) return { ok: false, key: null, error: loaded.error };
   if (ref) { try { rubrics = runGit(repoRoot, ["rev-parse", "--verify", "-q", `${ref}:${REPO_RUBRICS_REL_DIR}`]); } catch {} }
   const { confirm_plans: _confirm, ...oracle } = loaded.policy.oracle ?? {};
-  const own = loadRubricCatalog({ repoMode: "none", ...(env ? { env } : {}) }).docs.filter((d) => d.namespace === "user" && d.roles.includes("oracle") && d.stages.includes("plan")).map((d) => [d.id, d.version, d.defaultEnforcement, d.body]);
+  const own = loadRubricCatalog({ repoMode: "none", ...(env ? { env } : {}) }).docs.filter((d) => d.namespace === "user" && resolveEffectiveRubricEnforcement(loaded.policy, d) !== "off" && d.roles.includes("oracle") && d.stages.includes("plan")).map((d) => [d.id, d.version, d.defaultEnforcement, d.body]);
   return { ok: true, key: digest(oracle, loaded.policy.rubrics ?? null, rubrics, ...(own.length ? [own] : [])), policy: loaded.policy, ref };
 }
 

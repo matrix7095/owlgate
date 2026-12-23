@@ -48,6 +48,19 @@ describe("the round limit counts every open blocker", () => {
     expect(await p.ask(version(3), revise([again("P1")], ["P2"]))).toMatchObject({ exit: 0, result: "APPROVE", data: { softLanded: true, advisoryWatchpointIds: ["P1"] } });
   });
 
+  it.each([false, true])("lists every blocker that the limit let through, also when the answer is read again (confirm_plans: %s)", async (confirm) => {
+    const p = project({ policy: limit(2, confirm) });
+    await p.ask(version(1), revise([P1]));
+    await p.ask(version(2), revise([again("P1"), P2]));
+    const third = await p.ask(version(3), revise([again("P2")]));
+    expect(third).toMatchObject({ result: confirm ? "CONFIRM" : "APPROVE", data: { softLanded: true, advisoryWatchpointIds: ["P2", "P1"] } });
+    expect(third.data["stillOpen"]).toBeUndefined();
+    if (!confirm) return;
+    const waiting = await p.ask(version(3), APPROVE);
+    expect(waiting).toMatchObject({ result: "CONFIRM", dispatched: 0 });
+    expect((waiting.data["findings"] as { id: string }[]).map((f) => f.id)).toEqual(["P2", "P1"]);
+  });
+
   it.each([["resolved", revise([again("P1")], ["P2"])], ["raised again", revise([again("P1"), again("P2")])]])("applies the limit once the other blocker was %s", async (_name, answer) => {
     const p = project();
     await p.ask(version(1), revise([P1]));
@@ -157,5 +170,15 @@ describe("what counts as the same basis", () => {
     expect(await p.ask(version(1), APPROVE)).toMatchObject({ dispatched: 0 });
     rubric("blocking");
     expect(await p.ask(version(1), APPROVE)).toMatchObject({ exit: 0, dispatched });
+  });
+
+  it("ignores the owner's own rubric while the policy switches it off", async () => {
+    const p = project({ policy: "rubrics:\n  items:\n    user/own:\n      enforcement: off\n" }), dir = join(p.box, "rubrics");
+    const rubric = (text: string) => writeFileSync(join(dir, "own.md"), `---\nid: user/own\nversion: 1\ndescription: Own rule.\nroles: [oracle]\nstages: [plan]\npaths: ["**/*"]\ndefault_enforcement: advisory\n---\n\n${text}\n`);
+    mkdirSync(dir);
+    rubric("Name the caller.");
+    await p.ask(version(1), APPROVE);
+    rubric("Name every caller.");
+    expect(await p.ask(version(1), APPROVE)).toMatchObject({ dispatched: 0, data: { alreadyApproved: true } });
   });
 });

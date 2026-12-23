@@ -14,7 +14,7 @@ import { decodeRoundOutcome, encodeConfirmedPlan, encodeRoundResult, isJudgedPla
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec,
-  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria, omittedBlockers,
+  blockersReachedRoundCap, enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria, omittedBlockers, outstandingBlocker,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
 import { computePlanSectionDiff, planWordsKept } from "../../../kernel/plan-sections.js";
@@ -719,11 +719,12 @@ export async function handleOracle(
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
-      const conclusion = capped.conclusion, findings = conclusion.findings ?? [];
-      const oracleAsk = conclusion.result === "ASK_OWNER", stopped = conclusion.result === "NO_CHANGE";
-      const softLanded = conclusion.result === "REVISE" && blockersReachedRoundCap(conclusion, {
+      const answered = capped.conclusion, omitted = answered.result === "REVISE" ? omittedBlockers(answered, priorOpenBlockers) : [];
+      const softLanded = answered.result === "REVISE" && blockersReachedRoundCap(answered, {
         earlier: reusableCase ? judged.map((j) => j.outcome.findings ?? []) : [], open: priorOpenBlockers, planMaxRounds,
       });
+      const conclusion = softLanded && omitted.length ? { ...answered, findings: [...(answered.findings ?? []), ...omitted.map(outstandingBlocker)] } : answered, findings = conclusion.findings ?? [];
+      const oracleAsk = conclusion.result === "ASK_OWNER", stopped = conclusion.result === "NO_CHANGE";
       const oracleApproved = conclusion.result === "APPROVE" || softLanded;
       if (oracleApproved && linkedStop && !nonEmptyString(conclusion.reopen_reason)) {
         const message = `Oracle conclusion invalid after retry: ${REOPEN_REASON_REQUIRED}.`;
@@ -736,7 +737,7 @@ export async function handleOracle(
       const ownerView = oracleAsk ? ownerQuestionView(conclusion) : confirmAsk ? confirmPlanQuestion(caseId, round, softLanded ? blockerFindings.length : 0) : null;
       const effectiveResult = confirmAsk ? "CONFIRM" : oracleAsk ? "ASK_OWNER" : stopped ? "NO_CHANGE" : approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
-      const stillOpen = conclusion.result === "REVISE" ? omittedBlockers(conclusion, priorOpenBlockers) : [];
+      const stillOpen = softLanded ? [] : omitted;
       const planNotes = [...stillOpen.map((b) => `Still open from an earlier round, not repeated by Oracle: [${b.id}]${b.section ? ` [${b.section}]` : ""}: ${b.claim}${b.acceptanceCriteria ? `\n    acceptance_criteria: ${b.acceptanceCriteria}` : ""}`), ...(capped.downgraded.length > 0
         ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
         : [])];

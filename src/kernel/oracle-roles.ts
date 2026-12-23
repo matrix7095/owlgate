@@ -198,6 +198,8 @@ const continuesBlocker = (f: OraclePlanFinding, resolvedIds: readonly string[] |
   f.prior_id && !resolvedIds?.includes(f.prior_id) && isOpen(f.prior_id) ? f.prior_id : null;
 
 const OUTSTANDING_NOTE = " [outstanding prior blocker not listed in resolved_prior_ids]";
+export const outstandingBlocker = (b: PriorPlanFindingContext): OraclePlanFinding =>
+  ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id });
 type RaisedFinding = { readonly id?: unknown; readonly severity?: unknown; readonly claim?: unknown; readonly prior_id?: unknown };
 
 /** The earlier blockers that are still open although this answer neither resolved, repeated nor continued them. */
@@ -262,7 +264,7 @@ export function enforcePlanConvergenceFreeze(conclusion: OracleConclusion, input
   if (downgraded.length === 0 && rekeyedIds.length === 0) return { conclusion: { ...conclusion, findings: nextFindings }, downgraded: [], rekeyedIds: [] };
   const effectiveFindings = restoreUnresolvedBlockers(
     nextFindings, input.priorOpenBlockers, new Set(conclusion.resolved_prior_ids ?? []), null, downgraded.length > 0,
-    (b): OraclePlanFinding => ({ id: b.id, severity: "blocker", section: b.section, claim: `${b.claim}${OUTSTANDING_NOTE}`, acceptance_criteria: b.acceptanceCriteria ?? "Address the prior blocker in the plan.", prior_id: b.id }),
+    outstandingBlocker,
   );
   const result = conclusion.result === "ASK_OWNER" || conclusion.result === "NO_CHANGE" ? conclusion.result : effectiveFindings.some((f) => f.severity === "blocker") ? "REVISE" : "APPROVE";
   return { conclusion: { ...conclusion, result, findings: effectiveFindings }, downgraded, rekeyedIds };
