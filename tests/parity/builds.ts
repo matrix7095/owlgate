@@ -5,7 +5,7 @@ import type { Build } from "./sandbox.js";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
 /** The release that new code is compared with, and the last release whose status has no `snapshotVersion` (ADR-0021). */
-export const REFERENCE = "v5.2.7", OLD_STATUS = "v5.0.0";
+export const REFERENCE = "v5.2.8", OLD_STATUS = "v5.0.0";
 const INSTALLED = ["bin", "messages", "orca-plugin.json", "package.json", "policy", "prompts", "skills", "src", "tsconfig.json"];
 
 function ensureTag(ref: string): void {

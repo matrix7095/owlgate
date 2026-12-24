@@ -533,7 +533,7 @@ export const SCENARIOS: readonly Scenario[] = [
   } },
   { name: "paired-same-version", play: paired("same", "cli-terminals") },
   { name: "paired-host-api", play: paired("same", "host-terminals") },
-  { name: "paired-reference-version", play: paired("v5.2.7", "cli-terminals") },
+  { name: "paired-reference-version", play: paired("v5.2.8", "cli-terminals") },
   { name: "paired-old-status", play: paired("v5.0.0", "cli-terminals") },
   { name: "paired-old-status-host-api", play: paired("v5.0.0", "host-terminals") },
   { name: "paired-late-reply", play: async (s) => {

@@ -50,10 +50,11 @@ const DELEGATION_VIEWS = ["timeline_worktree", "timeline_host", "delegation_acti
 export const PANEL_PARTS = [
   ["src/kernel/case-summary.ts", TIMELINE_BASE_VIEWS],
   ["src/kernel/pipeline/", TIMELINE_BASE_VIEWS],
-  ["src/apps/plugin/panel/timeline/", TIMELINE_BASE_VIEWS],
-  ["src/apps/plugin/panel/format/", [...TIMELINE_BASE_VIEWS, "settings_policy", "settings_system"]],
+  ["src/apps/plugin/panel/timeline/", [...TIMELINE_BASE_VIEWS, "delegation_active"]],
+  ["src/apps/plugin/panel/format/", [...TIMELINE_BASE_VIEWS, "delegation_active", "settings_policy", "settings_system"]],
   ["src/apps/plugin/panel/policy/delegation-hints.ts", DELEGATION_VIEWS],
   ["src/apps/plugin/panel/delegation-demos.ts", DELEGATION_VIEWS],
+  ["src/apps/plugin/panel/policy/compensation.ts", ["delegation_active"]],
   ["src/apps/plugin/panel/policy/rubrics.ts", ["settings_policy"]],
   ["src/apps/plugin/panel/policy/quota.ts", ["settings_policy"]],
   ["src/apps/plugin/panel/policy/", ["settings_policy", "settings_policy_dirty"]],

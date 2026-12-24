@@ -44,7 +44,7 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 ```sh
 pnpm run build && pnpm run parity     # the last compared release against dist/
 pnpm run parity --self-check          # plants one mistake of each past kind and requires that it is seen
-pnpm run parity --new v5.2.7 review   # the release against itself, only the scenarios with "review" in the name
+pnpm run parity --new v5.2.8 review   # the release against itself, only the scenarios with "review" in the name
 ```
 
 The HTTPS status channel (`src/apps/cli/status-forward.ts`) and Windows are not covered. Their own tests are.

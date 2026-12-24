@@ -12,7 +12,7 @@ import { SCENARIOS, type Scenario } from "./scenarios.js";
  * The judge: plays every scenario on a released build and on the current one, and lists each difference that a user, an agent or GitHub could see.
  *
  *   node --import tsx tests/parity/run.ts [name…]                  the release against `dist/` (run `pnpm run build` first)
- *   node --import tsx tests/parity/run.ts --new v5.2.7             the release against itself: any difference is noise in the judge
+ *   node --import tsx tests/parity/run.ts --new v5.2.8             the release against itself: any difference is noise in the judge
  *   node --import tsx tests/parity/run.ts --self-check [name…]     plants each defect of defects.ts and requires that it is seen
  *
  * `--keep` leaves the sandboxes and both observations on disk.

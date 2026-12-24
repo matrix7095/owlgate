@@ -589,7 +589,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       views: [],
     });
 
-    const timelineOnly = resolveChangedPanelTargets(["src/apps/plugin/panel/timeline/view.tsx"]);
+    const timelineOnly = resolveChangedPanelTargets(["src/kernel/pipeline/types.ts"]);
     expect(timelineOnly.skip).toBe(false);
     expect(timelineOnly.fullRebuild).toBe(false);
     expect(timelineOnly.views).toEqual([
@@ -612,6 +612,11 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     ]);
 
     for (const file of ["attention.ts", "blockers.ts"]) expect(resolveChangedPanelTargets([`src/kernel/pipeline/${file}`]).views, file).toEqual(timelineOnly.views);
+
+    // The timeline also shows the decisions that wait for a look, with the way to undo them.
+    const withDecisions = [...timelineOnly.views, "delegation_active", "delegation_active_en"];
+    for (const file of ["view.tsx", "parts.tsx", "host-scope.tsx"]) expect(resolveChangedPanelTargets([`src/apps/plugin/panel/timeline/${file}`]).views, file).toEqual(withDecisions);
+    expect(resolveChangedPanelTargets(["src/apps/plugin/panel/policy/compensation.ts"]).views).toEqual(["delegation_active", "delegation_active_en"]);
 
     const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/policy/rubrics.ts"], { locale: "en" });
     expect(rubricsEn.views).toEqual(["settings_policy_en"]);
