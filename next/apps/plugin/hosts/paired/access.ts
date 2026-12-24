@@ -1,7 +1,8 @@
 import { compact } from "../../../../kernel/compact.js";
 import { DEFAULT_LOCALE, type SupportedLocale } from "../../i18n/index.js";
+import { installCliOnPairedEnv, type InstallResult } from "../install.js";
 import type { ProjectList } from "../paired-host.js";
-import { canOverlapPairedStatus, listPairedEnvReposWithMetaAsync } from "../project-lists.js";
+import { canOverlapPairedStatus, listPairedEnvReposWithMetaAsync, listPairedEnvWorktreesAsync } from "../project-lists.js";
 import { type RemoteCliOptions, runBatchConfigPathOnPairedEnv, runCliOnPairedEnv } from "../run-cli.js";
 import type { HostApiBridge, HostApiRemoteContext, PairedEnvWorktreeEntry, RemoteCliResult, RemoteExecDiag, RepoOptionView } from "../types.js";
 
@@ -33,6 +34,11 @@ export class PairedAccess {
     return runRemote ? runRemote(this.name, args) : runCliOnPairedEnv(this.name, args, { ...this.options(), ...compact({ watch }) });
   }
 
+  installCli(): Promise<InstallResult> {
+    const { installCli, locale, orcaBin } = this.ops;
+    return installCli ? installCli(this.name) : installCliOnPairedEnv(this.name, compact({ locale, orcaBin }));
+  }
+
   /** Asks for the root of several folders with one command. Null when it has to be one command for each. */
   async checkRoots(paths: readonly string[]): Promise<ReadonlyMap<string, RemoteCliResult> | null> {
     const { probeRepoRoots, runRemote, orcaBin } = this.ops;
@@ -46,6 +52,11 @@ export class PairedAccess {
       this.log("warn", "remote.repos", `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
       return NO_PROJECTS;
     }
+  }
+  listWorktrees(force: boolean): Promise<readonly PairedEnvWorktreeEntry[]> {
+    const { listWorktrees, listRepos, runRemote } = this.ops;
+    if (listWorktrees) return listWorktrees(this.name, { force });
+    return listRepos || runRemote ? Promise.resolve([]) : listPairedEnvWorktreesAsync(this.name, undefined, undefined, this.context(), { force });
   }
   /** True when a status can be read before the projects are known. */
   canReadEarly(): boolean { return Boolean(this.ops.listRepos ?? this.ops.runRemote) || canOverlapPairedStatus(this.name, this.context()); }

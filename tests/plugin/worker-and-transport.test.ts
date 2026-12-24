@@ -7244,9 +7244,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       });
       worker(orca);
-      for (let i = 0; i < 24; i += 1) await Promise.resolve();
-
-      expect(repairCalls).toBe(1);
+      await vi.waitFor(() => expect(repairCalls).toBe(1));
       for (const keep of ["activeHost", "panelTab", "settingsTab", "settingsScope", "followWorkspace", "listScope", "panel.snapshot"]) {
         expect(storage.has(keep)).toBe(true);
       }

@@ -1,6 +1,5 @@
 import type { WorktreeBadgeConfig } from "../../kernel/worktree-badge.js";
 import type { HostClient, LeaseTerms, PolicyTarget, ScriptTest } from "./hosts/client.js";
-import { installCliOnPairedEnv } from "./hosts/install.js";
 import { PairedAccess, type RemoteHostOps } from "./hosts/paired/access.js";
 import { pairedClient } from "./hosts/paired/client.js";
 import { type PairedSnapshotRequest, readPairedSnapshot } from "./hosts/paired/snapshot.js";
@@ -29,11 +28,11 @@ export const runRemotePolicyTest = (name: string, repoRoot: string, ops?: Remote
 export const setRemotePaused = (name: string, paused: boolean, ops?: RemoteHostOps) => pairedClient(name, ops).setPaused(paused);
 export const setRemoteWorktreeBadge = (name: string, patch: Partial<WorktreeBadgeConfig>, ops?: RemoteHostOps) => pairedClient(name, ops).setBadge(patch);
 export const grantRemoteDelegationLease = (name: string, terms: LeaseTerms, ops?: RemoteHostOps) => pairedClient(name, ops).grantLease(terms);
-export const revokeRemoteDelegationLease = (name: string, repoRoot?: string | null, ops?: RemoteHostOps) => pairedClient(name, ops).revokeLease(repoRoot ?? null);
+export const revokeRemoteDelegationLease = (name: string, repoRoot?: string | null, ops?: RemoteHostOps) => pairedClient(name, ops).revokeLease({ repoRoot: repoRoot ?? null, repoOnly: true });
 export const testRemoteDelegationScript = (name: string, script: string | null | undefined, ops?: RemoteHostOps, timezone?: string | null, quietWindow?: ScriptTest["quietWindow"]) => pairedClient(name, ops).testScript({ script, timezone, quietWindow });
 export const reviewRemoteDelegationDecision = (name: string, caseId: string, action: Parameters<HostClient["reviewDecision"]>[1], ops?: RemoteHostOps) => pairedClient(name, ops).reviewDecision(caseId, action);
 export const formatDecisionReviewOutcome = (caseId: string, action: "accept" | "rollback", data: Record<string, unknown> | null, locale: SupportedLocale = DEFAULT_LOCALE) => formatOutcome(caseId, action, data, { locale });
 export const loadRemoteQuotas = (name: string, ops?: RemoteHostOps) => pairedClient(name, ops).readQuotas();
 export const loadRemoteGuidanceStatus = (name: string, ops?: RemoteHostOps) => pairedClient(name, ops).readGuidance();
 export const runRemoteGuidanceAction = (name: string, action: Parameters<HostClient["changeGuidance"]>[0], agent: string | undefined, ops?: RemoteHostOps) => pairedClient(name, ops).changeGuidance(action, agent);
-export const installRemoteCli = async (name: string, { installCli, locale, orcaBin }: RemoteHostOps = {}) => installCli ? installCli(name) : installCliOnPairedEnv(name, { ...(locale ? { locale } : {}), ...(orcaBin ? { orcaBin } : {}) });
+export const installRemoteCli = (name: string, ops?: RemoteHostOps) => new PairedAccess(name, ops).installCli();

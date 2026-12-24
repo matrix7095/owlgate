@@ -2586,7 +2586,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         return { handlers, liveRepoRequests, presenceRequests };
       };
 
-      const flushMicrotasks = async (n = 16) => {
+      const flushMicrotasks = async (n = 40) => {
         for (let i = 0; i < n; i += 1) await Promise.resolve();
       };
 
