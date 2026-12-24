@@ -20,7 +20,11 @@ import { SCENARIOS, type Scenario } from "./scenarios.js";
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { old: { type: "string" }, new: { type: "string" }, "self-check": { type: "boolean" }, keep: { type: "boolean" } } });
 const work = mkdtempSync(join(tmpdir(), "owlgate-parity-"));
 process.env["NODE_COMPILE_CACHE"] = join(work, "compile-cache");
-const wanted = <T extends { name: string }>(items: readonly T[]) => items.filter((i) => positionals.length === 0 || positionals.some((p) => i.name.includes(p)));
+function wanted<T extends { name: string }>(items: readonly T[]): readonly T[] {
+  const unknown = positionals.filter((p) => !items.some((i) => i.name.includes(p)));
+  if (unknown.length > 0) throw new Error(`No name contains: ${unknown.join(", ")}. Names: ${items.map((i) => i.name).join(", ")}`);
+  return items.filter((i) => positionals.length === 0 || positionals.some((p) => i.name.includes(p)));
+}
 
 interface Run extends Span { readonly seen: unknown }
 /** Both builds run at the same path, one after the other, because hashes and output contain paths. */
@@ -74,7 +78,6 @@ try {
   prepareBuild(values.old ?? REFERENCE, reference);
   const remotes: RemoteBuilds = { [REFERENCE]: prepareBuild(REFERENCE, join(work, "remote-new")), [OLD_STATUS]: prepareBuild(OLD_STATUS, join(work, "remote-old")) };
   if (values["self-check"]) {
-    // A judge that cannot see breakage proves nothing: each planted defect must be reported by the scenario that guards it.
     await inParallel(wanted(DEFECTS), async (defect) => {
       const startedAt = Date.now(), scenario = SCENARIOS.find((s) => s.name === defect.scenario);
       if (!scenario) throw new Error(`Unknown scenario ${defect.scenario}`);

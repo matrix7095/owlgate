@@ -47,6 +47,8 @@ pnpm run parity --self-check          # plants one mistake of each past kind and
 pnpm run parity --new v5.2.7 review   # the release against itself, only the scenarios with "review" in the name
 ```
 
+The HTTPS status channel (`src/apps/cli/status-forward.ts`) and Windows are not covered. Their own tests are.
+
 A full run takes several minutes and uses most cores, so it is not part of `pnpm run verify`. It fails when a command or a plugin request has no scenario. Add the scenario to `tests/parity/scenarios.ts`. When you add a guard, plant its mistake in `tests/parity/defects.ts`.
 
 A difference that you intended is not hidden in the judge. Ship that change on its own first, then raise `REFERENCE` in `tests/parity/builds.ts` and update the texts in `defects.ts`, which belong to that release.

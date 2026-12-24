@@ -2,7 +2,7 @@ import { execFileSync, fork, spawn, spawnSync, type ChildProcess } from "node:ch
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { canonicalizer } from "./compare.js";
+import { canonicalizer, RANDOM_ID } from "./compare.js";
 import { closeAllTerminals } from "./fakes/terminals.mjs";
 
 const FAKES = join(import.meta.dirname, "fakes");
@@ -50,6 +50,7 @@ export class Sandbox {
   readonly #seen = new Map<string, number>();
   readonly #remotes = new Set<string>();
   readonly #random: string[] = [];
+  #randomHistory = false;
   #script: OrcaScript = { version: "1.4.316", hosts: { local: DEFAULT_HOST }, answers: {} };
   #plugin: { child: ChildProcess; pending: Map<number, (m: { value?: unknown; error?: string }) => void> } | null = null;
   #calls = 0;
@@ -136,7 +137,7 @@ export class Sandbox {
     this.git(["add", "-A"], root);
     this.git(["commit", "-q", "--allow-empty", "-m", message], root);
     const sha = this.git(["rev-parse", "HEAD"], root);
-    this.random(sha);
+    if (this.#randomHistory ||= message.search(RANDOM_ID) >= 0) this.random(sha);
     return sha;
   }
   /** Marks a hash that covers a random ID, so it differs on every run. */
@@ -162,6 +163,7 @@ export class Sandbox {
     const isWrite = (r: { argv: string[] }) => !/^(status|config (show|path)|quotas|version|guidance status|policy|report|presence status|--)/.test(r.argv.join(" "));
     return {
       orca: orca.filter((c) => ORCA_EFFECTS.test(c.op)).map(({ op, argv, spec, body, ok }) => ({ op, argv, ok, ...(spec ? { spec } : {}), ...(body ? { body } : {}) })),
+      mail: orca.flatMap((c) => c.collected ?? []).sort((a, b) => (a.id < b.id ? -1 : 1)),
       http: this.#since("http.jsonl"),
       remoteWrites: runs.filter(isWrite), remoteReads: unique(runs.filter((r) => !isWrite(r) && !r.argv[0]?.startsWith("--"))),
     };
@@ -228,6 +230,12 @@ export class Sandbox {
   async pluginState(): Promise<any> { return (await this.#ask("state")).value; }
 
   sql(statement: string, host = "local"): void { const db = new DatabaseSync(this.ledger(host)); try { db.exec(statement); } finally { db.close(); } }
+  /** Goes back to a release and keeps the home directory, the ledger and the repository. */
+  installRelease(version: string): void {
+    const install = join(this.box, "install");
+    rmSync(install, { recursive: true });
+    cpSync(this.remoteBuilds[version]!, install, { recursive: true });
+  }
   installedVersion(host: string): string {
     const run = spawnSync(process.execPath, [join(this.home(host), ".local/share/owlgate", BUNDLE), "version", "--json"], { encoding: "utf8" });
     try { return JSON.parse(run.stdout).data.version as string; } catch { return "none"; }

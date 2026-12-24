@@ -1,4 +1,4 @@
-const RANDOM_ID = /\b(?:(?:rev|plan|arb|dec|lease)-[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g;
+export const RANDOM_ID = /\b(?:(?:rev|plan|arb|dec|lease)-[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g;
 const INSTANT = /\b20\d\d-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?|\b1[789]\d{11}\b/g;
 const TIME_TOLERANCE_MS = 30_000, DURATION_TOLERANCE_MS = 15_000;
 const DURATION_KEY = /(ms|seconds|elapsed|duration)(\.\w+)?$/i;
@@ -11,13 +11,14 @@ const RUN_DEPENDENT = [/(\b20\d\d-\d\d-\d\dT)\d\d-\d\d-\d\d/g, /(\b\w*Ms\\?["']?
 
 /**
  * Gives random IDs numbers in the order they appear, so equal behaviour gives equal data. Pass the parts in the order they happened.
- * `hashes` get numbers too: they cover text with a random ID, such as a commit message.
+ * `hashes` cover text with a random ID, such as a commit message. They get a number and keep their length, so a shortened one is still a difference.
  */
 export function canonicalizer(hashes: readonly string[] = []): (value: unknown) => unknown {
   const ids = new Map<string, string>();
-  const named = [...new Set(hashes)].map((hash, i) => [new RegExp(`\\b${hash.slice(0, 7)}[0-9a-f]{0,57}\\b`, "g"), `<hash${i + 1}>`] as const);
+  const random = [...new Set(hashes)];
+  const nameHash = (text: string) => { const i = random.findIndex((hash) => hash.startsWith(text)); return i < 0 ? text : `<hash${i + 1}:${text.length}>`; };
   const rename = (text: string) => {
-    const known = named.reduce((t, [re, name]) => t.replace(re, name), text).replace(RANDOM_ID, (id) => { if (!ids.has(id)) ids.set(id, `<id${ids.size + 1}>`); return ids.get(id)!; });
+    const known = (random.length ? text.replace(/\b[0-9a-f]{7,64}\b/g, nameHash) : text).replace(RANDOM_ID, (id) => { if (!ids.has(id)) ids.set(id, `<id${ids.size + 1}>`); return ids.get(id)!; });
     return RUN_DEPENDENT.reduce((t, re) => t.replace(re, "$1<n>"), known);
   };
   return function walk(v: unknown): unknown {

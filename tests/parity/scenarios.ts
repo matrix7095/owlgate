@@ -1,4 +1,5 @@
 import { chmodSync } from "node:fs";
+import { REFERENCE } from "./builds.js";
 import type { Sandbox, WorkerAnswer } from "./sandbox.js";
 
 /** One story played on both builds. Everything it does goes through the CLI, the plugin or files, never through source code. */
@@ -70,7 +71,6 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["review"], { cwd: s.box });
   } },
 
-  // Review
   { name: "review-pass-and-reuse", play: async (s) => {
     s.project(); forge(s);
     s.commit({ "src/a.ts": "b\n" });
@@ -260,7 +260,6 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["review"]);
   } },
 
-  // Plans
   { name: "plan-approve-and-reuse", play: async (s) => {
     s.project();
     s.write({ "../plan.md": planText("Add a map.") });
@@ -325,7 +324,6 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["review"]);
   } },
 
-  // Delegation
   { name: "presence", play: async (s) => {
     s.project(); awayScript(s, "local");
     for (const args of [["presence"], ["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "2"], ["presence", "status"], ["presence", "revoke"], ["presence", "resting", "--until", "09:00"], ["presence", "online", "--for", "1h"], ["presence", "status"], ["presence", "resting", "--for", "nonsense"], ["presence", "test-script", "--script", "scripts/away.sh"]]) { await s.cli(args); }
@@ -375,6 +373,41 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["oracle", "decide", "../options.yaml"]);
     await s.cli(["presence"]);
   } })),
+  { name: "decide-lost-authority-online-without-lease", play: async (s) => {
+    s.project();
+    s.write({ "../options.yaml": options("src/a.ts") });
+    s.write({ "policy.yaml": "version: 1\ndelegation:\n  enabled: true\n  quiet_window:\n    start: \"00:00\"\n    end: \"23:59\"\n    timezone: UTC\n" }, `${s.home()}/.config/owlgate`);
+    oracles(s, decide(), decide({}, { duringCli: [["presence", "online", "--for", "1h"]] }));
+    await s.cli(["presence"]);
+    await s.cli(["oracle", "decide", "../options.yaml"]);
+    await s.cli(["oracle", "decide", "../options.yaml"]);
+    await s.cli(["presence"]);
+  } },
+  { name: "decide-race-for-last-budget", play: async (s) => {
+    s.project();
+    s.write({ "../options.yaml": options("src/a.ts"), "../other.yaml": options("src/b.ts") });
+    oracles(s, decide({}, { duringCli: [["oracle", "decide", "../other.yaml"]] }), decide({ option_id: "opt_b" }));
+    await s.cli(["presence", "resting", "--for", "2h", "--max-decisions", "1"]);
+    await s.cli(["oracle", "decide", "../options.yaml"]);
+    await s.cli(["presence"]);
+    await s.cli(["report"]);
+  } },
+  { name: "back-to-release", play: async (s) => {
+    s.project(); forge(s);
+    s.write({ "../plan.md": planText("Change a."), "../options.yaml": options("src/a.ts") });
+    s.orca({ answers: { review: [block([finding("F1")]), pass({ resolved_prior_ids: ["F1"] })], oracle: [plan("APPROVE"), decide()] } });
+    await s.cli(["oracle", "plan", "../plan.md"]);
+    await s.cli(["presence", "resting", "--for", "2h"]);
+    await s.cli(["oracle", "decide", "../options.yaml"]);
+    s.commit({ "src/a.ts": "b\n" });
+    const id = caseOf(await s.cli(["review"]));
+    s.commit({ "src/a.ts": "c\n" });
+    await s.cli(["review"]);
+    s.installRelease(REFERENCE);
+    const read = (await s.cli(["status"])).out.data;
+    s.note({ releaseReads: read.reviewers.concat(read.oracles).map((c: any) => [c.kind, c.status, c.round]), sameCase: read.reviewers.some((c: any) => c.caseId === id) });
+    for (const args of [["why"], ["status", "--short"], ["report"], ["presence"], ["review"], ["review", "--sync-only"], ["oracle", "plan", "../plan.md"]]) await s.cli(args);
+  } },
   { name: "decide-escalates", play: async (s) => {
     s.project();
     s.write({ "../options.yaml": options("src/a.ts") });
@@ -384,7 +417,6 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["presence"]);
   } },
 
-  // Policy, push checks and setup
   { name: "policy-and-config", play: async (s) => {
     s.project({ ...policy("review:\n  max_rounds: 4\nrubrics:\n  max_tokens_per_stage: 2000\n"), "auth/session.ts": "a\n" });
     s.commit({ "src/a.ts": "b\n", "src/ü name.ts": "x\n" });
@@ -446,7 +478,6 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["remind"], { stdin: "not json", text: true });
   } },
 
-  // Plugin
   { name: "plugin-local", play: async (s) => {
     s.project(); awayScript(s, "local"); forge(s);
     s.commit({ "src/a.ts": "b\n" });

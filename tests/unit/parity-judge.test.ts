@@ -12,6 +12,16 @@ describe("parity judge", () => {
     expect(paths({ at: "2026-01-01T00:00:05Z", atMs: run.startedAt + 5000, durationMs: 100 }, { at: "2026-01-01T00:01:36Z", atMs: later.startedAt + 6000, durationMs: 900 })).toEqual([]);
   });
 
+  it("keeps the length and the end of a hash that covers a random ID", () => {
+    const see = (hash: string, shown = hash) => canonicalizer([hash])({ out: { headSha: shown }, http: [{ url: `/repos/acme/app/statuses/${shown}` }], files: { [shown]: 1 } });
+    const [a, b] = [`abcd123${"4".repeat(33)}`, `9876fed${"5".repeat(33)}`];
+    expect(paths(see(a), see(b))).toEqual([]);
+    expect(paths(see(a, a.slice(0, 7)), see(b, b.slice(0, 7)))).toEqual([]);
+    expect(paths(see(a), see(b, b.slice(0, 7)))).toContain("out.headSha");
+    expect(paths(see(a), see(b, b.slice(0, 7)))).toContain("http[0].url");
+    expect(paths(see(a), see(b, `9876fed${"6".repeat(33)}`))).toContain("out.headSha");
+  });
+
   it("reports what a user could notice", () => {
     expect(paths({ exit: 0 }, { exit: 1 })).toEqual(["exit"]);
     expect(paths({ out: { a: 1 } }, { out: {} })).toEqual(["out.a"]);

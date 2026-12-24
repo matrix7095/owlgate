@@ -13,6 +13,7 @@ const environment = flag("environment") ?? "local", host = environment === "loca
 const profile = { ...script.hosts.local, ...script.hosts[host] };
 const op = argv.filter((arg) => !arg.startsWith("--")).slice(0, argv[0] === "--version" ? 0 : 2).join(" ") || argv[0];
 const dispatchFile = (id) => join(box, "dispatches", `${id}.json`);
+const foreignFile = (id) => join(box, "dispatches", `${id}.collected`);
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 const entry = { host: self, op, argv: [...argv] };
@@ -59,9 +60,9 @@ function messages(run) {
   const all = Array.from({ length: existsSync(join(box, "dispatches", "count.json")) ? readJson(join(box, "dispatches", "count.json")) : 0 }, (_, i) => `dispatch_${i + 1}`)
     .filter((id) => existsSync(dispatchFile(id))).map((id) => readJson(dispatchFile(id))).filter((d) => d.run === run);
   const own = all.map((d) => ({ d, id: `msg_${d.id}`, type: d.question ? "question" : "worker_done", from_handle: d.terminal, subject: d.question ? "Question" : "Done", body: d.question ?? "Conclusion written.", delivered_at: d.collected ? "2026-01-01T00:00:00Z" : null, payload: { dispatchId: d.id, taskId: d.task } }));
-  return [...own, ...(script.foreignMessages ?? []).map((m) => ({ ...m, delivered_at: null }))];
+  return [...own, ...(script.foreignMessages ?? []).map((m) => ({ ...m, foreign: true, delivered_at: existsSync(foreignFile(m.id)) ? "2026-01-01T00:00:00Z" : null }))];
 }
-const visible = ({ d: _d, ...message }) => message;
+const visible = ({ d: _d, foreign: _foreign, ...message }) => message;
 
 const handlers = {
   "agent installed": () => reply({ agents: profile.agents }),
@@ -99,7 +100,10 @@ const handlers = {
   "orchestration inbox": () => reply({ messages: messages((flag("terminal") ?? "").replace(/^run:/, "")).map(visible) }),
   "orchestration check": () => {
     const pending = messages(flag("run")).filter((m) => m.delivered_at === null);
-    if (!argv.includes("--peek")) for (const { d } of pending) if (d) writeFileSync(dispatchFile(d.id), JSON.stringify({ ...d, collected: true }));
+    if (!argv.includes("--peek")) {
+      entry.collected = pending.map(({ id, type, foreign }) => ({ id, type, owner: foreign ? "other" : "owlgate" }));
+      for (const { d, id } of pending) writeFileSync(d ? dispatchFile(d.id) : foreignFile(id), JSON.stringify({ ...d, collected: true }));
+    }
     reply({ deliveryId: "delivery", messages: pending.map(visible) });
   },
   "orchestration send": () => { entry.body = stdin(); reply({ messageId: "msg_sent" }); },
