@@ -35,7 +35,7 @@ export async function handleBadge(args: ParsedArgs, ctx: CliRuntimeContext): Pro
   if (patch && "output" in patch) return patch;
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), resolveOrca = () => resolveOrcaPort(ctx, ctx.cwd).orca;
   try {
-    if (patch) return show(store, ...describeChange(sub, patch, await changeBadgeConfig(store, resolveOrca, patch)));
+    if (patch) return show(store, ...describeChange(sub, patch, await changeBadgeConfig(store, resolveOrca, patch, sub === "style")));
     const reconciled = await reconcileWorktreeBadgesIfNeeded(store, resolveOrca).catch(() => 0);
     return show(store, reconciled > 0 ? { reconciled } : {});
   } finally { store.close(); }

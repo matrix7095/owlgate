@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { OLD_STATUS, plantDefect, prepareBuild, REFERENCE } from "./builds.js";
+import { GO_BACK, OLD_STATUS, plantDefect, prepareBuild, REFERENCE } from "./builds.js";
 import { differences, type Difference, type Span } from "./compare.js";
 import { DEFECTS } from "./defects.js";
 import { Sandbox, type Build, type RemoteBuilds } from "./sandbox.js";
@@ -76,7 +76,7 @@ const explain = (diffs: readonly Difference[]) => [...diffs.slice(0, 12).map((d)
 const reference = join(work, "old-build");
 try {
   prepareBuild(values.old ?? REFERENCE, reference);
-  const remotes: RemoteBuilds = { [REFERENCE]: prepareBuild(REFERENCE, join(work, "remote-new")), [OLD_STATUS]: prepareBuild(OLD_STATUS, join(work, "remote-old")) };
+  const remotes: RemoteBuilds = { [REFERENCE]: prepareBuild(REFERENCE, join(work, "remote-new")), [GO_BACK]: prepareBuild(GO_BACK, join(work, "remote-back")), [OLD_STATUS]: prepareBuild(OLD_STATUS, join(work, "remote-old")) };
   if (values["self-check"]) {
     await inParallel(wanted(DEFECTS), async (defect) => {
       const startedAt = Date.now(), scenario = SCENARIOS.find((s) => s.name === defect.scenario);
