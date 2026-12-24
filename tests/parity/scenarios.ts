@@ -376,7 +376,8 @@ export const SCENARIOS: readonly Scenario[] = [
   { name: "decide-lost-authority-online-without-lease", play: async (s) => {
     s.project();
     s.write({ "../options.yaml": options("src/a.ts") });
-    s.write({ "policy.yaml": "version: 1\ndelegation:\n  enabled: true\n  quiet_window:\n    start: \"00:00\"\n    end: \"23:59\"\n    timezone: UTC\n" }, `${s.home()}/.config/owlgate`);
+    awayScript(s, "local");
+    s.write({ "policy.yaml": `version: 1\ndelegation:\n  enabled: true\n  script: ${s.home()}/.config/owlgate/scripts/away.sh\n` }, `${s.home()}/.config/owlgate`);
     oracles(s, decide(), decide({}, { duringCli: [["presence", "online", "--for", "1h"]] }));
     await s.cli(["presence"]);
     await s.cli(["oracle", "decide", "../options.yaml"]);
