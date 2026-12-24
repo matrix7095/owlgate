@@ -8,7 +8,7 @@ import { isPlainObject } from "../../../kernel/utils.js";
 const GONE_CODE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i;
 const GONE_MESSAGE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i;
 const CUT_OFF = /timed out|etimedout|econnreset|epipe/;
-const MIN_RETRY_MS = 50, MAX_RETRY_MS = 5_000, DEFAULT_RETRY_MS = 500;
+const MIN_RETRY_MS = 50, DEFAULT_RETRY_MS = 500;
 
 /** The terminal is gone and Orca says that it did nothing. */
 export function isConfirmedHandleGoneError(err: unknown): boolean {
@@ -49,7 +49,7 @@ export function extractRateLimitRetryAfterMs(err: unknown): number | null {
   const failure = readFailure(err);
   if (!failure || (failure.code !== "rate_limited" && !/\brate_limited\b/.test(failure.detail))) return null;
   const { retryAfterMs } = failure;
-  return typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) ? Math.min(MAX_RETRY_MS, Math.max(MIN_RETRY_MS, Math.round(retryAfterMs))) : DEFAULT_RETRY_MS;
+  return typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) ? Math.max(MIN_RETRY_MS, Math.round(retryAfterMs)) : DEFAULT_RETRY_MS;
 }
 /** `withCallTimeout` reports the end of the wait in its message. */
 export const isCallTimeout = (err: unknown): boolean => err instanceof Error && err.message.includes("timed out");

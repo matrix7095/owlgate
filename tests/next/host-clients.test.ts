@@ -41,7 +41,7 @@ describe("clients for paired hosts", () => {
 
   describe("terminal of the plugin interface", () => {
     /** Orca refuses each line for `retryAfterMs`. */
-    const setUp = (retryAfterMs: number) => {
+    const setUp = (retryAfterMs: number, timeMs = 1_000) => {
       const calls: string[] = [], hostApi: HostApiBridge = {
         has: () => true,
         call: async (method) => {
@@ -52,7 +52,7 @@ describe("clients for paired hosts", () => {
         },
       };
       const route = { host: pairedHost(`limit-${retryAfterMs}`), hostApi, workspaceId: "w1", isWindows: false, startEpoch: currentEpoch(), isReadOnly: true }, meter = new RunMeter();
-      const driver = new HostApiTerminalDriver(route, { title: "t", create: "owlgate status", isDone: () => true }, { timeoutMs: 1_000, deadlineMs: Date.now() + 1_000, pollIntervalMs: 50 }, meter);
+      const driver = new HostApiTerminalDriver(route, { title: "t", create: "owlgate status", isDone: () => true }, { timeoutMs: 1_000, deadlineMs: Date.now() + timeMs, pollIntervalMs: 50 }, meter);
       return { calls, sends: () => calls.filter((method) => method === "terminal.sendText").length, creates: () => calls.filter((method) => method === "terminal.create").length, run: () => runInTerminal(route.startEpoch, driver, meter) };
     };
     beforeEach(() => {
@@ -66,6 +66,18 @@ describe("clients for paired hosts", () => {
       expect(await running).toMatchObject({ ok: false, timedOut: true, fallback: false });
       expect([creates(), sends()]).toEqual([1, 1]);
       expect(calls.at(-1)).toBe("terminal.close");
+    });
+    it("waits as long as Orca asks, also when that is long", async () => {
+      const { sends, run } = setUp(10_000, 8_000), running = run();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await running).toMatchObject({ ok: false, timedOut: true });
+      expect(sends()).toBe(1);
+      const patient = setUp(6_000, 11_000), waiting = patient.run();
+      await vi.advanceTimersByTimeAsync(5_900);
+      expect(patient.sends()).toBe(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await waiting;
+      expect(patient.sends()).toBe(2);
     });
     it("does not send again when it wakes up after the deadline", async () => {
       const { sends, creates, run } = setUp(400), running = run();

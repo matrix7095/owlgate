@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { resolveEffectiveRepoPolicyPath } from "../../../../adapters/fs/policy.js";
 import { BoundedMap } from "../../../../adapters/fs/stat-cache.js";
-import { readRegisteredLinkedWorktreePaths } from "../../../../adapters/git/index.js";
+import { readRegisteredLinkedWorktreePaths, resolveRepoRoot } from "../../../../adapters/git/index.js";
 import { repoSlugOf } from "../../../../usecases/repo.js";
 import type { CaseEntry } from "../../../../usecases/status/rows.js";
 import { rootOrSelf } from "../../policy/scoped.js";
@@ -48,4 +48,5 @@ export function slugOf(repoRoot: string, history: readonly CaseEntry[]): string 
   if (key && !isFresh) SLUGS.set(key, { slug: tryReadSlug(root), atMs: nowMs });
   return SLUGS.get(key)?.slug ?? history.find(({ c }) => diskPathKey(c.worktreePath) === diskPathKey(repoRoot))?.c.repo ?? null;
 }
-function tryReadSlug(root: string): string | null { try { return repoSlugOf(root); } catch { return null; } }
+/** Null for a folder that Git does not know, such as a removed worktree. Its bare name could be the name of another repository. */
+function tryReadSlug(root: string): string | null { try { return repoSlugOf(resolveRepoRoot(root)); } catch { return null; } }
