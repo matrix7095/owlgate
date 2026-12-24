@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { OLD_STATUS, plantDefect, prepareBuild, REFERENCE } from "./builds.js";
 import { differences, type Difference, type Span } from "./compare.js";
 import { DEFECTS } from "./defects.js";
+import { intentOf } from "./intended.js";
 import { Sandbox, type Build, type RemoteBuilds } from "./sandbox.js";
 import { SCENARIOS, type Scenario } from "./scenarios.js";
 
@@ -92,7 +93,11 @@ try {
     const candidate = prepareBuild(values.new ?? ".", join(work, "new-build"));
     await inParallel(wanted(SCENARIOS), async (scenario) => {
       const startedAt = Date.now();
-      try { const diffs = await compare(scenario, reference, candidate, remotes, scenario.name); report(diffs.length === 0, scenario.name, startedAt, explain(diffs)); }
+      try {
+        const diffs = await compare(scenario, reference, candidate, remotes, scenario.name), open = diffs.filter((d) => !intentOf(scenario.name, d));
+        const intents = new Set(diffs.flatMap((d) => intentOf(scenario.name, d)?.reason ?? []));
+        report(open.length === 0, scenario.name, startedAt, [...[...intents].map((reason) => `     on purpose: ${reason}`), ...explain(open)]);
+      }
       catch (e) { report(false, scenario.name, startedAt, [`     ${e instanceof Error ? e.stack : String(e)}`]); }
     });
     const missed = [...known].filter((name) => !used.has(name));

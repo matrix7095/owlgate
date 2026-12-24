@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { buildSync } from "esbuild";
+import { build, type BuildOptions, buildSync } from "esbuild";
+import { resolveOverlay } from "../../../tools/overlay.js";
 import {
   assertDesignSystemInvariants,
   assertValidOrcaTree,
@@ -54,7 +55,6 @@ export interface MountedPanel {
 
 const FRAGMENT_SYMBOL = Symbol.for("orca.declarative.fragment");
 
-let cachedPanelCode: string | null = null;
 let cachedPanelFactory: ((
   req: (id: string) => unknown,
   m: { exports: Record<string, unknown> },
@@ -62,20 +62,21 @@ let cachedPanelFactory: ((
 ) => void) | null = null;
 let cachedCheckBuilder: ((nowMs?: number) => Record<string, PanelCheckScenario>) | null = null;
 
-export function getPanelCode(): string {
-  if (cachedPanelCode !== null) return cachedPanelCode;
-  const out = buildSync({
-    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
+const isNext = process.env["OWLGATE_TEST_TREE"] === "next";
+/** The panel of the tree under test. Only the asynchronous build of esbuild takes plugins. */
+export async function buildPanel(options: BuildOptions): Promise<string> {
+  const { outputFiles } = await build({
+    ...options,
+    entryPoints: [join(process.cwd(), isNext ? "next" : "src", "apps/plugin/panel.tsx")],
     bundle: true,
     write: false,
     format: "cjs",
-    platform: "node",
-    jsx: "automatic",
-    external: ["orca", "react/jsx-runtime"],
+    plugins: isNext ? [{ name: "next", setup: (b) => b.onResolve({ filter: /^\./ }, ({ path, importer }) => { const file = resolveOverlay(path, importer); return file ? { path: file } : null; }) }] : [],
   });
-  cachedPanelCode = out.outputFiles[0]!.text;
-  return cachedPanelCode;
+  return outputFiles![0]!.text;
 }
+const panelCode = await buildPanel({ platform: "node", jsx: "automatic", external: ["orca", "react/jsx-runtime"] });
+export const getPanelCode = (): string => panelCode;
 
 function getPanelFactory(): (
   req: (id: string) => unknown,

@@ -2,7 +2,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildSync } from "esbuild";
 import type { OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it, vi } from "vitest";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
@@ -31,6 +30,7 @@ import {
 import { normalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { extractOracleSummary, extractReviewerSummary } from "../../src/kernel/case-summary.js";
+import { buildPanel, flushMicrotasks } from "./helpers/panel-harness.js";
 
 function rowsToPipelines(
   reviewers: ReadonlyArray<Record<string, unknown>>,
@@ -180,7 +180,6 @@ function findNodes(node: unknown, predicate: (n: RenderedNode) => boolean): Rend
   return out;
 }
 
-let cachedPanelBundleCode: string | null = null;
 let cachedPanelBundleFactory: ((
   req: (id: string) => unknown,
   mod: { exports: Record<string, unknown> },
@@ -188,24 +187,10 @@ let cachedPanelBundleFactory: ((
   h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => unknown,
   Fragment: symbol,
 ) => void) | null = null;
-function getPanelBundleCode(): string {
-  if (cachedPanelBundleCode) return cachedPanelBundleCode;
-  const built = buildSync({
-    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
-    bundle: true,
-    external: ["orca"],
-    format: "cjs",
-    jsxFactory: "h",
-    jsxFragment: "Fragment",
-    target: "es2022",
-    write: false,
-  });
-  cachedPanelBundleCode = built.outputFiles[0]!.text;
-  return cachedPanelBundleCode;
-}
+const panelBundleCode = await buildPanel({ external: ["orca"], jsxFactory: "h", jsxFragment: "Fragment", target: "es2022" });
 function getPanelBundleFactory() {
   if (cachedPanelBundleFactory) return cachedPanelBundleFactory;
-  cachedPanelBundleFactory = new Function("require", "module", "exports", "h", "Fragment", getPanelBundleCode()) as NonNullable<typeof cachedPanelBundleFactory>;
+  cachedPanelBundleFactory = new Function("require", "module", "exports", "h", "Fragment", panelBundleCode) as NonNullable<typeof cachedPanelBundleFactory>;
   return cachedPanelBundleFactory;
 }
 
@@ -1145,9 +1130,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(modelIconPath("unknown", "mystery-model", false)).toBeNull();
 
     setup({ subscriptions: [] });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     const emptyTree = Panel();
     const scopeBtns = findNodes(
       emptyTree,
@@ -1421,8 +1404,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     pickHost(Panel, "env:Gcp");
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(snapshotRequests.some((r) => (r as { hostId?: string })?.hostId === "env:Gcp")).toBe(true);
     const remoteTree = Panel();
     expect(collectText(remoteTree)).toContain("升级至 v1.1.0");
@@ -1492,14 +1474,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
 
     setup({ subscriptions: [] });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(modelListCalls).toBe(0);
 
     pickHost(Panel, "env:Gcp");
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushMicrotasks();
     expect(modelListCalls).toBe(0);
 
     const midTree = Panel();
@@ -1535,7 +1514,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       { initialStorage: { activeHost: "env:Gcp" } },
     );
     neverSetup({ subscriptions: [] });
-    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    await flushMicrotasks();
     const neverText = collectText(NeverPanel());
     expect(neverText).toContain("未更新 · 尚未连接成功");
     expect(neverText).not.toContain("最后成功");
@@ -2109,7 +2088,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
     });
     h.setup({ subscriptions: [] });
-    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    await flushMicrotasks();
 
     selectMainTab(h.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
@@ -2144,7 +2123,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
     });
     hOff.setup({ subscriptions: [] });
-    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    await flushMicrotasks();
     selectMainTab(hOff.Panel(), "settings");
     await Promise.resolve();
     pickHost(hOff.Panel, "env:Gcp");

@@ -1,0 +1,43 @@
+import { plugin, set } from "orca";
+import type { WorktreeBadgeConfig } from "../../../../kernel/worktree-badge.js";
+import { m } from "../../i18n/index.js";
+import type { V1ActionResult } from "../../views/replies.js";
+import { noticeAtom } from "../state/atoms.js";
+import { patchSnapshots, snapshotCache } from "../state/caches.js";
+import { autoUpdateSwitch, badgeOf, badgeSwitch, type HostSwitch, pauseSwitch } from "../state/pending-writes.js";
+import { curHost, curLocale, curRepo, hostSnapshot, messageOf } from "../state/reads.js";
+import { applySnapshot } from "./apply-snapshot.js";
+
+/** Switches of a host. They move at once, and move back when the host says no. */
+interface Flip<T> { readonly method: "v1.pause.set" | "v1.worktreeBadge.set" | "v1.cliAutoUpdate.set"; readonly request: Readonly<Record<string, boolean>>; readonly value: T; readonly okText: string; readonly failText: string }
+
+async function flip<T>(target: HostSwitch<T>, { method, request, value, okText, failText }: Flip<T>): Promise<void> {
+  const hostId = curHost(), snap = hostSnapshot(), id = target.choose(hostId, value, snap), repoRoot = curRepo(), show = (next: T) => patchSnapshots(hostId, (old) => target.writeTo(old, next));
+  if (snap) show(value);
+  set(noticeAtom, null);
+  const reply = await plugin.request<V1ActionResult | null>(method, { hostId, ...request, ...(repoRoot ? { repoRoot } : {}), locale: curLocale() }, { timeoutMs: 60_000 }).catch((err: unknown): V1ActionResult => ({ ok: false, error: messageOf(err, failText) }));
+  const isOk = Boolean(reply?.ok), answer = reply?.snapshot;
+  if (!target.isNewest(hostId, id)) {
+    if (isOk) target.confirmOlder(hostId, id, answer ? target.readFrom(answer) : value);
+    return;
+  }
+  const before = target.settle(hostId, id, isOk), isShown = curHost() === hostId, cached = snapshotCache.get(hostId);
+  if (isOk && answer) applySnapshot(answer, { isPush: !isShown });
+  else if (isOk && cached) snapshotCache.set(hostId, { ...cached, snapshot: target.writeTo(cached.snapshot, value) });
+  else if (!isOk && before) show(before.value);
+  // The owner may have gone to another host.
+  if (curHost() === hostId) set(noticeAtom, isOk ? { tone: "success", text: reply?.message ?? okText } : { tone: "danger", text: reply?.error ?? reply?.message ?? failText });
+}
+
+export function setPaused(paused: boolean): void {
+  const lo = { locale: curLocale() };
+  void flip(pauseSwitch, { method: "v1.pause.set", request: { paused }, value: paused, okText: paused ? m.notice_paused_on({}, lo) : m.notice_paused_off({}, lo), failText: m.notice_pause_failed({}, lo) });
+}
+export function setBadgeEnabled(enabled: boolean): void {
+  const lo = { locale: curLocale() }, value: WorktreeBadgeConfig = { ...badgeOf(hostSnapshot()), enabled };
+  void flip(badgeSwitch, { method: "v1.worktreeBadge.set", request: { enabled }, value, okText: enabled ? m.notice_badge_enabled({}, lo) : m.notice_badge_disabled({}, lo), failText: m.notice_badge_failed({}, lo) });
+}
+export function setAutoUpdate(enabled: boolean): void {
+  const lo = { locale: curLocale() };
+  void flip(autoUpdateSwitch, { method: "v1.cliAutoUpdate.set", request: { enabled }, value: enabled, okText: enabled ? m.notice_cli_auto_update_on({}, lo) : m.notice_cli_auto_update_off({}, lo), failText: m.notice_cli_auto_update_failed({}, lo) });
+}
