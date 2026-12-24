@@ -1,27 +1,28 @@
 import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
-import type { CliOutput } from "../../../contracts/index.js";
 import { confirmNextHint, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
 import type { RoundOutcome, StoredRiskDetails } from "../../../kernel/round-outcome.js";
+import { isPlainObject } from "../../../kernel/utils.js";
 import { previewPolicy } from "../../../usecases/preview/policy.js";
 import { findRecorded, type RecordedCase } from "../../../usecases/preview/recorded.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { isPlainRecord, sanitizeTerminalLine } from "../text-format.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
+import { sanitizeTerminalLine } from "../text-format.js";
 import { describeRisk, describeRiskIn, previewData, readEvent, showPreviewProblem, summarizeDecision } from "./policy-output.js";
 
 /** `owlgate why`: the reason for a decision, from the output of `policy test`, from the ledger, or from a preview of the change here. */
-interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
-/** Adds the text for a person at a terminal. A program gets only the data. */
-type Show = (result: Shown, lines: readonly string[]) => Shown;
 
-export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<Shown> {
+/** Adds the text for a person at a terminal. A program gets only the data. */
+type Show = (result: CommandResult, lines: readonly string[]) => CommandResult;
+
+export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const target = args.positionals[1], stdin = ctx.stdinText?.trim(), dir = stringFlag(args.flags, "repo-root");
   const show: Show = (result, lines) => (!args.json && ctx.reviewProgress ? { ...result, plainText: `${lines.map(sanitizeTerminalLine).join("\n")}\n` } : result);
   if (stdin) return explainPiped(stdin, show);
   return (target && explainRecorded(target, dir, ctx, show)) || explainChange(args, target, dir ?? ctx.cwd, ctx, show);
 }
 
-function explainPiped(stdin: string, show: Show): Shown {
+function explainPiped(stdin: string, show: Show): CommandResult {
   const decision = readDecision(stdin);
   if (!decision) return errorOutput("why", "INVALID_POLICY_TEST_INPUT", "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.", 2, "owlgate policy test --json");
   const summary = summarizeDecision(decision);
@@ -31,13 +32,13 @@ function explainPiped(stdin: string, show: Show): Shown {
 function readDecision(stdin: string): Record<string, unknown> | null {
   let parsed: unknown;
   try { parsed = JSON.parse(stdin); } catch { return null; }
-  if (!isPlainRecord(parsed)) return null;
-  const data = isPlainRecord(parsed["data"]) ? parsed["data"] : parsed;
+  if (!isPlainObject(parsed)) return null;
+  const data = isPlainObject(parsed["data"]) ? parsed["data"] : parsed;
   return typeof data["action"] === "string" && typeof data["reason"] === "string" ? data : null;
 }
 
 /** Null when the ledger has nothing to say. */
-function explainRecorded(target: string, dir: string | undefined, ctx: CliRuntimeContext, show: Show): Shown | null {
+function explainRecorded(target: string, dir: string | undefined, ctx: CliRuntimeContext, show: Show): CommandResult | null {
   const found = findRecorded(target, dir, ctx);
   switch (found.kind) {
     case "none": return null;
@@ -48,7 +49,7 @@ function explainRecorded(target: string, dir: string | undefined, ctx: CliRuntim
   }
 }
 
-function explainCase(found: RecordedCase, show: Show): Shown {
+function explainCase(found: RecordedCase, show: Show): CommandResult {
   const { record, round, outcome, status, awaitsOwner, isStopped } = found, data = caseData(found), history = workerReadCommand(found);
   const current = status !== record.status && !isStopped ? ` | Current case: ${record.status}` : "", waiting = awaitsOwner && outcome ? ` | ${oracleVerdictLabel(outcome.result, outcome.softLanded)}, waiting for the owner's plan confirmation` : "";
   const summary = summarizeDecision(data) + current + waiting, warnings = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : [], headSha = round?.headSha ?? record.lastReviewedSha;
@@ -89,7 +90,7 @@ function reviewRequest(outcome: RoundOutcome | null) {
 function describeRequest(outcome: RoundOutcome | null): readonly string[] {
   const plan = outcome?.planEvidence, request = reviewRequest(outcome);
   return [
-    ...(isPlainRecord(plan) ? [`Plan: ${String(plan["caseId"])} · policy ${String(plan["policySha"])}`] : []),
+    ...(isPlainObject(plan) ? [`Plan: ${String(plan["caseId"])} · policy ${String(plan["policySha"])}`] : []),
     ...(request ? [`Review request: ${request.forced ? "--force, " : ""}${BASES[request.baseSource]}${request.earlierCaseId ? `, earlier PASS ${request.earlierCaseId}` : ""}`] : []),
   ];
 }
@@ -111,7 +112,7 @@ function workerReadCommand({ round, isById }: RecordedCase): string | null {
   return isById && round?.endedAt && dispatchId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(dispatchId) ? ["orca", ...buildWorkerReadArgs({ dispatchId, source: "auto", limit: 40 })].join(" ") : null;
 }
 
-async function explainChange(args: ParsedArgs, target: string | undefined, dir: string, ctx: CliRuntimeContext, show: Show): Promise<Shown> {
+async function explainChange(args: ParsedArgs, target: string | undefined, dir: string, ctx: CliRuntimeContext, show: Show): Promise<CommandResult> {
   const event = readEvent(args, "why");
   if (typeof event !== "string") return event;
   const preview = await previewPolicy({ event, dir, stage: "review" }, ctx);

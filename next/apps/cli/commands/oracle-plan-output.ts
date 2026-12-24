@@ -1,4 +1,3 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import { formatPlanFindingsForDisplay } from "../../../kernel/oracle-roles.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
 import { confirmLine, confirmNextHint, confirmPlanQuestion, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
@@ -6,10 +5,9 @@ import { nonEmptyString } from "../../../kernel/round-outcome.js";
 import type { ModelPick } from "../../../kernel/policy.js";
 import { familyTag } from "../../../usecases/oracle/model.js";
 import type { JudgedPlan, PlanAnswer } from "../../../usecases/oracle/plan.js";
-import { okOutput } from "../args.js";
+import { okOutput, type CommandResult } from "../output.js";
 
 /** How `oracle plan` shows its answer, as data and as text. */
-export interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
 type Question = NonNullable<ReturnType<typeof ownerQuestionView>>;
 
 const paragraphs = (...parts: readonly (string | null | undefined)[]): string => parts.filter(Boolean).join("\n\n");
@@ -18,9 +16,9 @@ const stopText = (summary: string | null, revisitWhen: string | null): string =>
 export const pickFields = ({ agent, model, effort, family, crossFamily, catalogNote, quotaNote }: ModelPick) =>
   ({ agent, model, effort, family, crossFamily, ...(catalogNote ? { catalogNote } : {}), ...(quotaNote ? { quotaNote } : {}) });
 
-export function showPlanAnswer(answer: PlanAnswer, planPath: string, target: string): Shown {
+export function showPlanAnswer(answer: PlanAnswer, planPath: string, target: string): CommandResult {
   const { caseId, round, planHash, summary, warnings } = answer, commitTrailer = `OwlGate-Plan: ${caseId}`, said = summary ? `\nSummary: ${summary}` : "";
-  const show = (exitCode: number, data: Record<string, unknown>, text: string): Shown => ({
+  const show = (exitCode: number, data: Record<string, unknown>, text: string): CommandResult => ({
     exitCode, output: okOutput("oracle plan", { caseId, round, planPath, planHash, summary, ...data }, warnings).output, plainText: `${text}\n${warnings.map((w) => `Warning: ${w}\n`).join("")}`,
   });
   switch (answer.kind) {

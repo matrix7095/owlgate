@@ -360,6 +360,7 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["report"]); await s.cli(["report"], { text: true });
     await s.cli(["decide-review", id, "--rollback"]);
     await s.cli(["decide-review", id, "--accept"]);
+    await s.cli(["decide-review", id, "--rollback"], { text: true });
     await s.cli(["presence"]);
   } },
   ...([

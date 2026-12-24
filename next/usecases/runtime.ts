@@ -4,11 +4,7 @@ import type { OrcaPort } from "../ports/orca.js";
 
 /** What the process that calls a use case gives it. Tests replace Orca and the forge here. */
 export interface RuntimeContext {
-  readonly statusTextOnly?: boolean; readonly interactive?: boolean;
-  readonly progress?: (line: string) => void;
-  readonly reviewProgress?: (line: string) => void;
-  readonly cwd: string; readonly cliVersion?: string; readonly v1DbPath?: string; readonly stateDir?: string;
-  readonly pollIntervalMs?: number; readonly stdinText?: string; readonly orca?: Partial<OrcaPort>;
+  readonly cwd: string; readonly cliVersion?: string; readonly v1DbPath?: string; readonly stateDir?: string; readonly pollIntervalMs?: number; readonly orca?: Partial<OrcaPort>;
   readonly forge?: ForgePort; readonly env?: Readonly<Record<string, string | undefined>>;
 }
 

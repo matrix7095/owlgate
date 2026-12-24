@@ -1,4 +1,4 @@
-import { errorOutput } from "../args.js";
+import { errorOutput } from "../output.js";
 import { sanitizeTerminalLine } from "../text-format.js";
 import { whyCommand } from "../../../usecases/desk.js";
 import type { ReviewRefusal } from "../../../usecases/review/refusal.js";

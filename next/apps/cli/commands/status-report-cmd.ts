@@ -1,30 +1,30 @@
 import { resolve } from "node:path";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import type { CliOutput } from "../../../contracts/index.js";
 import { locateReportProject, readReport, REAL_HOST, type ReportHost } from "../../../usecases/report/report.js";
 import { readBriefStatus } from "../../../usecases/status/brief.js";
 import { readLedger } from "../../../usecases/status/ledger.js";
 import { readStatus, type StatusReport } from "../../../usecases/status/status.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { formatReport } from "./report-output.js";
 import { formatBriefStatus, formatStatus } from "./status-output.js";
 
 /** `owlgate status` and `owlgate report`. */
-interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
+
 /** Replaces what the report asks the system, so that a test can stand for another one. */
 export type ReportGitDeps = Partial<ReportHost>;
 
 const STATUS_HELP = "owlgate status --help", DAY_MS = 86_400_000, MAX_DAYS = 3650;
 
-export async function handleV1StatusAsync(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string): Promise<Shown> {
+export async function handleV1StatusAsync(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string): Promise<CommandResult> {
   if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return showBriefStatus(args, ctx);
   if (args.flags.has("limit")) return errorOutput("status", "INVALID_ARGUMENT", "Use --limit with --short or --attention.", 2, STATUS_HELP);
   return handleV1Status(args, ctx, cliVersion);
 }
 
 /** `isForwarded`: another host reads the status from `existingStore`. */
-export function handleV1Status(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store, isForwarded = false): Shown {
+export function handleV1Status(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store, isForwarded = false): CommandResult {
   const { flags } = args, dir = stringFlag(flags, "repo-root"), [includeAll, includePolicy, compact] = [boolFlag(flags, "all"), boolFlag(flags, "include-policy"), boolFlag(flags, "compact")];
   if (flags.has("repo-root") && !dir?.trim()) return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
   const query = { dir: dir === undefined ? undefined : resolve(ctx.cwd, dir), includeAll, includePolicy, compact, isForwarded, isTextOnly: Boolean(ctx.statusTextOnly && !args.json && !isForwarded && !includePolicy) };
@@ -44,7 +44,7 @@ function statusData({ repo, repoRoot, verifiedOriginRepo, reviewers, oracles, wo
   };
 }
 
-function showBriefStatus({ flags, positionals, json }: ParsedArgs, ctx: CliRuntimeContext): Shown {
+function showBriefStatus({ flags, positionals, json }: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
   const refuse = (code: string, message: string) => errorOutput("status", code, message, 2, STATUS_HELP), includeAll = boolFlag(flags, "all"), onlyAttention = boolFlag(flags, "attention");
   if (boolFlag(flags, "compact") || boolFlag(flags, "include-policy") || positionals.length > 1) return refuse("INVALID_ARGUMENT", "Use --short or --attention with only --limit, --all, --repo-root and --json.");
   const limit = readLimit(flags.has("limit") ? stringFlag(flags, "limit") : "100");
@@ -61,7 +61,7 @@ function readLimit(raw = ""): number | "all" | null {
   return text === "all" ? "all" : /^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text) + 1) ? Number(text) : null;
 }
 
-export function handleV1Report({ flags }: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {}): Shown {
+export function handleV1Report({ flags }: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {}): CommandResult {
   const refuse = (code: string, message: string) => errorOutput("report", code, message, 2), since = stringFlag(flags, "since"), rawDays = stringFlag(flags, "days"), dir = stringFlag(flags, "repo-root")?.trim();
   if (since && rawDays) return refuse("INVALID_ARGUMENT", "Cannot combine --since and --days.");
   if (rawDays !== undefined && !(/^[1-9]\d*$/.test(rawDays.trim()) && Number(rawDays) <= MAX_DAYS)) return refuse("INVALID_DAYS", `Invalid --days "${rawDays}" (expected integer 1..${MAX_DAYS}).`);

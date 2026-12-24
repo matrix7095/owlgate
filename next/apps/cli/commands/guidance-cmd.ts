@@ -1,9 +1,9 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import { defaultV1DbPath } from "../../../adapters/sqlite/paths.js";
 import { formatCodexTrustReceipt, type AgentSkillState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../../kernel/guidance.js";
 import { buildGuidanceStatus, changeGuidance, switchGuidance, type GuidanceRuntimeOptions } from "../../../usecases/guidance.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 
 /** The old path of the modules below. It goes away with its last importer in src/. */
 export { checkGateInitiationWithDb, resolveWorkerLivenessMaxAgeMs } from "../../../usecases/start-guard.js";
@@ -23,7 +23,7 @@ function describeStatus({ enabled, agents }: GuidanceStatusPayload): readonly st
 /** `owlgate guidance`. */
 export async function handleGuidance(
   { positionals, flags }: ParsedArgs, ctx: CliRuntimeContext, extra: Omit<GuidanceRuntimeOptions, "v1DbPath" | "env"> = {},
-): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+): Promise<CommandResult> {
   const action = (positionals[1] ?? "status").toLowerCase(), opts = { v1DbPath: ctx.v1DbPath ?? defaultV1DbPath(), ...(ctx.env ? { env: ctx.env } : {}), ...(ctx.cliVersion ? { cliVersion: ctx.cliVersion } : {}), ...extra };
   const refuse = (code: string, message: string) => errorOutput("guidance", code, message, 2, "owlgate guidance status");
   const show = (status: GuidanceStatusPayload, data: Record<string, unknown> = {}, warnings: readonly string[] = [], lines: readonly string[] = []) =>

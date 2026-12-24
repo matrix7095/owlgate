@@ -1,20 +1,19 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import type { RubricStage } from "../../../kernel/rubrics.js";
 import { normalizeRepoPath } from "../../../kernel/utils.js";
 import { previewPolicy } from "../../../usecases/preview/policy.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { sanitizeTerminalLine } from "../text-format.js";
 import { explainPreview, previewData, readEvent, showPreviewProblem } from "./policy-output.js";
 
-/** The old path of `why`. It goes away with its last importer in src/. */
+/** The old path of `why`. It goes away with its last importer in the tests. */
 export { handleWhy } from "./why-cmd.js";
 
-interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
 const STAGES: readonly RubricStage[] = ["review", "plan", "decide"];
 
 /** `owlgate policy test`. */
-export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<Shown> {
+export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const { positionals: [, sub], flags } = args, command = "policy test";
   if (sub !== "test") {
     return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--json]`, 2, "owlgate policy test --json");

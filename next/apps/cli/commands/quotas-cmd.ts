@@ -1,8 +1,7 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { resolveOrcaPort } from "../../../usecases/runtime.js";
-import { okOutput } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { okOutput, type CommandResult } from "../output.js";
 import { formatQuotaWindows } from "../text-format.js";
 
 function describeQuota({ agent, status, pools, ...windows }: OrcaAgentQuotaSnapshot): string {
@@ -12,7 +11,7 @@ function describeQuota({ agent, status, pools, ...windows }: OrcaAgentQuotaSnaps
 }
 
 /** `owlgate quotas`. A fake Orca without one of the two calls gets the real one, as every command does. */
-export async function handleQuotas(ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+export async function handleQuotas(ctx: CliRuntimeContext): Promise<CommandResult> {
   const real = resolveOrcaPort({}, ctx.cwd).orca, orca = ctx.orca;
   const [agents, installed] = await Promise.all([
     (orca?.listRateLimits ? orca.listRateLimits() : real.listRateLimits!()).catch(() => []), (orca?.listInstalledAgents ? orca.listInstalledAgents() : real.listInstalledAgents()).catch(() => []),

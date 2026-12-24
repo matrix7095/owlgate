@@ -1,18 +1,17 @@
 import { fileURLToPath } from "node:url";
-import type { CliOutput } from "../../../contracts/index.js";
 import { planUpgrade, type InstallMethod, type UpgradePlan } from "../../../usecases/upgrade.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 
 export interface UpgradeCommandDeps { readonly fetcher?: typeof fetch; readonly platform?: NodeJS.Platform; readonly currentModulePath?: string; readonly installRoot?: string }
-interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
 
 const CHECK = "owlgate upgrade --check";
 const SYNC_REMOVED = 'Runtime self-upgrade and asset sync have been removed. Update the OwlGate plugin in Orca Plugins UI and click "Install / Reinstall CLI", or run npm install -g owlgate@latest.';
 const isSource = (raw: string): raw is InstallMethod | "auto" => raw === "auto" || raw === "github" || raw === "npm";
 
 /** `owlgate upgrade`. */
-export async function handleV1Upgrade({ flags }: ParsedArgs, ctx: CliRuntimeContext, currentVersion: string, deps: UpgradeCommandDeps = {}): Promise<Shown> {
+export async function handleV1Upgrade({ flags }: ParsedArgs, ctx: CliRuntimeContext, currentVersion: string, deps: UpgradeCommandDeps = {}): Promise<CommandResult> {
   if (flags.has("sync-assets")) {
     return { ...errorOutput("upgrade", "UPGRADE_MANUAL_REQUIRED", SYNC_REMOVED, 1, "npm install -g owlgate@latest", { currentVersion, manualOnly: true, updated: false }), plainText: `${SYNC_REMOVED}\n` };
   }

@@ -1,4 +1,4 @@
-import type { CliOutput, OwlGatePolicy } from "../../../contracts/index.js";
+import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
 import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
@@ -6,26 +6,27 @@ import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationCo
 import { grantBoundedDelegationLease, returnOnlineDelegation, revokeBoundedDelegationLeases } from "../../../usecases/delegation/lease.js";
 import { DEFAULT_EMPTY_POLICY, syncAndResolveDelegation } from "../../../usecases/delegation/state.js";
 import { tryResolveRepoContext } from "../../../usecases/repo.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { intFlag } from "../text-format.js";
 
+/** The old path of `decide-review`. It goes away with its last importer in the tests. */
 export { handleDecideReview } from "./decide-review-cmd.js";
 
 /** `owlgate presence`: whether the owner is away, and for how long Oracle decides for them. */
-interface Shown { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }
 interface Presence {
   readonly flags: ParsedArgs["flags"]; readonly env: { readonly env?: NodeJS.ProcessEnv }; readonly repo: string | null;
   readonly policy: OwlGatePolicy; readonly globalPolicy: OwlGatePolicy; readonly policyError: string | null; readonly globalPolicyError: string | null;
 }
-type Handler = (p: Presence, store: SqliteV1Store) => Promise<Shown> | Shown;
+type Handler = (p: Presence, store: SqliteV1Store) => Promise<CommandResult> | CommandResult;
 
-const refused = (code: string, message: string, next = "owlgate presence --help"): Shown => errorOutput("presence", code, message, 2, next);
-const shown = (data: Record<string, unknown>, plainText: string): Shown => ({ ...okOutput("presence", data), plainText });
+const refused = (code: string, message: string, next = "owlgate presence --help"): CommandResult => errorOutput("presence", code, message, 2, next);
+const shown = (data: Record<string, unknown>, plainText: string): CommandResult => ({ ...okOutput("presence", data), plainText });
 
 const HANDLERS: Readonly<Record<string, Handler>> = { status: showStatus, show: showStatus, online: goOnline, revoke, resting: rest };
 
-export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext): Promise<Shown> {
+export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const sub = args.positionals[1]?.trim().toLowerCase() || "status", presence = readPresence(args, ctx);
   if (sub === "test-script") return testScript(presence);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), handler = Object.hasOwn(HANDLERS, sub) ? HANDLERS[sub] : undefined;
@@ -42,7 +43,7 @@ function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext): Presence {
   return { flags, env, repo: place.ok ? place.repo : null, policy, globalPolicy, policyError, globalPolicyError };
 }
 
-async function testScript({ flags, env, repo, policy }: Presence): Promise<Shown> {
+async function testScript({ flags, env, repo, policy }: Presence): Promise<CommandResult> {
   const cfg = resolveDelegationConfig(policy), script = stringFlag(flags, "script")?.trim() || cfg.script;
   if (!script) return refused("NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", "owlgate config show");
   const timezone = stringFlag(flags, "timezone")?.trim() || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, help = "owlgate presence test-script --help";
@@ -58,7 +59,7 @@ async function testScript({ flags, env, repo, policy }: Presence): Promise<Shown
   return { ...shown({ script, ...probe }, text), exitCode: probe.ok ? 0 : 1 };
 }
 
-async function showStatus({ policy, repo, env }: Presence, store: SqliteV1Store): Promise<Shown> {
+async function showStatus({ policy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
   const state = await syncAndResolveDelegation({ store, policy, repo, ...env }), { activeLease: lease } = state;
   const note = lease ? ` | lease=${lease.leaseId} (${lease.usedDecisions}/${lease.maxDecisions}, expires ${lease.expiresAt})` : "";
   return shown({ ...state }, `presence=${state.presence} | route=${state.route}${note}\n${state.reason}\n`);
@@ -69,14 +70,14 @@ const readTime = (flags: ParsedArgs["flags"]) => {
   return { ...(forDuration ? { forDuration } : {}), ...(untilClock ? { untilClock } : {}) };
 };
 
-async function goOnline({ flags, policy, globalPolicy, repo, env }: Presence, store: SqliteV1Store): Promise<Shown> {
+async function goOnline({ flags, policy, globalPolicy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
   const repoOnly = boolFlag(flags, "repo"), result = await returnOnlineDelegation({ store, policy: repoOnly ? policy : globalPolicy, repo, repoOnly, ...readTime(flags), ...env });
   if (!result.ok) return refused("INVALID_LEASE_ARGS", result.error);
   const { state, revoked, overrideExpiresAt } = result, note = overrideExpiresAt ? `; online override until ${overrideExpiresAt}` : "";
   return shown({ ...state, revoked, ...(overrideExpiresAt ? { overrideExpiresAt } : {}) }, `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${note})\n`);
 }
 
-async function revoke({ flags, policy, repo, env }: Presence, store: SqliteV1Store): Promise<Shown> {
+async function revoke({ flags, policy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
   const repoOnly = boolFlag(flags, "repo");
   if (repoOnly && !repo) return refused("INVALID_LEASE_ARGS", "Repo scope requires an active repository.");
   const { revoked } = revokeBoundedDelegationLeases(store, repoOnly ? repo : null), state = await syncAndResolveDelegation({ store, policy, repo, ...env });
@@ -84,7 +85,7 @@ async function revoke({ flags, policy, repo, env }: Presence, store: SqliteV1Sto
   return shown({ ...state, revoked }, `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${isStillAway ? "; run `owlgate presence online` to override" : ""})\n`);
 }
 
-function rest({ flags, repo, ...p }: Presence, store: SqliteV1Store): Shown {
+function rest({ flags, repo, ...p }: Presence, store: SqliteV1Store): CommandResult {
   const isRepo = boolFlag(flags, "repo") && !boolFlag(flags, "global"), broken = isRepo ? p.policyError : p.globalPolicyError, max = intFlag(flags, "max-decisions", { min: 1 });
   if (broken) return refused("POLICY_CONFIG_ERROR", broken, "owlgate config show");
   if (!max.ok) return refused("INVALID_LEASE_ARGS", max.message);

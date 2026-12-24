@@ -1,8 +1,9 @@
 import type { CliOutput } from "../../../contracts/index.js";
 import { tryResolveRepoRoot } from "../../../usecases/repo.js";
 import { diagnoseRepo, setUpRepo } from "../../../usecases/setup.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput } from "../output.js";
 
 /** `owlgate init` and `owlgate doctor`. */
 type SetupResult = Promise<{ readonly exitCode: number; readonly output: CliOutput }>;

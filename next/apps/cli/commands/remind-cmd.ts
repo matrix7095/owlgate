@@ -2,8 +2,9 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { formatHookRemindOutput, type GuidanceClient, type GuidanceEvent } from "../../../kernel/guidance.js";
 import { parseHookInput } from "../../../kernel/hook-input.js";
 import { remind } from "../../../usecases/remind.js";
-import { okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { okOutput } from "../output.js";
 
 const CLIENTS: Readonly<Record<string, GuidanceClient>> = { claude: "claude", codex: "codex", agy: "agy", antigravity: "agy", opencode: "opencode", pi: "pi" };
 /** Only these two run a plugin of OwlGate that can stop asking. The other agents take a hook's output as it is, so they get an empty one. */

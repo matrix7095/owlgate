@@ -1,10 +1,10 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import { reviewDecision, type DecisionReviewData } from "../../../usecases/delegation/review-decision.js";
-import { boolFlag, errorOutput, okOutput, type ParsedArgs } from "../args.js";
+import { boolFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 
 /** `owlgate decide-review`. */
-export function handleDecideReview({ positionals, flags }: ParsedArgs, ctx: CliRuntimeContext): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+export function handleDecideReview({ positionals, flags }: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
   const result = reviewDecision({
     caseId: positionals[1] ?? "", accept: boolFlag(flags, "accept"), rollback: boolFlag(flags, "rollback"), confirmManual: boolFlag(flags, "confirm-manual"), ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}),
   });

@@ -1,19 +1,19 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import { resolveHeadSha } from "../../../adapters/git/index.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../../usecases/push/gate.js";
 import { readPushTargets } from "../../../usecases/push/targets.js";
 import { tryResolveRepoRoot } from "../../../usecases/repo.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
-/** The old path of `init` and `doctor`. It goes away with its last importer in src/. */
+/** The old path of `init` and `doctor`. It goes away with its last importer in the tests. */
 export { handleV1Doctor, handleV1Init } from "./setup-cmd.js";
 
 interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string }
 
 /** `owlgate check-push`, which the pre-push hook calls. It reminds and never stops the push. */
-export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
   const root = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   if (!root.ok) return errorOutput("check-push", "NOT_A_GIT_REPO", root.message, 2, "git status");
   const { repoRoot } = root, targets = readPushTargets(repoRoot, ctx.stdinText, args.positionals[1]?.trim() || undefined);

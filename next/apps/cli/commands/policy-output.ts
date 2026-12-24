@@ -1,24 +1,23 @@
-import type { CliOutput } from "../../../contracts/index.js";
 import { formatPickNotes } from "../../../kernel/model-catalog.js";
 import { totalLinesChanged, type PolicyDecision, type PolicyEvent } from "../../../kernel/policy.js";
 import { collectUniqueMatchedPaths } from "../../../kernel/risk.js";
 import { extractRoundRiskDetails, type StoredRiskDetails } from "../../../kernel/round-outcome.js";
 import { PLAN_RECOVERY } from "../../../usecases/evidence/plan-gate.js";
 import type { PolicyPreview, PreviewProblem } from "../../../usecases/preview/policy.js";
-import { errorOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
+import { errorOutput, type CommandResult } from "../output.js";
 import { formatQuotaWindows } from "../text-format.js";
 
 /** How `policy test` and `why` show a decision. */
 type Data = Readonly<Record<string, unknown>>;
-interface Shown { readonly exitCode: number; readonly output: CliOutput }
 const EVENTS: readonly PolicyEvent[] = ["push", "pr_create", "pr_merge", "manual"];
 
-export function readEvent({ flags }: ParsedArgs, command: string): PolicyEvent | Shown {
+export function readEvent({ flags }: ParsedArgs, command: string): PolicyEvent | CommandResult {
   const raw = stringFlag(flags, "event") ?? "manual";
   return EVENTS.find((e) => e === raw) ?? errorOutput(command, "INVALID_EVENT", `Invalid --event "${raw}". Expected one of: ${EVENTS.join(", ")}.`, 2, `owlgate ${command} --help`);
 }
 
-export function showPreviewProblem(command: string, { problem, message, path, source, issues }: PreviewProblem): Shown {
+export function showPreviewProblem(command: string, { problem, message, path, source, issues }: PreviewProblem): CommandResult {
   return problem === "POLICY_CONFIG_ERROR" ? errorOutput(command, problem, message, 2, "owlgate config show", { path, source, issues }) : errorOutput(command, problem, message, 2, "owlgate doctor");
 }
 

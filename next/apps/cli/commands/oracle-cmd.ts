@@ -8,15 +8,16 @@ import { familyTag } from "../../../usecases/oracle/model.js";
 import { reviewPlan } from "../../../usecases/oracle/plan.js";
 import { tryResolveRepoContext } from "../../../usecases/repo.js";
 import { checkGateInitiationWithDb } from "../../../usecases/start-guard.js";
-import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { pickFields, showPlanAnswer, type Shown } from "./oracle-plan-output.js";
+import { okOutput, type CommandResult } from "../output.js";
+import { pickFields, showPlanAnswer } from "./oracle-plan-output.js";
 import { parseTimeoutFlag, withV1Store } from "./review-helpers.js";
 import { failOracle, reviewProgress } from "./review-output.js";
 
 /** `owlgate oracle plan | decide | arbitrate`, `dispute`, `pause` and `resume`. */
 interface Call { readonly args: ParsedArgs; readonly desk: Desk; readonly target: string; readonly timeoutMinutes: number | undefined }
-type Subcommand = { readonly missing: readonly [code: string, usage: string]; readonly run: (call: Call) => Promise<Shown | Refusal> };
+type Subcommand = { readonly missing: readonly [code: string, usage: string]; readonly run: (call: Call) => Promise<CommandResult | Refusal> };
 
 const SUBCOMMANDS: Readonly<Record<string, Subcommand>> = {
   plan: { missing: ["MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>"], run: runPlan },
@@ -25,9 +26,9 @@ const SUBCOMMANDS: Readonly<Record<string, Subcommand>> = {
 };
 const progressOf = (args: ParsedArgs, ctx: CliRuntimeContext) => reviewProgress(args.json ? undefined : (ctx.progress ?? ctx.reviewProgress));
 const showRefusal = (command: string, { code, message, exitCode, caseId }: Refusal) => failOracle(command, code, message, exitCode, caseId ? { caseId } : undefined);
-const isRefusal = (result: Shown | Refusal): result is Refusal => "kind" in result;
+const isRefusal = (result: CommandResult | Refusal): result is Refusal => "kind" in result;
 
-export async function handleOracle(args: ParsedArgs, ctx: CliRuntimeContext): Promise<Shown> {
+export async function handleOracle(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const [, sub = "", target] = args.positionals, known = Object.hasOwn(SUBCOMMANDS, sub) ? SUBCOMMANDS[sub] : undefined, command = known ? `oracle ${sub}` : "oracle";
   const gate = checkGateInitiationWithDb(ctx), timeout = parseTimeoutFlag(args.flags.get("timeout"));
   if (!gate.allowed) return failOracle("oracle", "RECURSIVE_GATE_BLOCKED", gate.reason, 2);
@@ -46,7 +47,7 @@ async function atDesk<T>(args: ParsedArgs, ctx: CliRuntimeContext, work: (desk: 
   try { return await work(desk); } finally { await desk.ledger.close(); }
 }
 
-async function runPlan({ args, desk, target, timeoutMinutes }: Call): Promise<Shown | Refusal> {
+async function runPlan({ args, desk, target, timeoutMinutes }: Call): Promise<CommandResult | Refusal> {
   const path = resolve(desk.ctx.cwd, target), request = { path, shownPath: target, note: stringFlag(args.flags, "note")?.trim() || null, force: boolFlag(args.flags, "force"), timeoutMinutes };
   for (;;) {
     const result = await reviewPlan(desk, request);
@@ -56,13 +57,13 @@ async function runPlan({ args, desk, target, timeoutMinutes }: Call): Promise<Sh
   }
 }
 
-async function runDecide({ desk, target, timeoutMinutes }: Call): Promise<Shown | Refusal> {
+async function runDecide({ desk, target, timeoutMinutes }: Call): Promise<CommandResult | Refusal> {
   const result = await decide(desk, { path: resolve(desk.ctx.cwd, target), timeoutMinutes });
   return result.kind === "refused" ? result : showDecision(result);
 }
 
-function showDecision(result: Exclude<DecideResult, Refusal>): Shown {
-  const { presence, route } = result, show = (exitCode: number, data: Record<string, unknown>, plainText: string): Shown => ({ exitCode, output: okOutput("oracle decide", { presence, route, ...data }).output, plainText });
+function showDecision(result: Exclude<DecideResult, Refusal>): CommandResult {
+  const { presence, route } = result, show = (exitCode: number, data: Record<string, unknown>, plainText: string): CommandResult => ({ exitCode, output: okOutput("oracle decide", { presence, route, ...data }).output, plainText });
   if (result.kind === "not_delegated") return show(3, { result: "ask_human", reason: result.reason }, `ask_human (presence=${presence}, route=${route})\n`);
   if (result.kind === "blocked") {
     const { caseId, matchedFiles, pep: { blockedBy, matchedRuleIds, reason, risk } } = result;
@@ -78,7 +79,7 @@ function showDecision(result: Exclude<DecideResult, Refusal>): Shown {
     : `ESCALATE_HUMAN (${caseId}${tag})${reason ? ` — ${reason}` : ""}\n${question ? `${formatOwnerQuestion(question, nonEmptyString(c.summary))}\n` : ""}`);
 }
 
-async function runArbitrate({ desk, target, timeoutMinutes }: Call): Promise<Shown | Refusal> {
+async function runArbitrate({ desk, target, timeoutMinutes }: Call): Promise<CommandResult | Refusal> {
   if (!desk.ledger.exists()) return refuse("ARBITRATION_ERROR", `Review case "${target}" not found.`);
   desk.ledger.openForWork();
   await desk.ledger.stopOrphans();
@@ -86,7 +87,7 @@ async function runArbitrate({ desk, target, timeoutMinutes }: Call): Promise<Sho
   return outcome === "error" ? refuse("ARBITRATION_ERROR", message, exitCode) : { exitCode, output: okOutput("oracle arbitrate", { ...result }).output, plainText: `owlgate oracle arbitrate: ${outcome} — ${message}\n` };
 }
 
-export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<Shown> {
+export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const [, caseId, findingId] = args.positionals, reason = stringFlag(args.flags, "reason")?.trim();
   // A dispute can start Oracle arbitration, so it follows the same recursion guard as `oracle` (INV-07).
   const gate = checkGateInitiationWithDb(ctx);
@@ -98,7 +99,7 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
   return { exitCode: arbitration?.exitCode ?? 0, output };
 }
 
-export const handleV1PauseResume = (action: "pause" | "resume", ctx: CliRuntimeContext): Shown =>
+export const handleV1PauseResume = (action: "pause" | "resume", ctx: CliRuntimeContext): CommandResult =>
   withV1Store(ctx, (store) => {
     const paused = action === "pause";
     store.setSetting("paused", paused ? "1" : "0");

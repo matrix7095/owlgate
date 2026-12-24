@@ -9,14 +9,13 @@ import { review } from "../../../usecases/review/review.js";
 import { checkGateInitiationWithDb } from "../../../usecases/start-guard.js";
 import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import type { CommandResult } from "../output.js";
 import { parseTimeoutFlag } from "./review-helpers.js";
 import { failReview, reviewProgress, showReviewRefusal } from "./review-output.js";
-import { showReview, type ReviewCommandResult } from "./review-result-output.js";
-
-export type { ReviewCommandResult } from "./review-result-output.js";
+import { showReview } from "./review-result-output.js";
 
 /** `owlgate review`. */
-export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Promise<ReviewCommandResult> {
+export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const { flags } = args, progress = reviewProgress(args.json ? undefined : (ctx.progress ?? ctx.reviewProgress));
   progress("Checking review prerequisites");
   const gate = checkGateInitiationWithDb(ctx), timeout = parseTimeoutFlag(flags.get("timeout")), isSyncOnly = boolFlag(flags, "sync-only"), isSkip = boolFlag(flags, "skip"), reason = stringFlag(flags, "reason")?.trim();

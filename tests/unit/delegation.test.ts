@@ -546,7 +546,9 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(acceptRes.plainText).toBe(`Accepted decision ${caseId2} (opt_b).\n`);
       const acceptedRb = await runCli(["decide-review", caseId2, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(acceptedRb.exitCode).toBe(3);
-      expect(acceptedRb.plainText).toContain("Compensation requires manual execution");
+      expect(acceptedRb.output.data).toMatchObject({ reviewStatus: "accepted", manualRequired: true, executed: false });
+      expect(acceptedRb.plainText).toContain("Compensation requires manual execution (None of the 1 commit(s)");
+      expect(acceptedRb.plainText).toContain("Summary: Revert opt_b");
       expect(acceptedRb.plainText).toContain(`After completing, run: owlgate decide-review ${caseId2} --rollback --confirm-manual`);
 
       const revokeRes = await runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath });
