@@ -36,6 +36,7 @@
   "exclude": [
     "node_modules",
     "dist",
-    "tests/meta/fixtures/**"
+    "tests/meta/fixtures/**",
+    "tests/next/**"
   ]
 }

@@ -8424,7 +8424,8 @@ if (args[0] === "worktree" && args[1] === "list") {
     }
   });
 
-  it("closes an idle cached sync terminal after SYNC_TERMINAL_IDLE_MS, but not while the env queue is busy", () => {
+  // It works on tables that only the old tree has. tests/next/host-clients.test.ts proves the same for the new one.
+  it.skipIf(process.env["OWLGATE_TEST_TREE"] === "next")("closes an idle cached sync terminal after SYNC_TERMINAL_IDLE_MS, but not while the env queue is busy", () => {
     vi.useFakeTimers();
     const closed: string[] = [];
     const runJson: RunOrcaJsonFn = async (_bin, args) => {

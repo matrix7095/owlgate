@@ -12,7 +12,8 @@ export default defineConfig(({ mode }) => ({
     ...(mode === "next" ? { env: { OWLGATE_TEST_TREE: "next" }, globalSetup: ["tests/setup-next-build.ts"], fsModuleCache: false } : {}),
     setupFiles: ["tests/setup-hermetic-policy.ts"],
     include: ["tests/**/*.test.ts"],
-    exclude: ["tests/forge-live/**", "tests/meta/fixtures/**"],
+    // tests/next/ holds the tests of modules that only the new tree has.
+    exclude: ["tests/forge-live/**", "tests/meta/fixtures/**", ...(mode === "next" ? [] : ["tests/next/**"])],
     testTimeout: process.platform === "win32" ? 30_000 : 15_000,
     // Setup hooks spawn git too; on a busy Windows runner a few spawns can exceed vitest's 10 s hook default.
     hookTimeout: process.platform === "win32" ? 30_000 : 10_000,

@@ -24,7 +24,7 @@ export const parseInstalledAgents = (jsonRaw: string): readonly OrcaAgentInfo[] 
 
 const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 
-function parseModel(agent: string, raw: Fields): OrcaModelInfo | null {
+export function parseModel(agent: string, raw: Fields): OrcaModelInfo | null {
   const model = raw["id"] ?? raw["resolvedModel"], efforts = raw["efforts"];
   if (typeof model !== "string" || !model || model === "default" || model.split("/").includes("group")) return null;
   const offered = Array.isArray(efforts) ? efforts.map((e) => EFFORTS.find((known) => known === fieldsOf(e)["value"])).filter((e) => e !== undefined) : undefined;

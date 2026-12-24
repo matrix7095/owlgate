@@ -1,4 +1,4 @@
-import { COMMAND_TABLE, GLOBAL_CLI_FLAGS } from "./command-table.js";
+import { COMMAND_TABLE, GLOBAL_CLI_FLAGS } from "./command-table.ts";
 
 /** What the CLI knows about its commands. */
 export const CLI_COMMAND_GROUPS = ["Setup", "Plan & Policy", "Review & Resolve", "Delegation & Ops"] as const;

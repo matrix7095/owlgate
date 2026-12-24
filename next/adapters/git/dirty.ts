@@ -18,15 +18,16 @@ export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string, op
   } catch { return true; }
 }
 
+/** Zero for a binary file. */
+export function countLines(bytes: Uint8Array): number {
+  if (bytes.length === 0 || bytes.includes(0)) return 0;
+  let newlines = 0;
+  for (const byte of bytes) if (byte === 0x0a) newlines += 1;
+  return bytes.at(-1) === 0x0a ? newlines : newlines + 1;
+}
 /** The number of lines of a text file. Zero for a binary or unreadable one. */
 export function countFileLines(filePath: string): number {
-  try {
-    const bytes = readFileSync(filePath);
-    if (bytes.length === 0 || bytes.includes(0)) return 0;
-    let newlines = 0;
-    for (const byte of bytes) if (byte === 0x0a) newlines += 1;
-    return bytes.at(-1) === 0x0a ? newlines : newlines + 1;
-  } catch { return 0; }
+  try { return countLines(readFileSync(filePath)); } catch { return 0; }
 }
 
 /** A new repository has no HEAD to compare with, so its index is compared with nothing. */
@@ -48,12 +49,17 @@ export function readDirtyFileStats(repoRoot: string): readonly ChangedFileStat[]
   return sumByPath(repoRoot, runGitRaw(repoRoot, ["diff", "-z", "--numstat", against]), parseNamesZ(runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])));
 }
 
-function sumByPath(repoRoot: string, numstat: string, untracked: readonly string[]): readonly ChangedFileStat[] {
+/** A file can be listed twice, once for each part of its change. */
+export function sumNumstat(numstat: string): Map<string, ChangedFileStat> {
   const stats = new Map<string, ChangedFileStat>();
   for (const { path, added, deleted } of parseNumstatZ(numstat)) {
     const before = stats.get(path);
     stats.set(path, { path, added: (before?.added ?? 0) + added, deleted: (before?.deleted ?? 0) + deleted });
   }
+  return stats;
+}
+function sumByPath(repoRoot: string, numstat: string, untracked: readonly string[]): readonly ChangedFileStat[] {
+  const stats = sumNumstat(numstat);
   for (const path of untracked) if (!stats.has(path)) stats.set(path, { path, added: countFileLines(join(repoRoot, path)), deleted: 0 });
   return [...stats.values()];
 }

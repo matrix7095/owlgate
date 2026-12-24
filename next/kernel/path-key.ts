@@ -11,3 +11,9 @@ export function normalizeWorktreePathKey(raw: string | null | undefined): string
   // Windows does not tell upper case from lower case.
   return isShare || /^[A-Za-z]:(\/|$)/.test(path) ? path.toLowerCase() : path;
 }
+
+/** One spelling for the root of a project. Unlike a worktree key it keeps the separators of the host, because it is also shown and stored. */
+export function normRepoPathKey(raw: string): string {
+  const path = raw.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:[\\/]/.test(path) || /^(?:\\\\|\/\/)/.test(path) ? path.replace(/\//g, "\\").toLowerCase() : path;
+}
