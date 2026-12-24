@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
 import { nonEmptyString } from "../../../kernel/round-outcome.js";
 import { openDesk, refuse, type Desk, type Refusal } from "../../../usecases/desk.js";
@@ -8,11 +9,10 @@ import { familyTag } from "../../../usecases/oracle/model.js";
 import { reviewPlan } from "../../../usecases/oracle/plan.js";
 import { tryResolveRepoContext } from "../../../usecases/repo.js";
 import { checkGateInitiationWithDb } from "../../../usecases/start-guard.js";
-import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, parseTimeoutFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { okOutput, type CommandResult } from "../output.js";
 import { pickFields, showPlanAnswer } from "./oracle-plan-output.js";
-import { parseTimeoutFlag, withV1Store } from "./review-helpers.js";
 import { arbitrationPublishNote, failOracle, reviewProgress } from "./review-output.js";
 
 /** `owlgate oracle plan | decide | arbitrate`, `dispute`, `pause` and `resume`. */
@@ -99,9 +99,8 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
   return { exitCode: arbitration?.exitCode ?? 0, output };
 }
 
-export const handleV1PauseResume = (action: "pause" | "resume", ctx: CliRuntimeContext): CommandResult =>
-  withV1Store(ctx, (store) => {
-    const paused = action === "pause";
-    store.setSetting("paused", paused ? "1" : "0");
-    return okOutput(action, { paused });
-  });
+export function handleV1PauseResume(action: "pause" | "resume", ctx: CliRuntimeContext): CommandResult {
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), paused = action === "pause";
+  try { store.setSetting("paused", paused ? "1" : "0"); } finally { store.close(); }
+  return okOutput(action, { paused });
+}

@@ -66,3 +66,9 @@ export function resolveHelpTargets(argv: readonly string[]): { readonly command?
 
 export const stringFlag = (flags: ParsedArgs["flags"], name: string): string | undefined => { const value = flags.get(name); return typeof value === "string" ? value : undefined; };
 export const boolFlag = (flags: ParsedArgs["flags"], name: string): boolean => { const value = flags.get(name); return value === true || value === "true"; };
+export function parseTimeoutFlag(raw: string | boolean | undefined): { readonly ok: true; readonly minutes: number | undefined } | { readonly ok: false; readonly message: string } {
+  if (raw === undefined) return { ok: true, minutes: undefined };
+  if (typeof raw !== "string") return { ok: false, message: "Flag --timeout requires a positive number of minutes." };
+  const minutes = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
+  return Number.isFinite(minutes) && minutes > 0 ? { ok: true, minutes } : { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
+}

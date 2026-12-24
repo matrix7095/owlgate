@@ -47,9 +47,10 @@ export function applyPolicyOverlayLayer(merged: Fields, fieldSources: Record<str
       if (fields[key]!(own[key])) fieldSources[`${name}.${key}`] = source;
       if (nullRemoves && own[key] === null) delete into[key];
     }
-    if (entries && isPlainObject(own[entries.key])) {
+    const ownEntries = entries && own[entries.key];
+    if (entries && isPlainObject(ownEntries)) {
       const below = copyOf(into[entries.key]);
-      for (const [raw, entry] of Object.entries(own[entries.key] as Fields)) {
+      for (const [raw, entry] of Object.entries(ownEntries)) {
         const id = entries.idOf(raw);
         if (!id || !isPlainObject(entry)) continue;
         below[id] = entries.merge(copyOf(below[id]), entry);

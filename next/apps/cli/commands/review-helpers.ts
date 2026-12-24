@@ -1,14 +1,13 @@
-import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { OrcaWorkerStartRequest, OrcaWorkerStartResult } from "../../../ports/orca.js";
 import type { RoundRecord } from "../../../ports/store.js";
 import { runWorker, type WorkerJob, type WorkerPick, type WorkerSessionResult } from "../../../usecases/worker/run.js";
-import type { CliRuntimeContext } from "../context.js";
 
 /** The old path of the modules below. It goes away with its last importer in src/. */
 export {
   collectDirtyFileStats, collectDirtySurvivingPaths, countFileLines, isWorktreeTampered,
 } from "../../../adapters/git/dirty.js";
 export { parseNumstatZ } from "../../../kernel/git-output.js";
+export { parseTimeoutFlag } from "../args.js";
 export { mergeFindings } from "../../../kernel/findings.js";
 export { resolveAuthor } from "../../../usecases/author.js";
 export { discoverAvailableModels, discoverAvailableModelsFromCtx, listAvailableModels, resolveModelCatalogStateDir, type ModelDiscoveryResult } from "../../../usecases/models.js";
@@ -50,15 +49,3 @@ const bound = (target: object, name: string | symbol): unknown => {
   const value: unknown = Reflect.get(target, name);
   return typeof value === "function" ? value.bind(target) : value;
 };
-
-export function withV1Store<T>(dbPathOrCtx: string | CliRuntimeContext, fn: (store: SqliteV1Store) => T): T {
-  const store = new SqliteV1Store(typeof dbPathOrCtx === "string" ? dbPathOrCtx : (dbPathOrCtx.v1DbPath ?? defaultV1DbPath()));
-  try { return fn(store); } finally { store.close(); }
-}
-
-export function parseTimeoutFlag(raw: string | boolean | undefined): { readonly ok: true; readonly minutes: number | undefined } | { readonly ok: false; readonly message: string } {
-  if (raw === undefined) return { ok: true, minutes: undefined };
-  if (typeof raw !== "string") return { ok: false, message: "Flag --timeout requires a positive number of minutes." };
-  const minutes = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
-  return Number.isFinite(minutes) && minutes > 0 ? { ok: true, minutes } : { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
-}

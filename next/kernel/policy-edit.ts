@@ -21,8 +21,10 @@ export const getNested = (layer: PolicyFields, dottedKey: string): unknown => se
 
 /** The object at `key`, which is made when there is none. */
 function child(of: PolicyFields, key: string): PolicyFields {
-  const found = ownValue(of, key);
-  return isPlainObject(found) ? found : (of[key] = {}) as PolicyFields;
+  const found = ownValue(of, key), made: PolicyFields = {};
+  if (isPlainObject(found)) return found;
+  of[key] = made;
+  return made;
 }
 
 export function setNested(layer: PolicyFields, dottedKey: string, value: unknown): boolean {

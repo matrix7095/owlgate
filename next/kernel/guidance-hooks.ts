@@ -106,9 +106,10 @@ export function removeClaudeSettingsHooks(raw: unknown): { readonly next: Record
   return editHookGroups(raw, (groups) => {
     let changed = false;
     const kept = groups.flatMap((group) => {
-      if (!isPlainObject(group) || !groupHas(group, isAnyOwlgateHookCommand)) return [group];
+      const all: unknown = isPlainObject(group) ? group["hooks"] : undefined;
+      if (!isPlainObject(group) || !Array.isArray(all) || !groupHas(group, isAnyOwlgateHookCommand)) return [group];
       changed = true;
-      const hooks = (group["hooks"] as readonly unknown[]).filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
+      const hooks = all.filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
       return hooks.length > 0 ? [{ ...group, hooks }] : [];
     });
     return { groups: kept, changed };

@@ -7,10 +7,9 @@ import { skipReview } from "../../../usecases/review/instant.js";
 import { refuseReview } from "../../../usecases/review/refusal.js";
 import { review } from "../../../usecases/review/review.js";
 import { checkGateInitiationWithDb } from "../../../usecases/start-guard.js";
-import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, parseTimeoutFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import type { CommandResult } from "../output.js";
-import { parseTimeoutFlag } from "./review-helpers.js";
 import { failReview, reviewProgress, showReviewRefusal } from "./review-output.js";
 import { showReview } from "./review-result-output.js";
 

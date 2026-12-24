@@ -27,7 +27,11 @@ export interface InstallResult { readonly ok: boolean; readonly message: string 
 /** Its message is for the owner. */
 class InstallError extends Error {}
 
+/** Set by `node tools/build.ts --preview`. The owner tries such a build on one host, and it must not reach the others. */
+declare const __OWLGATE_PREVIEW__: boolean | undefined;
+
 export async function installCliOnPairedEnv(envName: string, { orcaBin = resolveOrcaCliBin(), timeoutMs = TOTAL_MS, pluginRoot, chunkSize, locale = DEFAULT_LOCALE }: InstallOptions = {}): Promise<InstallResult> {
+  if (typeof __OWLGATE_PREVIEW__ !== "undefined" && __OWLGATE_PREVIEW__) return { ok: false, message: "OwlGate preview build: the CLI on other hosts stays as it is." };
   const packed = packBundledCliPayload(pluginRoot);
   if (!packed.ok) return { ok: false, message: packed.error };
   const installation = new Installation(envName, orcaBin, packed.payload, resolveInstallChunkSize(orcaBin, chunkSize), Date.now() + timeoutMs, { locale });
