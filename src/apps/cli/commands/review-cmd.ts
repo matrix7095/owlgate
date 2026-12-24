@@ -35,7 +35,7 @@ import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffe
 import { findNamedPlan, inspectPlanGate, verifyPlanCommits, hasPlanReceipt, ownerRequired, planStillHolds, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { judgedUnderScope, readProjectScope, scopeBasis, scopeProblem } from "../../shared/project-scope.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
-import { failReview, FIX_BLOCKERS, publishNote, reviewProgress, trackingLine, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
+import { arbitrationPublishNote, failReview, FIX_BLOCKERS, publishNote, reviewProgress, trackingLine, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
@@ -101,8 +101,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   const parsedTimeout = parseTimeoutFlag(args.flags.get("timeout"));
   if (!parsedTimeout.ok) return failReview("INVALID_TIMEOUT", parsedTimeout.message, 2);
   const syncOnly = boolFlag(args.flags, "sync-only");
-  const syncMiss = (reason: string) => errorOutput("review", "SYNC_UNAVAILABLE",
-    "Cannot publish an existing PASS (" + reason + "). No review started.", 2, "owlgate why HEAD", { reason });
+  const syncMiss = (reason: string, next = "owlgate why HEAD") => errorOutput("review", "SYNC_UNAVAILABLE",
+    "Cannot publish an existing PASS (" + reason + "). No review started.", 2, next, { reason });
   if (args.flags.has("sync-only") && (!syncOnly || ["skip", "force", "reason"].some(k => args.flags.has(k)) ||
       (args.flags.has("pr") && args.flags.has("base")) ||
       ["base", "pr"].some(k => args.flags.has(k) && !stringFlag(args.flags, k)?.trim()))) {
@@ -333,7 +333,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           if (!r?.endedAt || !r.agent || r.headSha !== headSha || !outcome || outcome.baseSha !== baseSha ||
               outcome.skipped || outcome.carriedForwardFrom || outcome.verdict !== "PASS" ||
               !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok)
-            return syncMiss("unverified_round");
+            return syncMiss("unverified_round", c.status === "pass" && outcome?.verdict === "BLOCK" ? "owlgate review" : undefined);
           const catalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
           if (!basePolicyForRef.ok || outcome.syncFingerprint !== syncFingerprint(loadReviewerPromptTemplate(repoRoot, projectScope), catalog.docs))
             return syncMiss("policy_or_evidence_changed");
@@ -833,7 +833,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         badgeSettled = true;
         forgeFinalized = true;
         if (arb.outcome === "pass_by_arbitration") {
-          return { ...okOutput("review", { caseId, round, scope, verdict: "PASS", overruledByOracle: true, ...(proof ? { planEvidence: proof.receipt } : {}), oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message, ...riskWarningJsonFields }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${headSha.slice(0, 7)}, ${arb.message})${riskWarningTextBlock}\n` };
+          return { ...okOutput("review", { caseId, round, scope, verdict: "PASS", overruledByOracle: true, ...(proof ? { planEvidence: proof.receipt } : {}), oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message, ...(arb.forgeStatus ? { forgeStatus: arb.forgeStatus } : {}), ...riskWarningJsonFields }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${headSha.slice(0, 7)}, ${arb.message})${riskWarningTextBlock}${arbitrationPublishNote(arb)}\n` };
         }
         if (arb.outcome === "escalate_human") {
           return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, scope, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, ...riskWarningJsonFields }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);

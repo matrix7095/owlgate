@@ -56,6 +56,13 @@ export function publishNote(status: { readonly written: boolean; readonly kind: 
     : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
+/** `--sync-only` needs a PASS from a reviewer. An arbitrated PASS is published again by a plain `owlgate review`, which starts no new review on the same commit and base. */
+export function arbitrationPublishNote(arb: { readonly outcome: string; readonly forgeStatus?: { readonly written: boolean; readonly kind: string } }): string {
+  if (arb.outcome !== "pass_by_arbitration" || !arb.forgeStatus) return "";
+  return arb.forgeStatus.written || arb.forgeStatus.kind === "generic-git" ? publishNote(arb.forgeStatus)
+    : "\nCommit status not published. Push the commit, check access with `owlgate doctor`, then run `owlgate review` without --base. It publishes this PASS and starts no new review.";
+}
+
 export function whyCommand(caseId: unknown): string | undefined {
   return typeof caseId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(caseId) ? `owlgate why ${caseId}` : undefined;
 }
