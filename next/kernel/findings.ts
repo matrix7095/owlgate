@@ -1,3 +1,5 @@
+import type { ReviewerFinding } from "../contracts/index.js";
+import type { FindingRecord } from "../ports/store.js";
 import { isPlainObject } from "./utils.js";
 
 export function hydrateBlockerAcceptanceCriteria(raw: unknown, priorOpenBlockers: readonly { readonly id: string; readonly acceptanceCriteria?: string | null }[]): unknown {
@@ -79,4 +81,27 @@ export function runConvergenceFreezeCore<
     if (reason) { downgraded.push({ id: f.id, reason }); nextFindings.push(opts.applyDowngrade(f, reason)); } else nextFindings.push(f);
   }
   return { nextFindings, downgraded, rekeyedIds };
+}
+
+type NewFinding = Pick<ReviewerFinding, "id" | "severity" | "file" | "line" | "claim" | "acceptance_criteria" | "rubric_id">;
+
+/** The findings that one conclusion adds or changes. Oracle rulings stand: overruled stays closed and upheld stays open. */
+export function mergeFindings(stored: readonly FindingRecord[], caseId: string, round: number, resolvedIds: readonly string[], found: readonly NewFinding[]): readonly FindingRecord[] {
+  const byId = new Map(stored.map((f) => [f.findingId, f])), changed = new Map<string, FindingRecord>();
+  const put = (f: FindingRecord) => { byId.set(f.findingId, f); changed.set(f.findingId, f); };
+  for (const id of resolvedIds) {
+    const prev = byId.get(id);
+    if (prev && prev.status !== "overruled") put({ ...prev, lastRound: round, status: "resolved" });
+  }
+  for (const f of found) {
+    const prev = byId.get(f.id), isUpheld = prev?.status === "upheld";
+    if (prev?.status === "overruled") continue;
+    put({
+      caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round, file: f.file, line: f.line, claim: f.claim,
+      severity: isUpheld && prev.severity === "blocker" ? "blocker" : f.severity, status: isUpheld ? "upheld" : "open",
+      acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null, rubricId: f.rubric_id ?? prev?.rubricId ?? null,
+      dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
+    });
+  }
+  return [...changed.values()];
 }
