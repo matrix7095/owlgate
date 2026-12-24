@@ -1,3 +1,4 @@
+import type { HostKey } from "../host-key.js";
 import type { Quotas } from "../hosts/client.js";
 import type { PolicyTests } from "../policy/tests.js";
 import type { V1QuotasListResponse } from "../views/replies.js";
@@ -9,7 +10,7 @@ const TTL_MS = 120_000;
 
 /** How much of its quota each agent of a host has used. */
 export class HostQuotas {
-  private readonly cache: HostCache<Quotas>;
+  private readonly cache: HostCache<HostKey, Quotas>;
   constructor(now: () => number, private readonly clients: HostClients, private readonly tests: PolicyTests) { this.cache = new HostCache(TTL_MS, now); }
 
   list(request: AnswerRequest): Promise<V1QuotasListResponse> {

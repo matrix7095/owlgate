@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { type HostKey, isRepoOf, type RepoKey, toHostKey, toRepoKey } from "../../src/apps/plugin/host-key.js";
 import { HostCache } from "../../src/apps/plugin/worker/host-cache.js";
 import { KEEP_STORED, PersistQueue, REMOVE_STORED } from "../../src/apps/plugin/worker/persist-queue.js";
 
@@ -9,51 +10,65 @@ function deferred<T>() {
 }
 
 describe("HostCache", () => {
+  const h = toHostKey("env:h"), i = toHostKey("env:i"), inRepo = toRepoKey(h, "/r");
   const found = (value: string) => ({ reply: value, store: { value } });
 
   it("shares one read, and keeps the answer until its time is over", async () => {
     let now = 0;
-    const cache = new HostCache<string>(100, () => now), read = vi.fn(async () => found("a"));
-    expect(await Promise.all([cache.read("h", false, read), cache.read("h", false, read)])).toEqual(["a", "a"]);
+    const cache = new HostCache<HostKey, string>(100, () => now), read = vi.fn(async () => found("a"));
+    expect(await Promise.all([cache.read(h, false, read), cache.read(h, false, read)])).toEqual(["a", "a"]);
     expect(read).toHaveBeenCalledTimes(1);
     now = 99;
-    expect(cache.fresh("h")?.value).toBe("a");
+    expect(cache.fresh(h)?.value).toBe("a");
     now = 100;
-    expect(cache.fresh("h")).toBeUndefined();
-    expect(cache.peek("h")?.value).toBe("a");
+    expect(cache.fresh(h)).toBeUndefined();
+    expect(cache.peek(h)?.value).toBe("a");
     now = -1;
-    expect(cache.fresh("h")).toBeUndefined();
+    expect(cache.fresh(h)).toBeUndefined();
   });
 
   it("does not let a replaced read overwrite the newer answer", async () => {
-    const cache = new HostCache<string>(100, () => 0), old = deferred<ReturnType<typeof found>>(), forced = deferred<ReturnType<typeof found>>();
-    const first = cache.read("h", false, () => old.promise), second = cache.read("h", true, () => forced.promise);
+    const cache = new HostCache<HostKey, string>(100, () => 0), old = deferred<ReturnType<typeof found>>(), forced = deferred<ReturnType<typeof found>>();
+    const first = cache.read(h, false, () => old.promise), second = cache.read(h, true, () => forced.promise);
     forced.resolve(found("new"));
     expect(await second).toBe("new");
     old.resolve(found("old"));
     expect(await first).toBe("old");
-    expect(cache.peek("h")?.value).toBe("new");
+    expect(cache.peek(h)?.value).toBe("new");
   });
 
   it("does not store an answer whose key was dropped during the read, and never stores a failed read", async () => {
-    const cache = new HostCache<string>(100, () => 0), late = deferred<ReturnType<typeof found>>(), reading = cache.read("h\0/r", false, () => late.promise);
-    cache.drop((key) => key.startsWith("h\0"));
+    const cache = new HostCache<RepoKey, string>(100, () => 0), late = deferred<ReturnType<typeof found>>(), reading = cache.read(inRepo, false, () => late.promise);
+    cache.drop((key) => isRepoOf(key, h));
     late.resolve(found("stale"));
     expect(await reading).toBe("stale");
-    expect(cache.peek("h\0/r")).toBeUndefined();
-    cache.put("h", "good");
-    expect(await cache.read("h", true, async () => ({ reply: "failed" }))).toBe("failed");
-    expect(cache.peek("h")?.value).toBe("good");
-    await expect(cache.read("h", true, () => { throw new Error("no"); })).rejects.toThrow("no");
-    expect(await cache.read("h", false, async () => found("again"))).toBe("again");
+    expect(cache.peek(inRepo)).toBeUndefined();
+    cache.put(inRepo, "good");
+    expect(await cache.read(inRepo, true, async () => ({ reply: "failed" }))).toBe("failed");
+    expect(cache.peek(inRepo)?.value).toBe("good");
+    await expect(cache.read(inRepo, true, () => { throw new Error("no"); })).rejects.toThrow("no");
+    expect(await cache.read(inRepo, false, async () => found("again"))).toBe("again");
   });
 
   it("prefers what was read since the start over what was stored", () => {
-    const cache = new HostCache<string>(100, () => 5);
-    cache.put("h", "read");
-    cache.seed("h", { value: "stored", atMs: 0, ttlMs: 100 });
-    cache.seed("i", { value: "stored", atMs: 0, ttlMs: 100 });
-    expect([cache.peek("h")?.value, cache.peek("i")?.value]).toEqual(["read", "stored"]);
+    const cache = new HostCache<HostKey, string>(100, () => 5);
+    cache.put(h, "read");
+    cache.seed(h, { value: "stored", atMs: 0, ttlMs: 100 });
+    cache.seed(i, { value: "stored", atMs: 0, ttlMs: 100 });
+    expect([cache.peek(h)?.value, cache.peek(i)?.value]).toEqual(["read", "stored"]);
+  });
+
+  it("finds a repository under every spelling of its path, and takes no other kind of key", () => {
+    const repos = new HostCache<RepoKey, string>(100, () => 0), hosts = new HostCache<HostKey, string>(100, () => 0);
+    repos.put(toRepoKey(h, "C:\\Work\\Repo\\"), "known");
+    expect(repos.peek(toRepoKey(h, "c:/work/repo"))?.value).toBe("known");
+    expect(repos.peek(toRepoKey(i, "c:/work/repo"))).toBeUndefined();
+    // @ts-expect-error a host is not a repository
+    expect(repos.peek(h)).toBeUndefined();
+    // @ts-expect-error a repository is not a host
+    expect(hosts.peek(inRepo)).toBeUndefined();
+    // @ts-expect-error a key needs its constructor
+    expect(hosts.peek("env:h")).toBeUndefined();
   });
 });
 

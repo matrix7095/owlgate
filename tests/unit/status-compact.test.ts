@@ -9,7 +9,7 @@ import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
 import { type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
-import { CLI_BUNDLE } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const tempDirs: string[] = [];
 
@@ -272,7 +272,7 @@ describe("owlgate status --compact and stdout pipe drain", () => {
       store.close();
     }
 
-    const res = spawnSync(process.execPath, [CLI_BUNDLE, "status", "--all", "--json"], {
+    const res = spawnSync(process.execPath, [latestBundle("owlgate"), "status", "--all", "--json"], {
       cwd: dir,
       env: { ...process.env, OWLGATE_V1_DB_PATH: dbPath },
       encoding: "utf8",

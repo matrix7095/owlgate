@@ -1,4 +1,5 @@
 import { AGENT_LABELS } from "../views/guidance.js";
+import { LOCAL_HOST } from "../host-key.js";
 import type { AgentQuestion, LocalAgent } from "../hosts/local/client.js";
 import type { ModelCatalogs } from "./model-catalogs.js";
 
@@ -22,7 +23,7 @@ export class LocalAgents {
   }
   private fromModels(): readonly LocalAgent[] {
     const names = new Map<string, string>();
-    for (const { agent } of this.models.complete("local") ?? []) {
+    for (const { agent } of this.models.complete(LOCAL_HOST) ?? []) {
       const id = agent.trim().toLowerCase();
       if (id && !names.has(id)) names.set(id, AGENT_LABELS[id] ?? agent);
     }

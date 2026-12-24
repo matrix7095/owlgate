@@ -47,7 +47,7 @@ import {
   type GitRepoTemplate,
 } from "../helpers/git-template.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
-import { CLI_BUNDLE } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 let emptyMainTpl: GitRepoTemplate;
 let readmeMainTpl: GitRepoTemplate;
@@ -1266,7 +1266,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       mkdirSync(join(dir, "standalone-bin"), { recursive: true });
       writeFileSync(
         standaloneBin,
-        readFileSync(CLI_BUNDLE),
+        readFileSync(latestBundle("owlgate")),
       );
       const standaloneOut = execFileSync(
         process.execPath,

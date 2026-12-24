@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { LOCAL_HOST } from "../../src/apps/plugin/host-key.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { KnownPolicies } from "../../src/apps/plugin/policy/known.js";
 import { emptyPolicySummary } from "../../src/apps/plugin/policy/summary.js";
@@ -84,8 +85,8 @@ describe("ModelCatalogs", () => {
   it("keeps the answer of a forced read when an older question of the policy preview ends later", async () => {
     const waiting: Array<(names: readonly string[]) => void> = [], model = (name: string) => ({ id: name, agent: "codex", model: name, family: "openai", label: name, efforts: [] });
     const parts = { queue: { add: () => {} }, log: { add: () => {} }, now: () => 0, ask: () => new Promise((answer) => { waiting.push((names) => answer({ models: names.map(model) })); }) };
-    const models = new ModelCatalogs(parts as unknown as ConstructorParameters<typeof ModelCatalogs>[0]), request = { hostId: "local", force: true, cachedOnly: false };
-    const preview = models.ask("local"), forced = models.list(request);
+    const models = new ModelCatalogs(parts as unknown as ConstructorParameters<typeof ModelCatalogs>[0]), request = { hostId: LOCAL_HOST, force: true, cachedOnly: false };
+    const preview = models.ask(LOCAL_HOST), forced = models.list(request);
     await vi.waitFor(() => expect(waiting).toHaveLength(2));
     waiting[1]!(["new"]);
     await forced;

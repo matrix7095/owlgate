@@ -1,6 +1,6 @@
 import { CATALOG_CLI_MISSING_RE } from "../../../kernel/model-catalog.js";
 import { isPlainObject } from "../../../kernel/utils.js";
-import { envNameOf } from "../host-key.js";
+import { envNameOf, type HostKey, toHostKey } from "../host-key.js";
 import type { ModelCatalog } from "../hosts/models.js";
 import type { ModelOptionView } from "../hosts/types.js";
 import type { V1ModelsListResponse } from "../views/replies.js";
@@ -16,7 +16,7 @@ const hasWarning = ({ warnings, error }: ModelCatalog): boolean => Boolean(error
 
 /** The models of each host. Reading them takes seconds, so they are kept between runs of the plugin. */
 export class ModelCatalogs {
-  private readonly cache: HostCache<ModelCatalog>;
+  private readonly cache: HostCache<HostKey, ModelCatalog>;
   constructor(private readonly parts: { readonly queue: PersistQueue; readonly log: DiagnosticsLog; readonly now: () => number; readonly ask: (envName: string | null) => Promise<ModelCatalog> }) {
     this.cache = new HostCache(TTL_MS, parts.now, () => parts.queue.add(STORAGE.model, () => this.toStored()));
   }
@@ -26,9 +26,9 @@ export class ModelCatalogs {
     return answerKnown(this.cache, request, { describe, unknown: { ok: true, hostId, models: [] } }) ?? describe((await this.read(hostId, force)).value);
   }
   /** The models that a host names now. Those that are only remembered are left out, because they may not be usable. */
-  async ask(hostId: string): Promise<readonly ModelOptionView[]> { return (await this.read(hostId, false)).named; }
+  async ask(hostId: HostKey): Promise<readonly ModelOptionView[]> { return (await this.read(hostId, false)).named; }
   /** Both ways to ask share this read, so that a slow one cannot replace the answer of a later, forced one. */
-  private read(hostId: string, force: boolean): Promise<{ readonly value: ModelCatalog; readonly named: readonly ModelOptionView[] }> {
+  private read(hostId: HostKey, force: boolean): Promise<{ readonly value: ModelCatalog; readonly named: readonly ModelOptionView[] }> {
     const { ask, log, now } = this.parts;
     return this.cache.read(hostId, force, async () => {
       const startedAt = now(), answer = await ask(envNameOf(hostId)), { warnings, error, models } = mergeModelCatalogWithCache(this.cache.peek(hostId)?.value.models ?? [], answer);
@@ -39,11 +39,11 @@ export class ModelCatalogs {
   }
 
   /** Undefined unless every agent has told its models, not long ago. */
-  complete(hostId: string): readonly ModelOptionView[] | undefined {
+  complete(hostId: HostKey): readonly ModelOptionView[] | undefined {
     const value = this.cache.fresh(hostId)?.value;
     return value && !hasWarning(value) ? value.models : undefined;
   }
-  summary(hostId: string): ModelCatalogSummaryView {
+  summary(hostId: HostKey): ModelCatalogSummaryView {
     const { value, atMs } = this.cache.peek(hostId) ?? {};
     return { count: value?.models.length ?? 0, fetchedAt: atMs ?? null, warningCount: value?.warnings?.length ?? (value?.error ? 1 : 0) };
   }
@@ -53,8 +53,9 @@ export class ModelCatalogs {
     return Object.fromEntries(worth.map(([hostId, { value, atMs, ttlMs }]) => [hostId, { atMs, ttlMs, ...value }]));
   }
   readStored(stored: unknown): void {
-    for (const [hostId, raw] of Object.entries(isPlainObject(stored) ? stored : {})) {
-      if (!isPlainObject(raw)) continue;
+    for (const [id, raw] of Object.entries(isPlainObject(stored) ? stored : {})) {
+      const hostId = toHostKey(id);
+      if (hostId !== id || !isPlainObject(raw)) continue;
       const { atMs, ttlMs, models, error } = raw, warnings = Array.isArray(raw["warnings"]) ? raw["warnings"].filter((warning) => typeof warning === "string") : [];
       if (typeof atMs !== "number" || !Array.isArray(models)) continue;
       this.cache.seed(hostId, { atMs, ttlMs: typeof ttlMs === "number" ? ttlMs : TTL_MS, value: { models, ...(warnings.length > 0 ? { warnings } : {}), ...(typeof error === "string" ? { error } : {}) } });

@@ -12,7 +12,7 @@ import { extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
 import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
 import { type HostApiBridge, type RemoteCliResult, type RemoteExecDiag } from "../../src/apps/plugin/hosts/types.js";
 import { buildPairedEnvSnapshot, clearRemoteRootProbeCache } from "../helpers/paired-host.js";
-import { CLI_BUNDLE } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 function initGitRepo(dir: string): void {
   mkdirSync(dir, { recursive: true });
@@ -74,7 +74,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
     if (process.platform !== "win32") {
       const binDir = join(tmp, "bin"); mkdirSync(binDir, { recursive: true });
       const shim = join(binDir, "owlgate");
-      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${CLI_BUNDLE}" "$@"\n`, "utf8"); chmodSync(shim, 0o755);
+      writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${latestBundle("owlgate")}" "$@"\n`, "utf8"); chmodSync(shim, 0o755);
       const probePaths = [gitRoot, nestedDir, nonGit];
       const cmd = buildPairedBatchConfigPathCommand(probePaths, false, { nonce: "a1b2c3d4" });
       const rawOut = execFileSync("sh", ["-c", cmd], { env: { ...process.env, HOME: tmp, PATH: `${binDir}:${process.env["PATH"] ?? ""}` }, encoding: "utf8" });
@@ -83,7 +83,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
       const batchMap = parseBatchConfigPathResults(probePaths, JSON.parse(ext.ok ? ext.jsonText : "{}"));
       for (const p of probePaths) {
         let singleRc = 0, singleOut = "";
-        try { singleOut = execFileSync(process.execPath, [CLI_BUNDLE, "config", "path", "--scope", "repo", "--repo-root", p, "--json"], { env: { ...process.env, HOME: tmp }, encoding: "utf8" }); }
+        try { singleOut = execFileSync(process.execPath, [latestBundle("owlgate"), "config", "path", "--scope", "repo", "--repo-root", p, "--json"], { env: { ...process.env, HOME: tmp }, encoding: "utf8" }); }
         catch (err) { singleRc = 1; singleOut = String((err as { stdout?: unknown }).stdout ?? ""); }
         const expectedJson = JSON.parse(singleOut.trim()) as { ok?: boolean; data?: Record<string, unknown> };
         const got = batchMap!.get(p)!;
@@ -136,7 +136,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
       mkdirSync(join(f1Home, ".local", "share", "owlgate", "bin"), { recursive: true }); mkdirSync(f1Bin, { recursive: true });
       writeFileSync(join(f1Home, ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs"), "throw new Error('bundle must not run under node 20');\n", "utf8");
       writeFileSync(join(f1Bin, "node"), `#!/bin/sh\nif [ "$1" = "-e" ] && printf '%s' "$2" | grep -q 'versions.node'; then exit 1; fi\nfor a in "$@"; do case "$a" in *owlgate.bundle.mjs) exit 99 ;; esac; done\nexec "${process.execPath}" "$@"\n`, "utf8");
-      writeFileSync(join(f1Bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" "${CLI_BUNDLE}" "$@"\n`, "utf8");
+      writeFileSync(join(f1Bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" "${latestBundle("owlgate")}" "$@"\n`, "utf8");
       chmodSync(join(f1Bin, "node"), 0o755); chmodSync(join(f1Bin, "owlgate"), 0o755);
       const probePaths = [gitRoot, nestedDir, nonGit];
       const seqCmd = `${buildPairedBatchConfigPathCommand(probePaths, false, { nonce: "f1a1b2c3" })}\n${buildPairedEnvCommand(["config", "path", "--scope", "repo", "--repo-root", gitRoot], false, { nonce: "f1d4e5f6" })}`;

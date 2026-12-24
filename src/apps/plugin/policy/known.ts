@@ -1,4 +1,5 @@
 import { normRepoPathKey } from "../../../kernel/path-key.js";
+import { toHostKey } from "../host-key.js";
 import type { RepoOptionView } from "../hosts/types.js";
 import { confirmedAt, type SnapshotBoard } from "../snapshots/board.js";
 import type { PolicySummaryView } from "../views/policy.js";
@@ -31,7 +32,7 @@ export class KnownPolicies {
   /** The other paths of a repository. */
   forgetFamily(hostId: string, repoRoot: string): void {
     const { snapshots, policies, tests } = this.parts, family = this.familyOf(hostId, repoRoot);
-    tests.forget(hostId, family);
+    tests.forget(toHostKey(hostId), family);
     for (const path of family) {
       if (path === repoRoot) continue;
       snapshots.dropRepo(hostId, path);
@@ -41,7 +42,7 @@ export class KnownPolicies {
   /** Every repository of a host, because the layer below them changed. */
   forgetRepos(hostId: string, except: string | null = null): void {
     const { snapshots, policies, tests } = this.parts;
-    tests.forget(hostId);
+    tests.forget(toHostKey(hostId));
     snapshots.dropRepos(hostId, except);
     policies.dropRepos(hostId, except);
     policies.save();

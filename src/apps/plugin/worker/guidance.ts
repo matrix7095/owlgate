@@ -1,5 +1,6 @@
 import type { GuidanceStatusPayload } from "../../../kernel/guidance-types.js";
 import { isPlainObject } from "../../../kernel/utils.js";
+import { type HostKey, toHostKey } from "../host-key.js";
 import type { GuidanceAction } from "../hosts/client.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { describeGuidanceChange, isHooksOnlyCli } from "../views/guidance.js";
@@ -13,14 +14,14 @@ import { MAX_PERSISTED_HOSTS, STORAGE } from "./storage-keys.js";
 const TTL_MS = 600_000, ACTIONS: readonly unknown[] = ["install", "uninstall", "on", "off"] satisfies readonly GuidanceAction[];
 const isAction = (action: unknown): action is GuidanceAction => ACTIONS.includes(action);
 interface Parts { readonly queue: PersistQueue; readonly now: () => number; readonly whenRead: () => Promise<void>; readonly clients: HostClients }
-export interface GuidanceRequest { readonly hostId: string; readonly action: unknown; readonly agent?: unknown; readonly locale: SupportedLocale }
+export interface GuidanceRequest { readonly hostId: HostKey; readonly action: unknown; readonly agent?: unknown; readonly locale: SupportedLocale }
 
 /** Whether the agents of a host are told to use OwlGate. */
 export class HostGuidance {
-  private readonly cache: HostCache<GuidanceStatusPayload>;
+  private readonly cache: HostCache<HostKey, GuidanceStatusPayload>;
   constructor(private readonly parts: Parts) { this.cache = new HostCache(TTL_MS, parts.now, () => parts.queue.add(STORAGE.guidance, () => this.toStored())); }
 
-  shown(hostId: string): GuidanceStatusPayload | undefined { return this.cache.peek(hostId)?.value; }
+  shown(hostId: HostKey): GuidanceStatusPayload | undefined { return this.cache.peek(hostId)?.value; }
 
   async status(request: AnswerRequest): Promise<V1GuidanceStatusResponse> {
     const { hostId, force } = request, { whenRead, clients } = this.parts;
@@ -49,9 +50,10 @@ export class HostGuidance {
 
   private toStored(): Record<string, unknown> { return Object.fromEntries([...this.cache.all()].slice(0, MAX_PERSISTED_HOSTS).map(([hostId, { value, atMs }]) => [hostId, { atMs, status: value }])); }
   readStored(stored: unknown): void {
-    for (const [hostId, raw] of Object.entries(isPlainObject(stored) ? stored : {})) {
+    for (const [id, raw] of Object.entries(isPlainObject(stored) ? stored : {})) {
+      const hostId = toHostKey(id);
       const { atMs, status } = isPlainObject(raw) ? raw : {};
-      if (typeof atMs === "number" && isPlainObject(status)) this.cache.seed(hostId, { atMs, ttlMs: TTL_MS, value: status as unknown as GuidanceStatusPayload });
+      if (hostId === id && typeof atMs === "number" && isPlainObject(status)) this.cache.seed(hostId, { atMs, ttlMs: TTL_MS, value: status as unknown as GuidanceStatusPayload });
     }
   }
 }

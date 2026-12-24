@@ -9,6 +9,7 @@ import { clearDelegationProbeCache } from "../../adapters/probe/index.js";
 import { defaultV1DbPath } from "../../adapters/sqlite/store.js";
 import { compact } from "../../kernel/compact.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
+import { LOCAL_HOST, toHostKey } from "./host-key.js";
 import { clearSyncTerminals } from "./hosts/connections.js";
 import { discoverOrcaCliHostsAsync } from "./hosts/discovery.js";
 import { activateSyncTerminals } from "./hosts/lifetime.js";
@@ -108,10 +109,10 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     const clients: HostClients = new HostClients({
       orca, session, directory, index, snapshots, backoff, log, given: deps.remoteOps,
       local: {
-        now, v1DbPath, listAgents: (question) => agents.list(question), listRateLimits: deps.listRateLimits, installCli: deps.installLocalCli, shownGuidance: () => guidance.shown("local"),
+        now, v1DbPath, listAgents: (question) => agents.list(question), listRateLimits: deps.listRateLimits, installCli: deps.installLocalCli, shownGuidance: () => guidance.shown(LOCAL_HOST),
         policyTest: (repoRoot) => ({
-          ...compact({ availableModels: models.complete("local") }), listModels: () => models.ask("local"), listWorktreeAgents: () => agentsInWorktree(orca, index, repoRoot),
-          listRateLimits: async () => (await quotas.list({ hostId: "local", force: false, cachedOnly: false })).agents,
+          ...compact({ availableModels: models.complete(LOCAL_HOST) }), listModels: () => models.ask(LOCAL_HOST), listWorktreeAgents: () => agentsInWorktree(orca, index, repoRoot),
+          listRateLimits: async () => (await quotas.list({ hostId: LOCAL_HOST, force: false, cachedOnly: false })).agents,
         }),
       },
     });
@@ -119,7 +120,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     const quotas: HostQuotas = new HostQuotas(now, clients, tests), guidance: HostGuidance = new HostGuidance({ queue, now, whenRead, clients });
     const locator = new WorkspaceLocator({ orca, session, directory, index, log, whenRead, listWorktrees: (envName, force) => clients.worktrees(envName, force), exists: deps.existsSync });
 
-    const board = new SnapshotBoard({ orca, session, snapshots, policies, directory, updates, log, now, modelsOf: (hostId) => models.summary(hostId), isPolicyWriting: (...place) => editor.isWriting(...place) });
+    const board = new SnapshotBoard({ orca, session, snapshots, policies, directory, updates, log, now, modelsOf: (hostId) => models.summary(toHostKey(hostId)), isPolicyWriting: (...place) => editor.isWriting(...place) });
     const reader = new SnapshotReader({
       orca, session, directory, locator, snapshots, policies, board, backoff, log, now, v1DbPath, whenRead, remoteOps: () => clients.remoteOps(), isPolicyWriting: (...place) => editor.isWriting(...place),
       readPolicy: async (hostId, repoRoot) => {
@@ -133,7 +134,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     const plugin = new PluginUpdater({ session, updates, reader, board, log, now, fetchTag: deps.fetchLatestReleaseTag, inspect: deps.inspectLocalPlugin, update: deps.updateLocalPlugin });
 
     session.onHostChange(stopStatusWatch);
-    reader.onForce((hostId) => tests.forget(hostId));
+    reader.onForce((hostId) => tests.forget(toHostKey(hostId)));
     board.onChange((snap) => statusBar.draw(snap));
     reader.onFresh(({ snap, isReachable }) => {
       if (snap.hostId === "local") void shim.consider(snap).catch(() => {});

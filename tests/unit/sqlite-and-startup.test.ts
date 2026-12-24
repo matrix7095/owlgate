@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { computeSchemaUserVersion, SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { CLI_BUNDLE, latestBundle } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const tempDirs: string[] = [];
@@ -49,7 +49,7 @@ describe("SQLite expression indexes, statement cache, user_version gate & CLI --
   });
   it("fast-paths pure --version/-v/version byte-identically and preserves embedded default policy in worker bundle", () => {
     const run = (script: string, args: string[]) => spawnSync(process.execPath, [resolve(ROOT, script), ...args], { cwd: ROOT, encoding: "utf8" });
-    const fullText = run(CLI_BUNDLE, ["--version"]).stdout, fullJson = run(CLI_BUNDLE, ["version", "--json"]).stdout;
+    const fullText = run("bin/owlgate.bundle.mjs", ["--version"]).stdout, fullJson = run("bin/owlgate.bundle.mjs", ["version", "--json"]).stdout;
     for (const args of [["--version"], ["-v"], ["version"]]) { const r = run("bin/owlgate.mjs", args); expect(r.status).toBe(0); expect(r.stdout).toBe(fullText); }
     for (const args of [["version", "--json"], ["--json", "--version"]]) { const r = run("bin/owlgate.mjs", args); expect(r.status).toBe(0); expect(r.stdout).toBe(fullJson); }
     expect(run("bin/owlgate.mjs", ["version", "--help"]).stdout).toContain("version");

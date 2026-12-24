@@ -32,7 +32,7 @@ import { codexSlotsTrust, parseCodexHookTrustState } from "../../src/kernel/code
 import { buildGuidanceHookCommand, inspectAntigravityHooks, inspectClaudeSettingsHooks, mergeAntigravityHooks, mergeClaudeSettingsHooks, OWLGATE_GUIDANCE_HOOK_KEY, removeAntigravityHooks, removeClaudeSettingsHooks } from "../../src/kernel/guidance-hooks.js";
 import { formatHookRemindOutput, isOwlgateSpecPrompt } from "../../src/kernel/guidance-text.js";
 import { summarizeAgentGuidanceStatus } from "../../src/kernel/guidance-status.js";
-import { CLI_BUNDLE } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () => {
   it("merges and removes Antigravity hooks alongside existing orca-status without clobbering", async () => {
@@ -1431,8 +1431,8 @@ describe("OpenCode interim guidance plugin", () => {
     }
   });
 
-  it("P1 real-CLI smoke: generated plugin writes and closes stdin cleanly against built bin/owlgate.bundle.mjs with isolated state", async () => {
-    const bundlePath = CLI_BUNDLE;
+  it("P1 real-CLI smoke: generated plugin writes and closes stdin cleanly against the last build with isolated state", async () => {
+    const bundlePath = latestBundle("owlgate");
     expect(existsSync(bundlePath)).toBe(true);
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-real-cli-"));
     const savedKeys = [

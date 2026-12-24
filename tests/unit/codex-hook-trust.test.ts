@@ -23,7 +23,7 @@ import { buildGuidanceHookCommand, isActiveOwlgateHookCommand } from "../../src/
 import { formatCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
 import { inspectCodexHooks, mergeCodexHooksWithSlots } from "../../src/kernel/codex-hooks.js";
 import { type CodexHookSlot } from "../../src/kernel/guidance-types.js";
-import { CLI_BUNDLE } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const posix = process.platform !== "win32";
 
@@ -459,7 +459,7 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     if (!resolved.ok) return;
     expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit(join(root, "home"))!, ".."));
 
-    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: CLI_BUNDLE });
+    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: latestBundle("owlgate") });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
       cwd: work,
       input: "{}",

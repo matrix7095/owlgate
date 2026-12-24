@@ -1,6 +1,6 @@
 import type { OrcaWorkerApi } from "orca/worker";
 import { isPlainObject } from "../../../kernel/utils.js";
-import { toHostKey } from "../host-key.js";
+import { type HostKey, toHostKey } from "../host-key.js";
 import { detectRuntimeLocale, isLocalePreference, isSupportedLocale, type LocalePreference, resolveLocale, type SupportedLocale } from "../i18n/index.js";
 import { STORAGE } from "./storage-keys.js";
 
@@ -24,7 +24,7 @@ export class WorkerSession {
 
   get activeHost(): string { return this.host; }
   get locale(): SupportedLocale { return this.language; }
-  hostOf(hostId?: string): string { return toHostKey(hostId ?? this.host); }
+  hostOf(hostId?: string): HostKey { return toHostKey(hostId ?? this.host); }
   localeOf(request?: { readonly locale?: string | null }): SupportedLocale { return isSupportedLocale(request?.locale) ? request.locale : this.language; }
 
   onHostChange(listener: (previous: string) => void): void { this.hostListeners.push(listener); }
