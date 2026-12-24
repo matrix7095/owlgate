@@ -8,12 +8,9 @@ import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs
 import { clearDelegationProbeCache } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import {
-  readForwardedDelegation,
-  returnOnlineDelegation,
-  syncAndResolveDelegation,
-} from "../../src/apps/shared/delegation-state.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { readForwardedDelegation, syncAndResolveDelegation } from "../../src/usecases/delegation/state.js";
+import { returnOnlineDelegation } from "../../src/usecases/delegation/lease.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { extractOracleSummary } from "../../src/kernel/case-summary.js";
 import {

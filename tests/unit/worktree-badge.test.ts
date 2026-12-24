@@ -4,14 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GitLabForgePort } from "../../src/adapters/forge/status-port.js";
-import { buildWorkerStartArgs } from "../../src/adapters/orca-cli/receipt.js";
+import { buildWorkerStartArgs } from "../../src/adapters/orca-cli/commands.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
-import {
-  acquireWorktreeBadge, leaseKeyForWorktree, loadWorktreeBadgeConfig, reconcileWorktreeBadges,
-  refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge,
-} from "../../src/apps/cli/worktree-badge-service.js";
+import { acquireWorktreeBadge, leaseKeyForWorktree, loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge } from "../../src/usecases/badge.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
   formatDecoratedWorktreeDisplay, formatWorkerTerminalTitle, reviewTabName, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,

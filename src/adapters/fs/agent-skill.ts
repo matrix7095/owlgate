@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import type { AgentSkillState, AgentSkillStatus, GuidanceAgentId } from "../../kernel/guidance.js";
+import type { AgentSkillState, AgentSkillStatus, GuidanceAgentId } from "../../kernel/guidance-types.js";
 import { compareSemver, isPlainObject } from "../../kernel/utils.js";
 import {
   discoverAntigravityHookPaths, discoverClaudeSettingsPaths, discoverCodexHookLocations,

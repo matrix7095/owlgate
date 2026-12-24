@@ -6,8 +6,9 @@ import { normalizeWorktreePathKey } from "../../src/adapters/fs/path.js";
 import { setPolicyKey } from "../../src/adapters/fs/policy-writer.js";
 import { OrcaCliPort, parseWorktreeAgents, resetOrcaCliBinCache, resolveOrcaCliBin } from "../../src/adapters/orca-cli/index.js";
 import { normalizeWorktreePath as pluginNormalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
-import { normalizeWorktreePathKey as sharedNormalizeWorktreePathKey } from "../../src/apps/shared/pipeline-compact.js";
-import { compactWorktreePipelines, resolveBlockerCounts } from "../../src/apps/shared/pipeline-view.js";
+import { normalizeWorktreePathKey as sharedNormalizeWorktreePathKey } from "../../src/kernel/path-key.js";
+import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
+import { resolveBlockerCounts } from "../../src/kernel/pipeline/blockers.js";
 
 const tempDirs: string[] = [];
 afterEach(() => { resetOrcaCliBinCache(); while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true }); });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { resolveChangedPanelTargets } from "../../tools/resolve-changed-panel-views.mjs";
+import { PANEL_PARTS, resolveChangedPanelTargets } from "../../tools/resolve-changed-panel-views.mjs";
 import { validatePanelShotPng } from "../../tools/validate-panel-shot.mjs";
 
 const REPO_ROOT = process.cwd();
@@ -589,7 +589,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       views: [],
     });
 
-    const timelineOnly = resolveChangedPanelTargets(["src/apps/plugin/panel/timeline.tsx"]);
+    const timelineOnly = resolveChangedPanelTargets(["src/apps/plugin/panel/timeline/view.tsx"]);
     expect(timelineOnly.skip).toBe(false);
     expect(timelineOnly.fullRebuild).toBe(false);
     expect(timelineOnly.views).toEqual([
@@ -611,8 +611,11 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       "timeline_host_en",
     ]);
 
-    const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/rubrics.ts"], { locale: "en" });
+    const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/policy/rubrics.ts"], { locale: "en" });
     expect(rubricsEn.views).toEqual(["settings_policy_en"]);
+
+    // A renamed module must not drop out of the table unseen.
+    for (const [part] of PANEL_PARTS) expect(existsSync(join(REPO_ROOT, part)), part).toBe(true);
 
     const delegationExpectedAll = [
       "timeline_worktree",
@@ -624,7 +627,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       "settings_policy",
       "settings_policy_en",
     ];
-    for (const delFile of ["src/apps/plugin/panel/delegation.ts", "src/apps/plugin/delegation-demos.ts"]) {
+    for (const delFile of ["src/apps/plugin/panel/policy/delegation-hints.ts", "src/apps/plugin/panel/delegation-demos.ts"]) {
       const both = resolveChangedPanelTargets([delFile]);
       expect(both.skip, delFile).toBe(false);
       expect(both.fullRebuild, delFile).toBe(false);
@@ -646,7 +649,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     for (const unmapped of [
       "src/apps/plugin/policy-format.ts",
       "src/apps/plugin/worker.ts",
-      "src/apps/plugin/v1-panel-service.ts",
+      "src/apps/plugin/hosts/session-jump.ts",
       "src/apps/plugin/panel.tsx",
       "src/apps/plugin/i18n/generated/messages.js",
       "orca-plugin.json",
@@ -665,8 +668,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     const dirs = [
       "assets",
       "bin",
-      "src/apps/plugin/panel",
-      "src/apps/shared",
+      "src/apps/plugin/panel/policy",
       "src/kernel",
       "src/ports",
       "tools",
@@ -675,7 +677,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     writeFileSync(join(dir, "orca-plugin.json"), "{}\n", "utf8");
     writeFileSync(join(dir, "package.json"), "{}\n", "utf8");
     writeFileSync(join(dir, "bin/owlgate-worker.bundle.mjs"), "// bundle\n", "utf8");
-    writeFileSync(join(dir, "src/apps/plugin/panel/delegation.ts"), "export const v = 1;\n", "utf8");
+    writeFileSync(join(dir, "src/apps/plugin/panel/policy/delegation-hints.ts"), "export const v = 1;\n", "utf8");
     writeFileSync(join(dir, "src/apps/plugin/delegation-demos.ts"), "export const d = 1;\n", "utf8");
     writeFileSync(join(dir, "tools/orca-panel-smoke.mjs"), "// smoke\n", "utf8");
     writeFileSync(join(dir, "tools/orca-smoke-assert.mjs"), "// assert\n", "utf8");
@@ -825,7 +827,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(missing.views).toContain("delegation_active");
       expect(missing.views).toContain("delegation_active_en");
 
-      writeFileSync(join(repo.dir, "src/apps/plugin/panel/delegation.ts"), "export const v = 2;\n", "utf8");
+      writeFileSync(join(repo.dir, "src/apps/plugin/panel/policy/delegation-hints.ts"), "export const v = 2;\n", "utf8");
       const delAll = runCheck(["--base", "base-ref"], "del-all");
       expect(delAll.res.status, delAll.res.stderr).toBe(0);
       expect(delAll.views).toEqual([
@@ -847,7 +849,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(delZh.res.status, delZh.res.stderr).toBe(0);
       expect(delZh.views).toEqual(["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"]);
 
-      execFileSync("git", ["checkout", "--", "src/apps/plugin/panel/delegation.ts"], { cwd: repo.dir });
+      execFileSync("git", ["checkout", "--", "src/apps/plugin/panel/policy/delegation-hints.ts"], { cwd: repo.dir });
       writeFileSync(join(repo.dir, "src/apps/plugin/delegation-demos.ts"), "export const d = 2;\n", "utf8");
       const demosAll = runCheck(["--base", "base-ref"], "demos-all");
       expect(demosAll.res.status, demosAll.res.stderr).toBe(0);

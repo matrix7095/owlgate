@@ -15,7 +15,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { installPrePushHook } from "../../src/adapters/git/index.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";

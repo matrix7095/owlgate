@@ -2,17 +2,9 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ensureLocalCliAutoInstalled } from "../../src/apps/plugin/orca-env/local-cli.js";
-import {
-  CLI_AUTO_UPDATE_COOLDOWN_MS,
-  deriveCliAutoUpdateHostState,
-  evaluateCliAutoUpdate,
-  isEnvCliAutoUpdateDisabled,
-  isPermanentCliAutoUpdateError,
-  parseInstalledOwlGatePlugin,
-  parsePluginUpdateOutcome,
-  recordCliAutoUpdateFailure,
-} from "../../src/apps/plugin/worker/cli-auto-update.js";
+import { ensureLocalCliAutoInstalled } from "../../src/adapters/fs/cli-shim.js";
+import { CLI_AUTO_UPDATE_COOLDOWN_MS, deriveCliAutoUpdateHostState, evaluateCliAutoUpdate, isEnvCliAutoUpdateDisabled, isPermanentCliAutoUpdateError, recordCliAutoUpdateFailure } from "../../src/apps/plugin/updates/breaker.js";
+import { parseInstalledOwlGatePlugin, parsePluginUpdateOutcome } from "../../src/adapters/orca-cli/plugin.js";
 
 const BASE_EVAL = {
   enabled: true,

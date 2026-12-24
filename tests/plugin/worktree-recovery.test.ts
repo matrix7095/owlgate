@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { formatDiagnosticReport } from "../../src/apps/plugin/diagnostics.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
 
 afterEach(() => { vi.useRealTimers(); });

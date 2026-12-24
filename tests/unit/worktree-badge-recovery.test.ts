@@ -4,10 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { OrcaCliPort } from "../../src/adapters/orca-cli/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import {
-  acquireWorktreeBadge, leaseKeyForWorktree, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded,
-  refreshActiveWorktreeBadgesForStyle, settleWorktreeBadge,
-} from "../../src/apps/cli/worktree-badge-service.js";
+import { acquireWorktreeBadge, leaseKeyForWorktree, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded, refreshActiveWorktreeBadgesForStyle, settleWorktreeBadge } from "../../src/usecases/badge.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent, parseWorktreeBadgeLease,
   type WorktreeBadgeLease,

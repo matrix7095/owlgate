@@ -6,8 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
-import { registerToolBeforeHook } from "../../src/apps/plugin/worker/handlers-events.js";
-import type { WorkerContext } from "../../src/apps/plugin/worker/types.js";
+import { registerToolBeforeHook } from "../helpers/tool-hook.js";
 import { findForcePushTargets } from "../../src/kernel/hook-match.js";
 
 const branches = (command: string) => findForcePushTargets(command).map((t) => t.branch);
@@ -59,7 +58,7 @@ describe("force-push red line across checkouts", () => {
       trackDisposable: () => {}, localDbOpts: { v1DbPath: dbPath }, state: { workerDisposed: false, currentLocale: "en" }, storage: { logDiag: () => {} },
       wtIdx: { workspacePathById: new Map([[`ws::${primary}`, primary], [`ws::${feature}`, feature]]) },
       orca: { host: { call: async () => ({}) }, hooks: { on: (_name: string, fn: typeof handler) => { handler = fn; } } },
-    } as unknown as WorkerContext);
+    } as unknown as Parameters<typeof registerToolBeforeHook>[0]);
   });
   afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 

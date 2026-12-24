@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
-import { runPinnedDiff } from "../../src/apps/shared/clean-sync.js";
+import { runPinnedDiff } from "../../src/adapters/git/diff.js";
 import { filterGeneratedUnifiedDiff } from "../../src/kernel/review-diff.js";
 import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections, unquoteGitPath } from "../../src/kernel/utils.js";
 

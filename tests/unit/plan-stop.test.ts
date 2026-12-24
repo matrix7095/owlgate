@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { enforcePlanConvergenceFreeze, validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
+import { enforcePlanConvergenceFreeze } from "../../src/kernel/plan-convergence.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 import { wordOverlap } from "../../src/kernel/plan-sections.js";
 import { decodeRoundOutcome } from "../../src/kernel/round-outcome.js";
 import type { OracleConclusion } from "../../src/contracts/index.js";

@@ -33,16 +33,12 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
   });
 
   it("rejects ambiguous terminal identities even if two tabs claim the same session", async () => {
-    const { jumpToV1Session } = await import("../../src/apps/plugin/v1-panel-service.js");
+    const { jumpToSession } = await import("../../src/apps/plugin/hosts/session-jump.js");
     const calls: string[] = [];
-    const result = await jumpToV1Session({
-      log: () => {}, panels: { handle: () => {}, post: () => {} }, hooks: { on: () => {} },
-      storage: { get: async () => null, set: async () => {} },
-      host: { call: async (method) => {
+    const result = await jumpToSession({ call: async (method) => {
         calls.push(method);
         return { terminals: ["t1", "t2"].map((id) => ({ id, sessionId: "duplicate", workspaceId: "ws" })) };
-      } },
-    }, { worktreePath: "/repo", agent: "codex", sessionId: "duplicate", running: true, allowResume: false },
+      } }, { worktreePath: "/repo", agent: "codex", sessionId: "duplicate", running: true, allowResume: false },
     { hostId: "env:paired", workspaceIdHint: "ws" });
     expect(result.mode).toBe("workspace_focused");
     expect(calls).toEqual(["terminal.list", "workspace.open"]);

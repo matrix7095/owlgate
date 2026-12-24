@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { runSync } from "../process.js";
 
 export const DEFAULT_FORGE_TIMEOUT_MS = 10_000, DEFAULT_FORGE_PROBE_TIMEOUT_MS = 3_000;
+const TOKEN_TIMEOUT_MS = 3_000;
 export interface HttpResponseLike {
   readonly ok: boolean; readonly status: number; readonly bodyUsed?: boolean;
   readonly headers?: { get(name: string): string | null } | null;
@@ -69,9 +70,8 @@ export function resolveForgeToken(remoteUrl: string | null): string | null {
     try {
       // Only read stored credentials: never let git (or a credential manager) prompt the user
       // in the terminal or a GUI while owlgate looks for a token in the background.
-      const out = execFileSync("git", ["credential", "fill"], {
-        input: `protocol=${protocol}\nhost=${host}\n\n`, encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], timeout: 3000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", GCM_INTERACTIVE: "never" },
+      const out = runSync("git", ["credential", "fill"], {
+        input: `protocol=${protocol}\nhost=${host}\n\n`, timeoutMs: TOKEN_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", GCM_INTERACTIVE: "never" },
       });
       const pw = out.split("\n").find((l) => l.startsWith("password="))?.slice(9).trim();
       if (pw) return pw;
@@ -79,7 +79,7 @@ export function resolveForgeToken(remoteUrl: string | null): string | null {
   }
   if (host === "github.com") {
     try {
-      const tok = execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000 }).trim();
+      const tok = runSync("gh", ["auth", "token"], { timeoutMs: TOKEN_TIMEOUT_MS }).trim();
       if (tok) return tok;
     } catch {}
   }

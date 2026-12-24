@@ -1,5 +1,5 @@
 import { m, type SupportedLocale } from "./i18n/index.js";
-import type { HostOptionView } from "./v1-panel-service.js";
+import type { HostOptionView } from "./views/snapshot.js";
 
 export function isDisconnected(host?: HostOptionView, error?: string | null): boolean {
   const reason = error ?? host?.errorMessage ?? "";

@@ -14,23 +14,21 @@ function ensureTag(ref: string): void {
   catch { execFileSync("git", ["fetch", "-q", "--depth", "1", "origin", `refs/tags/${ref}:refs/tags/${ref}`], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }); }
 }
 
-/** Lays out one build as users install it: a Git ref with its shipped bundles, `.` for the bundles in `dist/`, or `next` for the rewrite. */
+/** Lays out one build as users install it: a Git ref with its shipped bundles, or `.` for the bundles in `dist/`. */
 export function prepareBuild(source: string, into: string): Build {
   mkdirSync(into, { recursive: true });
-  if (source !== "." && source !== "next") {
+  if (source !== ".") {
     ensureTag(source);
     const archive = execFileSync("git", ["archive", source, ...INSTALLED], { cwd: ROOT, maxBuffer: 512 * 1024 * 1024 });
     execFileSync("tar", ["-x", "-C", into], { input: archive });
     return into;
   }
-  const dist = source === "next" ? "dist/next" : "dist", command = source === "next" ? "node tools/build.ts --next" : "pnpm run build";
-  for (const [built, shipped] of [[`${dist}/owlgate.mjs`, "bin/owlgate.bundle.mjs"], [`${dist}/owlgate-worker.mjs`, "bin/owlgate-worker.bundle.mjs"]] as const) {
-    if (!existsSync(join(ROOT, built))) throw new Error(`Missing ${built}. Run \`${command}\` first.`);
+  for (const [built, shipped] of [["dist/owlgate.mjs", "bin/owlgate.bundle.mjs"], ["dist/owlgate-worker.mjs", "bin/owlgate-worker.bundle.mjs"]] as const) {
+    if (!existsSync(join(ROOT, built))) throw new Error(`Missing ${built}. Run \`pnpm run build\` first.`);
     mkdirSync(join(into, "bin"), { recursive: true });
     cpSync(join(ROOT, built), join(into, shipped));
   }
   for (const path of INSTALLED.filter((p) => p !== "bin")) cpSync(join(ROOT, path), join(into, path), { recursive: true });
-  if (source === "next") cpSync(join(ROOT, "next"), join(into, "src"), { recursive: true });
   cpSync(join(ROOT, "bin/owlgate.mjs"), join(into, "bin/owlgate.mjs"));
   return into;
 }

@@ -10,9 +10,10 @@ import { clearDelegationProbeCache, resolveProbeScriptPath, runDelegationScriptP
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import { grantBoundedDelegationLease, syncPresenceMirror } from "../../src/apps/shared/delegation-state.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { grantBoundedDelegationLease } from "../../src/usecases/delegation/lease.js";
+import { syncPresenceMirror } from "../../src/usecases/delegation/state.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   evaluateDelegationPep,

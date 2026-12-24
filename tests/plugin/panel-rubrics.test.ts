@@ -3,13 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
+import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
 import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
-import {
-  computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay,
-  formatRubricsBudgetHint, formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft,
-} from "../../src/apps/plugin/panel/rubrics.js";
-import type { PolicySummaryView, RubricCatalogItemView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsBudgetHint, formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft } from "../../src/apps/plugin/panel/policy/rubrics.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { RubricCatalogItemView, V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel, type VNode } from "./helpers/panel-harness.js";
 
 const SAMPLE_CATALOG: readonly RubricCatalogItemView[] = [

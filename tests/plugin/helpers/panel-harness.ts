@@ -1,6 +1,5 @@
 import { join, resolve } from "node:path";
 import { build, type BuildOptions, buildSync } from "esbuild";
-import { resolveOverlay } from "../../../tools/overlay.js";
 import {
   assertDesignSystemInvariants,
   assertValidOrcaTree,
@@ -62,8 +61,8 @@ let cachedPanelFactory: ((
 ) => void) | null = null;
 let cachedCheckBuilder: ((nowMs?: number) => Record<string, PanelCheckScenario>) | null = null;
 
-const SOURCE = resolve(process.env["OWLGATE_TEST_TREE"] === "next" ? "next" : "src");
-/** The panel of a source tree, or else of the tree under test. Only the asynchronous build of esbuild takes plugins. */
+const SOURCE = resolve("src");
+/** The panel of a source tree, or else of this one. */
 export async function buildPanel(options: BuildOptions, source = SOURCE): Promise<string> {
   const { outputFiles } = await build({
     ...options,
@@ -71,7 +70,6 @@ export async function buildPanel(options: BuildOptions, source = SOURCE): Promis
     bundle: true,
     write: false,
     format: "cjs",
-    plugins: source === resolve("next") ? [{ name: "next", setup: (b) => b.onResolve({ filter: /^\./ }, ({ path, importer }) => { const file = resolveOverlay(path, importer); return file ? { path: file } : null; }) }] : [],
   });
   return outputFiles![0]!.text;
 }

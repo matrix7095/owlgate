@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import { pipelineStateTone } from "../../src/apps/plugin/panel/format.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { pipelineStateTone } from "../../src/apps/plugin/panel/format/status.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { assertDesignSystemInvariants } from "./helpers/orca-layout-validator.js";
 import {
   collectText,

@@ -132,7 +132,7 @@ export function scanUnifiedDiffNewComments(unifiedDiff: string): NewCommentScanR
 
     let newLine = 0;
     let inHunk = false;
-    const state = { inPyDocstring: null as string | null, inBlockComment: false };
+    const state: { inPyDocstring: string | null; inBlockComment: boolean } = { inPyDocstring: null, inBlockComment: false };
 
     for (const raw of section.split("\n")) {
       const line = raw.replace(/\r$/, "");

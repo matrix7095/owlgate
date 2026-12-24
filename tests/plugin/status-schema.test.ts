@@ -6,12 +6,13 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import type { StatusSnapshot } from "../../src/contracts/index.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
-import { readForwardedDelegation } from "../../src/apps/shared/delegation-state.js";
+import { readForwardedDelegation } from "../../src/usecases/delegation/state.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
-import { buildStatusSnapshot, readStatusSnapshot } from "../../src/apps/shared/status-snapshot.js";
+import { buildStatusSnapshot } from "../../src/usecases/status/snapshot.js";
+import { readStatusSnapshot } from "../../src/kernel/status-reading.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
 
 type Payload = StatusSnapshot & Record<string, unknown> & { snapshotVersion?: unknown };

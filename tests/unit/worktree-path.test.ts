@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { normalizePathFormat, normalizeWorktreePath } from "../../src/adapters/fs/path.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
 
 describe("cross-OS worktree path normalization", () => {

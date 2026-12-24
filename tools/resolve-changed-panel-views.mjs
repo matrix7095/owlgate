@@ -41,6 +41,35 @@ const TIMELINE_BASE_VIEWS = [
   "timeline_host",
 ];
 
+const DELEGATION_VIEWS = ["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"];
+
+/**
+ * The views that show one part of the panel. The first match counts. A path that ends in `/` stands for the whole folder.
+ * @type {readonly (readonly [string, readonly string[]])[]}
+ */
+export const PANEL_PARTS = [
+  ["src/kernel/case-summary.ts", TIMELINE_BASE_VIEWS],
+  ["src/apps/plugin/panel/timeline/", TIMELINE_BASE_VIEWS],
+  ["src/apps/plugin/panel/format/", [...TIMELINE_BASE_VIEWS, "settings_policy", "settings_system"]],
+  ["src/apps/plugin/panel/policy/delegation-hints.ts", DELEGATION_VIEWS],
+  ["src/apps/plugin/panel/delegation-demos.ts", DELEGATION_VIEWS],
+  ["src/apps/plugin/panel/policy/rubrics.ts", ["settings_policy"]],
+  ["src/apps/plugin/panel/policy/quota.ts", ["settings_policy"]],
+  ["src/apps/plugin/panel/policy/", ["settings_policy", "settings_policy_dirty"]],
+  ["src/apps/plugin/panel/settings/badge-card.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/connection-card.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/guidance-card.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/system-page.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/version-card.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/settings-page.tsx", ["settings_policy", "settings_policy_dirty", "settings_system"]],
+  ["src/apps/plugin/panel/settings/", ["settings_policy", "settings_policy_dirty"]],
+  ["src/apps/plugin/panel/flow/save-policy.ts", ["settings_policy", "settings_policy_dirty"]],
+  ["src/apps/plugin/panel/header.tsx", [...ALL_BASE_VIEWS, "host_menu"]],
+  ["src/apps/plugin/panel/notice.tsx", ["timeline_worktree", "settings_policy", "orca_cli_missing", "cli_missing", "offline", "policy_error", "error_no_snapshot"]],
+  ["src/apps/plugin/panel/review-drawer.tsx", ["timeline_worktree", "review_drawer"]],
+  ["src/apps/plugin/panel/footer.tsx", ["timeline_worktree", "delegation_active", "cli_missing", "paused", "lease_drawer", "settings_policy_dirty"]],
+];
+
 function toScenarioNames(baseViews, locales) {
   const out = [];
   for (const base of baseViews) {
@@ -54,7 +83,7 @@ function toScenarioNames(baseViews, locales) {
  * Maps changed repository file paths to the minimal required Orca panel
  * scenario list (TurboSnap-style selective visual regression).
  *
- * Fail-closed: any unmapped file under `src/apps/plugin/`, `src/apps/shared/`,
+ * Fail-closed: any unmapped file under `src/apps/plugin/`,
  * `assets/`, `messages/`, or `orca-plugin.json` triggers a full visual rebuild.
  *
  * @param {readonly string[]} changedFiles
@@ -85,108 +114,18 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       reasons.push(`${file} -> all zh-CN views`);
       continue;
     }
-    if (
-      file === "src/apps/plugin/panel/timeline.tsx" ||
-      file === "src/apps/shared/pipeline-view.ts" ||
-      file === "src/kernel/case-summary.ts"
-    ) {
+    const known = PANEL_PARTS.find(([part]) => (part.endsWith("/") ? file.startsWith(part) : file === part));
+    if (known) {
       locales.add("zh-CN");
       locales.add("en");
-      for (const v of TIMELINE_BASE_VIEWS) baseViews.add(v);
-      reasons.push(`${file} -> timeline views`);
-      continue;
-    }
-    if (file === "src/apps/plugin/panel/format.ts") {
-      locales.add("zh-CN");
-      locales.add("en");
-      for (const v of TIMELINE_BASE_VIEWS) baseViews.add(v);
-      baseViews.add("settings_policy");
-      baseViews.add("settings_system");
-      reasons.push(`${file} -> timeline + settings views`);
-      continue;
-    }
-    if (
-      file === "src/apps/plugin/panel/rubrics.ts" ||
-      file === "src/apps/plugin/panel/quota.ts" ||
-      file === "src/apps/plugin/panel/candidate-editor.tsx" ||
-      file === "src/apps/plugin/panel/rubrics-section.tsx"
-    ) {
-      locales.add("zh-CN");
-      locales.add("en");
-      baseViews.add("settings_policy");
-      reasons.push(`${file} -> settings_policy`);
-      continue;
-    }
-    if (
-      file === "src/apps/plugin/panel/settings-policy.tsx" ||
-      file === "src/apps/plugin/panel/delegation-section.tsx" ||
-      file === "src/apps/plugin/panel/policy-draft.ts" ||
-      file === "src/apps/plugin/panel/config-save.ts"
-    ) {
-      locales.add("zh-CN");
-      locales.add("en");
-      baseViews.add("settings_policy");
-      baseViews.add("settings_policy_dirty");
-      reasons.push(`${file} -> settings_policy + settings_policy_dirty`);
-      continue;
-    }
-    if (
-      file === "src/apps/plugin/panel/system-tab.tsx" ||
-      file === "src/apps/plugin/panel/guidance-card.tsx"
-    ) {
-      locales.add("zh-CN");
-      locales.add("en");
-      baseViews.add("settings_system");
-      reasons.push(`${file} -> settings_system`);
-      continue;
-    }
-    if (file === "src/apps/plugin/panel/notice.tsx") {
-      locales.add("zh-CN");
-      locales.add("en");
-      for (const v of ["timeline_worktree", "settings_policy", "orca_cli_missing", "cli_missing", "offline", "policy_error", "error_no_snapshot"]) {
-        baseViews.add(v);
-      }
-      reasons.push(`${file} -> status/notice alert views`);
-      continue;
-    }
-    if (file === "src/apps/plugin/panel/host-menu.tsx" || file === "src/apps/plugin/panel/review-drawer.tsx") {
-      locales.add("zh-CN");
-      locales.add("en");
-      const view = file.endsWith("host-menu.tsx") ? "host_menu" : "review_drawer";
-      baseViews.add("timeline_worktree");
-      baseViews.add(view);
-      reasons.push(`${file} -> ${view}`);
-      continue;
-    }
-    if (file === "src/apps/plugin/panel/footer.tsx") {
-      locales.add("zh-CN");
-      locales.add("en");
-      for (const v of ["timeline_worktree", "delegation_active", "cli_missing", "paused", "lease_drawer", "settings_policy_dirty"]) {
-        baseViews.add(v);
-      }
-      reasons.push(`${file} -> footer, lease drawer, and sticky save bar views`);
-      continue;
-    }
-    if (
-      file === "src/apps/plugin/panel/delegation.ts" ||
-      file === "src/apps/plugin/panel/delegation-hints.ts" ||
-      file === "src/apps/plugin/panel/delegation-demos.ts" ||
-      file === "src/apps/plugin/delegation-demos.ts"
-    ) {
-      locales.add("zh-CN");
-      locales.add("en");
-      baseViews.add("timeline_worktree");
-      baseViews.add("timeline_host");
-      baseViews.add("delegation_active");
-      baseViews.add("settings_policy");
-      reasons.push(`${file} -> delegation views`);
+      for (const v of known[1]) baseViews.add(v);
+      reasons.push(`${file} -> ${known[1].join(", ")}`);
       continue;
     }
     if (
       file === "orca-plugin.json" ||
       file === "src/kernel/utils.ts" ||
       file.startsWith("src/apps/plugin/") ||
-      file.startsWith("src/apps/shared/") ||
       file.startsWith("assets/") ||
       file.startsWith("messages/")
     ) {

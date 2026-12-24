@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadRemoteGuidanceStatus } from "../../src/apps/plugin/remote-host-service.js";
+import { loadRemoteGuidanceStatus } from "../helpers/paired-host.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, type VNode } from "./helpers/panel-harness.js";
 
 const agent = (id: string, state: string, skill?: string) => ({

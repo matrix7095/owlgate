@@ -102,58 +102,64 @@ export function isWithinSessionRotationBounds(inp: {
   return inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
 }
 
+function startRound(state: ReviewState, event: Extract<ReviewLoopEvent, { type: "start_round" }>, cfg: ReviewLoopConfig): ReviewLoopStep {
+  const round = state.round + 1, prevHandle = state.reviewer?.terminalHandle ?? null;
+  if (prevHandle && isWithinSessionRotationBounds({ round: state.round, reviewerAlive: event.reviewerAlive, totalTokens: event.totalTokens, prevAgent: state.reviewer?.agent ?? null, prevModel: state.reviewer?.model ?? null, selectedAgent: event.selectedAgent ?? null, selectedModel: event.selectedModel ?? null, rotateAfterRounds: cfg.rotateAfterRounds, rotateAfterTokens: cfg.rotateAfterTokens })) {
+    return { nextState: { ...state, round }, action: { kind: "dispatch_reuse", round, terminalHandle: prevHandle, reason: `reusing existing reviewer terminal for round ${round}` } };
+  }
+  const sameModel = (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent)
+    && (!event.selectedModel || state.reviewer?.model === event.selectedModel);
+  const underRound = state.round > 0 && state.round < cfg.rotateAfterRounds;
+  const reason = state.round === 0 ? "starting fresh reviewer session"
+    : !event.reviewerAlive || !prevHandle ? "previous reviewer terminal is no longer alive; starting fresh session"
+    : !sameModel ? "selected reviewer model changed; rotating to fresh session"
+    : !underRound ? `reached rotate_after_rounds (${cfg.rotateAfterRounds}); rotating to fresh session`
+    : `reached rotate_after_tokens (${cfg.rotateAfterTokens}); rotating to fresh session`;
+  return {
+    nextState: { ...state, round, reviewer: null },
+    action: { kind: "dispatch_new", round, closePreviousTerminal: event.reviewerAlive && prevHandle ? prevHandle : null, reason },
+  };
+}
+
+function acceptConclusion(state: ReviewState, event: Extract<ReviewLoopEvent, { type: "conclusion_valid" }>, cfg: ReviewLoopConfig): ReviewLoopStep {
+  const updated: ReviewState = {
+    ...state, lastReviewedSha: event.conclusion.head_sha, lastVerdict: event.conclusion.verdict,
+    openFindings: mergeFindings(state.openFindings, event.conclusion), reviewer: event.reviewer,
+  };
+  if (event.conclusion.verdict === "PASS") {
+    return { nextState: { ...updated, openFindings: [], reviewer: null }, action: { kind: "pass", exitCode: 0, closeTerminal: true } };
+  }
+  if (state.round >= cfg.maxRounds) return escalate(updated, `reached max_rounds (${cfg.maxRounds}) with remaining blockers`);
+  if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
+    return { nextState: updated, action: { kind: "trigger_arbitration", exitCode: 1, closeTerminal: true, reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds` } };
+  }
+  return { nextState: updated, action: { kind: "block", exitCode: 1, closeTerminal: true } };
+}
+
+function applyRulings(state: ReviewState, event: Extract<ReviewLoopEvent, { type: "arbitration_ruled" }>): ReviewLoopStep {
+  const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
+  const remaining = state.openFindings.filter((f) => f.severity === "blocker" && rulingMap.get(f.id)?.ruling !== "overruled");
+  const arbitrations = state.arbitrations + 1;
+  if (remaining.length === 0) {
+    return { nextState: { ...state, lastVerdict: "PASS", openFindings: [], arbitrations, reviewer: null }, action: { kind: "pass_by_arbitration", exitCode: 0, closeTerminal: true } };
+  }
+  if (arbitrations >= 2) {
+    return escalate({ ...state, openFindings: remaining, arbitrations }, "findings remained upheld after second arbitration; escalating to human");
+  }
+  return { nextState: { ...state, openFindings: remaining, arbitrations }, action: { kind: "block", exitCode: 1, closeTerminal: true } };
+}
+
 export function stepReviewLoop(state: ReviewState, event: ReviewLoopEvent, cfg: ReviewLoopConfig): ReviewLoopStep {
   switch (event.type) {
-    case "start_round": {
-      const round = state.round + 1, prevHandle = state.reviewer?.terminalHandle ?? null;
-      if (prevHandle && isWithinSessionRotationBounds({ round: state.round, reviewerAlive: event.reviewerAlive, totalTokens: event.totalTokens, prevAgent: state.reviewer?.agent ?? null, prevModel: state.reviewer?.model ?? null, selectedAgent: event.selectedAgent ?? null, selectedModel: event.selectedModel ?? null, rotateAfterRounds: cfg.rotateAfterRounds, rotateAfterTokens: cfg.rotateAfterTokens })) {
-        return { nextState: { ...state, round }, action: { kind: "dispatch_reuse", round, terminalHandle: prevHandle, reason: `reusing existing reviewer terminal for round ${round}` } };
-      }
-      const sameModel = (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent)
-        && (!event.selectedModel || state.reviewer?.model === event.selectedModel);
-      const underRound = state.round > 0 && state.round < cfg.rotateAfterRounds;
-      const reason = state.round === 0 ? "starting fresh reviewer session"
-        : !event.reviewerAlive || !prevHandle ? "previous reviewer terminal is no longer alive; starting fresh session"
-        : !sameModel ? "selected reviewer model changed; rotating to fresh session"
-        : !underRound ? `reached rotate_after_rounds (${cfg.rotateAfterRounds}); rotating to fresh session`
-        : `reached rotate_after_tokens (${cfg.rotateAfterTokens}); rotating to fresh session`;
-      return {
-        nextState: { ...state, round, reviewer: null },
-        action: { kind: "dispatch_new", round, closePreviousTerminal: event.reviewerAlive && prevHandle ? prevHandle : null, reason },
-      };
-    }
+    case "start_round": return startRound(state, event, cfg);
     case "tampered":
       return { nextState: { ...state, reviewer: null }, action: { kind: "tampered", exitCode: 5, closeTerminal: true, reason: "worktree or HEAD changed during review; round voided" } };
     case "conclusion_invalid":
       return event.retryCount < 1
         ? { nextState: state, action: { kind: "retry_same_round", round: state.round, errors: event.errors } }
         : escalate(state, `reviewer conclusion invalid after retry: ${event.errors.join("; ")}`);
-    case "conclusion_valid": {
-      const updated: ReviewState = {
-        ...state, lastReviewedSha: event.conclusion.head_sha, lastVerdict: event.conclusion.verdict,
-        openFindings: mergeFindings(state.openFindings, event.conclusion), reviewer: event.reviewer,
-      };
-      if (event.conclusion.verdict === "PASS") {
-        return { nextState: { ...updated, openFindings: [], reviewer: null }, action: { kind: "pass", exitCode: 0, closeTerminal: true } };
-      }
-      if (state.round >= cfg.maxRounds) return escalate(updated, `reached max_rounds (${cfg.maxRounds}) with remaining blockers`);
-      if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
-        return { nextState: updated, action: { kind: "trigger_arbitration", exitCode: 1, closeTerminal: true, reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds` } };
-      }
-      return { nextState: updated, action: { kind: "block", exitCode: 1, closeTerminal: true } };
-    }
-    case "arbitration_ruled": {
-      const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
-      const remaining = state.openFindings.filter((f) => f.severity === "blocker" && rulingMap.get(f.id)?.ruling !== "overruled");
-      const arbitrations = state.arbitrations + 1;
-      if (remaining.length === 0) {
-        return { nextState: { ...state, lastVerdict: "PASS", openFindings: [], arbitrations, reviewer: null }, action: { kind: "pass_by_arbitration", exitCode: 0, closeTerminal: true } };
-      }
-      if (arbitrations >= 2) {
-        return escalate({ ...state, openFindings: remaining, arbitrations }, "findings remained upheld after second arbitration; escalating to human");
-      }
-      return { nextState: { ...state, openFindings: remaining, arbitrations }, action: { kind: "block", exitCode: 1, closeTerminal: true } };
-    }
+    case "conclusion_valid": return acceptConclusion(state, event, cfg);
+    case "arbitration_ruled": return applyRulings(state, event);
     case "skipped":
       return {
         nextState: { ...state, lastReviewedSha: event.headSha, lastVerdict: "PASS", openFindings: [], reviewer: null },

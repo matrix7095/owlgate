@@ -2,9 +2,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
-import { hashPromptTemplate, loadPromptTemplate, loadReviewerPromptTemplate } from "../../src/apps/cli/commands/review-helpers.js";
-import { buildOracleDecideSpec, buildOraclePlanSpec } from "../../src/kernel/oracle-roles.js";
-import { buildReviewerSpec } from "../../src/kernel/roles.js";
+import { hashPromptTemplate, loadPromptTemplate, loadReviewerPromptTemplate } from "../../src/usecases/prompts.js";
+import { buildOracleDecideSpec, buildOraclePlanSpec } from "../../src/kernel/oracle-specs.js";
+import { buildReviewerSpec } from "../../src/kernel/review-spec.js";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 function requests(dir: string): string[] {

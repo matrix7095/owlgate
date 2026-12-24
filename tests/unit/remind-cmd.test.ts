@@ -7,7 +7,8 @@ import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { makeCaseRecord, makeRoundRecord, resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
+import { makeCaseRecord, makeRoundRecord } from "../../src/usecases/records.js";
+import { resolveRepoContext } from "../../src/usecases/repo.js";
 
 function parsePlain(plainText: string | undefined): Record<string, any> {
   return JSON.parse(plainText ?? "") as Record<string, any>;

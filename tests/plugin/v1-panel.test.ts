@@ -10,23 +10,21 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleV1Report, handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { resolveEffectivePrimaryRoot, readRegisteredLinkedWorktreePaths, runGit } from "../../src/adapters/git/index.js";
-import { buildProjectQualityReportViews, canonicalProjectPathKey } from "../../src/apps/shared/project-report.js";
-import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli, PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
+import { buildProjectQualityReportViews } from "../../src/usecases/status/project-reports.js";
+import { canonicalProjectPathKey } from "../../src/adapters/fs/project-path.js";
+import { buildPairedEnvCommand } from "../../src/apps/plugin/hosts/scripts/index.js";
+import { extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
+import { formatModelCatalogWarning } from "../../src/apps/plugin/hosts/models.js";
+import { jumpPairedEnvViaCli } from "../../src/apps/plugin/hosts/jump.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
-import {
-  buildV1PanelSnapshot,
-  jumpToV1Session,
-  type PipelineGroupState,
-  type PipelineStepView,
-  type PolicySummaryView,
-  type StepVerdict,
-  type V1ActionResult,
-  type V1JumpResult,
-  type V1PanelSnapshot,
-  type WorktreePipelineView,
-} from "../../src/apps/plugin/v1-panel-service.js";
+import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import { buildV1PanelSnapshot, jumpToV1Session } from "../helpers/local-host.js";
+import { type PipelineGroupState, type PipelineStepView, type StepVerdict, type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
+import { type PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import { type V1ActionResult, type V1JumpResult } from "../../src/apps/plugin/views/replies.js";
+import { type V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { normalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { extractOracleSummary, extractReviewerSummary } from "../../src/kernel/case-summary.js";

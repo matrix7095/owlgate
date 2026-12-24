@@ -9,7 +9,8 @@ import { createStarterRubricFile, loadBuiltinRubrics, loadDirectoryRubrics, load
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleConfig } from "../../src/apps/cli/commands/config-cmd.js";
-import { handlePolicy, handleWhy } from "../../src/apps/cli/commands/policy-cmd.js";
+import { handlePolicy } from "../../src/apps/cli/commands/policy-cmd.js";
+import { handleWhy } from "../../src/apps/cli/commands/why-cmd.js";
 import { handleReview } from "../../src/apps/cli/commands/review-cmd.js";
 import { handleV1Report } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { formatNewCommentPrecheckSection, scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";

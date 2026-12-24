@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
-import { latestBundle, TESTS_NEXT } from "../helpers/bundles.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const PLUGIN_RUNTIME_PREFIXES = [
   "orca-plugin.json",
@@ -41,7 +41,6 @@ function copyPluginRuntimeFilesWithoutNodeModules(repoRoot: string, destDir: str
   }
   mkdirSync(join(destDir, "bin"), { recursive: true });
   for (const name of ["owlgate", "owlgate-worker"] as const) cpSync(latestBundle(name), join(destDir, "bin", `${name}.bundle.mjs`));
-  if (TESTS_NEXT) cpSync(join(repoRoot, "next"), join(destDir, "src"), { recursive: true });
 }
 
 describe("Orca plugin zero-node_modules install guard", () => {

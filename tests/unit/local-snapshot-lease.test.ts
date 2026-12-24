@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import { grantBoundedDelegationLease } from "../../src/apps/shared/delegation-state.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { grantBoundedDelegationLease } from "../../src/usecases/delegation/lease.js";
 
 let dir: string, v1DbPath: string, gone: string;
 const orca = { host: { call: async () => null } } as unknown as OrcaWorkerApi;

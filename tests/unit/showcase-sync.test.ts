@@ -2,11 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/apps/cli/index.js";
-import { CLI_COMMANDS } from "../../src/apps/cli/dispatch.js";
 import {
   checkDocsConsistency,
   evaluateShowcasePrecheck,
-  extractCliCommandsFromDispatch,
   extractSyncedVersion,
   getDayOfWeekInTimezone,
   parseSemver,
@@ -41,11 +39,6 @@ describe("tools/showcase-sync", () => {
       expect(result.output.command).toBe("help");
       expect(Object.keys(result.output.data?.["commands"] as object)).toEqual([cmd]);
     }
-  });
-
-  it("extractCliCommandsFromDispatch matches runtime CLI_COMMANDS keys exactly", () => {
-    const src = readFileSync(join(process.cwd(), "src/apps/cli/dispatch.ts"), "utf8");
-    expect(extractCliCommandsFromDispatch(src)).toEqual(Object.keys(CLI_COMMANDS));
   });
 
   it("parses SemVer and watermark comments cleanly", () => {

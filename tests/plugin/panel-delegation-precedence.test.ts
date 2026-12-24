@@ -1,17 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import {
-  resolveDelegationSaveNotice,
-  resolveQuietWindowOverrideHint,
-  type DelegationDraftState,
-} from "../../src/apps/plugin/panel/delegation.js";
-import { testRemoteDelegationScript } from "../../src/apps/plugin/remote-host-service.js";
-import type {
-  DelegationSnapshotView,
-  PolicySavePatch,
-  PolicySummaryView,
-  V1PanelSnapshot,
-} from "../../src/apps/plugin/v1-panel-service.js";
+import { resolveDelegationSaveNotice, resolveQuietWindowOverrideHint } from "../../src/apps/plugin/panel/policy/delegation-hints.js";
+import { type DelegationDraftState } from "../../src/apps/plugin/panel/policy/delegation-draft.js";
+import { testRemoteDelegationScript } from "../helpers/paired-host.js";
+import type { DelegationSnapshotView, V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
+import type { PolicySavePatch, PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { resolveDelegationRoute } from "../../src/kernel/delegation.js";
 import { assertDesignSystemInvariants } from "./helpers/orca-layout-validator.js";

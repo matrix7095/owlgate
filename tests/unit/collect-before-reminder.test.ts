@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { drainOwnedRunInbox, watchCompletion } from "../../src/apps/cli/commands/review-helpers.js";
+import { drainOwnedRunInbox, watchCompletion } from "../../src/usecases/worker/mail.js";
 import type { OrcaCheckMessagesRequest, OrcaInboxMessage, OrcaPort } from "../../src/ports/orca.js";
 
 type Mail = OrcaInboxMessage;

@@ -1,8 +1,8 @@
 import { defineCheck } from "orca/testing";
-import type {
-  FindingView, HostOptionView, ModelOptionView, PipelineStepView,
-  PolicyRuleSummaryView, PolicySummaryView, V1PanelSnapshot, WorktreePipelineView,
-} from "./v1-panel-service.js";
+import type { FindingView, PipelineStepView, WorktreePipelineView } from "../../kernel/pipeline/types.js";
+import type { HostOptionView, V1PanelSnapshot } from "./views/snapshot.js";
+import type { ModelOptionView } from "./hosts/types.js";
+import type { PolicyRuleSummaryView, PolicySummaryView } from "./views/policy.js";
 
 const SAMPLE_HOSTS: readonly HostOptionView[] = [
   { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },

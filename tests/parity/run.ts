@@ -12,7 +12,6 @@ import { SCENARIOS, type Scenario } from "./scenarios.js";
  * The judge: plays every scenario on a released build and on the current one, and lists each difference that a user, an agent or GitHub could see.
  *
  *   node --import tsx tests/parity/run.ts [name…]                  the release against `dist/` (run `pnpm run build` first)
- *   node --import tsx tests/parity/run.ts --new next [name…]       the release against the rewrite (run `node tools/build.ts --next` first)
  *   node --import tsx tests/parity/run.ts --new v5.2.7             the release against itself: any difference is noise in the judge
  *   node --import tsx tests/parity/run.ts --self-check [name…]     plants each defect of defects.ts and requires that it is seen
  *
@@ -89,7 +88,7 @@ try {
       } catch (e) { report(false, `catches ${defect.name}`, startedAt, [`     ${String(e)}`]); }
     });
   } else {
-    const candidate = prepareBuild(values.new ?? ".", join(work, "new-build"));
+    const candidate = values.new === undefined || values.new === "." ? prepareBuild(".", join(work, "new-build")) : prepareBuild(values.new, join(work, "new-build"));
     await inParallel(wanted(SCENARIOS), async (scenario) => {
       const startedAt = Date.now();
       try { const diffs = await compare(scenario, reference, candidate, remotes, scenario.name); report(diffs.length === 0, scenario.name, startedAt, explain(diffs)); }

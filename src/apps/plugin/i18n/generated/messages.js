@@ -435,7 +435,6 @@ const CATALOG = {
   rubrics_remote_create_unsupported: ["Creating rubric templates is only supported on the local host", "新建准则模板仅支持在本地主机使用"],
   rubrics_remote_local_only: ["Available on local host only", "仅本地主机可用"],
   rubrics_shared: ["Shared", "共用"],
-  rubrics_source_builtin: ["Built-in", "内置"],
   rubrics_source_global: ["Global", "全局"],
   rubrics_source_repo: ["Repo", "本仓库"],
   rubrics_stage_arbitrate: ["Arbitrate", "仲裁"],

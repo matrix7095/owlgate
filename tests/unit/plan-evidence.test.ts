@@ -6,7 +6,7 @@ import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 

@@ -18,15 +18,11 @@ import {
 } from "../../src/adapters/fs/codex-hook-trust.js";
 import { trustInstalledCodexHooks } from "../../src/adapters/fs/client-hooks.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
-import { runRemoteGuidanceAction } from "../../src/apps/plugin/remote-host-service.js";
-import {
-  buildGuidanceHookCommand,
-  formatCodexTrustReceipt,
-  inspectCodexHooks,
-  isActiveOwlgateHookCommand,
-  mergeCodexHooksWithSlots,
-  type CodexHookSlot,
-} from "../../src/kernel/guidance.js";
+import { runRemoteGuidanceAction } from "../helpers/paired-host.js";
+import { buildGuidanceHookCommand, isActiveOwlgateHookCommand } from "../../src/kernel/guidance-hooks.js";
+import { formatCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
+import { inspectCodexHooks, mergeCodexHooksWithSlots } from "../../src/kernel/codex-hooks.js";
+import { type CodexHookSlot } from "../../src/kernel/guidance-types.js";
 import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 const posix = process.platform !== "win32";

@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callHost } from "../../src/apps/plugin/host-rpc.js";
-import {
-  activateSyncTerminals, buildPairedBatchConfigPathCommand, buildPairedEnvCommand, chunkBatchConfigPathPaths, clearOrcaEnvCaches, clearSyncTerminals,
-  computePollSleepMs, enqueueEnvCommand, extractMarkedCliJson, parseBatchConfigPathResults, runCliOnPairedEnv, wrapWindowsHostApiCommand,
-  type HostApiBridge, type RemoteCliResult, type RemoteExecDiag,
-} from "../../src/apps/plugin/orca-env.js";
-import { buildPairedEnvSnapshot, clearRemoteRootProbeCache } from "../../src/apps/plugin/remote-host-service.js";
+import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { buildPairedBatchConfigPathCommand, buildPairedEnvCommand, chunkBatchConfigPathPaths, parseBatchConfigPathResults, wrapWindowsHostApiCommand } from "../../src/apps/plugin/hosts/scripts/index.js";
+import { clearOrcaEnvCaches, clearSyncTerminals, enqueueEnvCommand } from "../../src/apps/plugin/hosts/connections.js";
+import { computePollSleepMs } from "../../src/apps/plugin/hosts/wait.js";
+import { extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
+import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { type HostApiBridge, type RemoteCliResult, type RemoteExecDiag } from "../../src/apps/plugin/hosts/types.js";
+import { buildPairedEnvSnapshot, clearRemoteRootProbeCache } from "../helpers/paired-host.js";
 import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 function initGitRepo(dir: string): void {

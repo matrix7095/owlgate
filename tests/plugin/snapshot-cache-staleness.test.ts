@@ -14,14 +14,10 @@ import {
   pruneSnapshotForPersistence,
   utf8ByteLength,
 } from "../../src/apps/plugin/snapshot-persist.js";
-import type {
-  FindingView,
-  PipelineStepView,
-  PolicySummaryView,
-  V1DiagnosticsListResponse,
-  V1PanelSnapshot,
-  WorktreePipelineView,
-} from "../../src/apps/plugin/v1-panel-service.js";
+import type { FindingView, PipelineStepView, WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1DiagnosticsListResponse } from "../../src/apps/plugin/views/replies.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import { collectText, findNodes, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
 

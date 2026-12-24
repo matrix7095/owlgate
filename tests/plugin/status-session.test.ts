@@ -6,11 +6,13 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { encodePanelStatusFrame, servePanelStatus } from "../../src/apps/cli/panel-status.js";
-import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG } from "../../src/apps/shared/panel-status.js";
-import {
-  activateSyncTerminals, classifyRemoteCommandPriority, clearSyncTerminals, extractMarkedCliJson,
-  PLUGIN_VERSION, runCliOnPairedEnv, type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn,
-} from "../../src/apps/plugin/orca-env.js";
+import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG } from "../../src/kernel/panel-status.js";
+import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { classifyRemoteCommandPriority, runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { clearSyncTerminals } from "../../src/apps/plugin/hosts/connections.js";
+import { extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import { type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn } from "../../src/apps/plugin/hosts/types.js";
 
 describe("Paired status session", () => {
   it("uses a bounded Brotli frame only for otherwise oversized status responses", () => {

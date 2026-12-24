@@ -6,12 +6,12 @@ import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { boolFlag, parseCliArgs } from "../../src/apps/cli/args.js";
 import { CLI_COMMAND_SPECS, CLI_COMMANDS, CLI_VERSION, formatCliStdout, getCommandKnownFlags, runCli } from "../../src/apps/cli/index.js";
-import { PANEL_STATUS_ARGS } from "../../src/apps/shared/panel-status.js";
+import { PANEL_STATUS_ARGS } from "../../src/kernel/panel-status.js";
 import { validateCliOutput } from "../../src/contracts/index.js";
 
 const FILE_TO_CMDS: Readonly<Record<string, readonly string[]>> = {
   "badge-cmd.ts": ["badge"], "check-push-cmd.ts": ["check-push", "init", "doctor"], "config-cmd.ts": ["config"],
-  "delegation-cmd.ts": ["presence", "decide-review"], "guidance-cmd.ts": ["guidance"],
+  "decide-review-cmd.ts": ["decide-review"], "delegation-cmd.ts": ["presence"], "setup-cmd.ts": ["init", "doctor"], "why-cmd.ts": ["why"], "guidance-cmd.ts": ["guidance"],
   "oracle-cmd.ts": ["oracle", "dispute", "pause", "resume"], "policy-cmd.ts": ["policy", "why"],
   "quotas-cmd.ts": ["quotas"], "remind-cmd.ts": ["remind"], "review-cmd.ts": ["review"],
   "status-report-cmd.ts": ["status", "report"], "upgrade-cmd.ts": ["upgrade"],

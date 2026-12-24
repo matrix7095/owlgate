@@ -15,9 +15,9 @@ import {
 import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
-import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/apps/cli/commands/review-helpers.js";
+import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/usecases/evidence/policy-at-ref.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
@@ -34,8 +34,9 @@ import {
   type AvailableModel,
 } from "../../src/kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
-import { buildV1PanelSnapshot, policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
-import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy-scope-store.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { policyObjectToSummaryView } from "../../src/apps/plugin/policy/summary.js";
+import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy/scoped.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
 import {
   cloneGitRepoTemplate,
@@ -854,7 +855,7 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
   });
 
   it("prioritizes --from over ORCA_PANE_KEY (F2) and compares commit revisions for rename/push/preview relaxation (F1, F7, F8, F9)", async () => {
-    const { resolveAuthor, resolvePolicyDiffForRange, resolvePreviewPolicyDiff } = await import("../../src/apps/cli/commands/review-helpers.js");
+    const { resolveAuthor } = await import("../../src/usecases/author.js"), { resolvePolicyDiffForRange, resolvePreviewPolicyDiff } = await import("../../src/usecases/evidence/policy-at-ref.js");
     const auth = await resolveAuthor(
       {
         orca: {

@@ -1,46 +1,38 @@
 import { existsSync } from "node:fs";
 import { computeRoundsDurationMs } from "../../../adapters/fs/session-tokens.js";
-import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { decodeRoundOutcome } from "../../../kernel/round-outcome.js";
 import type { RoundRecord } from "../../../ports/store.js";
-import { startOfPeriod, type DiagnosticRound, type TraceRequest, type TraceResult } from "../review-diagnostics.js";
+import { type DiagnosticRound, startOfPeriod, type TraceRequest, type TraceResult } from "../review-diagnostics.js";
 import { readReviewTrace } from "./review-trace.js";
-import type { WorkerContext } from "./types.js";
 
-function eligible(r: RoundRecord): Pick<DiagnosticRound, "agent" | "outcome"> | null {
-  const outcome = decodeRoundOutcome(r.result);
-  return !r.agent || outcome?.skipped || outcome?.carriedForwardFrom ? null : { agent: r.agent, outcome: outcome?.verdict ?? null };
+/** The reviews of the last week in the ledger of this machine, and what a reviewer did in one of them. */
+function describeRound({ agent, result }: RoundRecord): Pick<DiagnosticRound, "agent" | "outcome"> | null {
+  const outcome = decodeRoundOutcome(result), wasRun = !outcome?.skipped && !outcome?.carriedForwardFrom;
+  return agent && wasRun ? { agent, outcome: outcome?.verdict ?? null } : null;
 }
 
-function readLedger<T>(file: string, fn: (store: SqliteV1Store) => T): T | null {
+/** Null when there is no ledger yet: a question must not create one. */
+function readLedger<T>(file: string, read: (store: SqliteV1Store) => T): T | null {
   if (!existsSync(file)) return null;
   try {
-    const db = new SqliteV1Store(file, { readOnly: true });
-    try { return fn(db); } finally { db.close(); }
+    const store = new SqliteV1Store(file, { readOnly: true });
+    try { return read(store); } finally { store.close(); }
   } catch { return null; }
 }
 
 export function listDiagnosticRounds(file: string, now: number): DiagnosticRound[] | null {
-  return readLedger(file, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, repo, role }) => {
-    const evidence = role === "reviewer" && eligible(r);
-    if (!evidence) return [];
-    return [{ caseId: r.caseId, round: r.round, agent: evidence.agent, path: worktreePath, repo, startedAt: r.startedAt,
-      durationMs: computeRoundsDurationMs([r]), outcome: evidence.outcome }];
+  return readLedger(file, (store) => store.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round, worktreePath, repo, role }) => {
+    const told = role === "reviewer" ? describeRound(round) : null, { caseId, startedAt } = round;
+    return told ? [{ caseId, round: round.round, path: worktreePath, repo, startedAt, durationMs: computeRoundsDurationMs([round]), ...told }] : [];
   }));
 }
 
-export function registerReviewDiagnostics(ctx: WorkerContext) {
-  const file = ctx.deps.v1DbPath ?? defaultV1DbPath();
-  ctx.on<{ hostId: string }, DiagnosticRound[] | null>("reviewDiagnostics.list", async (req) =>
-    req?.hostId === "local" && ctx.state.activeHostId === "local" ? listDiagnosticRounds(file, ctx.nowFn()) : null);
-  ctx.on<TraceRequest & { hostId: string }, TraceResult>("reviewDiagnostics.trace", async (req) => {
-    const unavailable: TraceResult = { events: [], reason: "unavailable" };
-    if (req?.hostId !== "local" || ctx.state.activeHostId !== "local") return unavailable;
-    const record = readLedger(file, (db) => {
-      const c = db.getCase(req.caseId), r = db.getRound(req.caseId, req.round);
-      return c?.role === "reviewer" && c.worktreePath === req.path && r && r.startedAt === req.startedAt &&
-        Date.parse(r.startedAt) >= startOfPeriod("week", ctx.nowFn()) && eligible(r) ? r : null;
-    });
-    return record ? readReviewTrace(record, req.excerpts === true) : unavailable;
+/** The request names all that the panel knows of the round, so that nobody can read another session by a guess. */
+export async function traceRound(file: string, { caseId, round, path, startedAt, excerpts }: TraceRequest, now: number): Promise<TraceResult> {
+  const record = readLedger(file, (store) => {
+    const found = store.getCase(caseId), asked = store.getRound(caseId, round), isSame = found?.role === "reviewer" && found.worktreePath === path && asked?.startedAt === startedAt;
+    return asked && isSame && Date.parse(startedAt) >= startOfPeriod("week", now) && describeRound(asked) ? asked : null;
   });
+  return record ? readReviewTrace(record, excerpts === true) : { events: [], reason: "unavailable" };
 }

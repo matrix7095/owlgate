@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { checkGateInitiationWithDb } from "../../src/apps/cli/commands/guidance-cmd.js";
+import { checkGateInitiationWithDb } from "../../src/usecases/start-guard.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
   canInitiateGate,

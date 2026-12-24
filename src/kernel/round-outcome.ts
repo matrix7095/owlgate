@@ -121,11 +121,18 @@ function parseStored(raw: string | null | undefined): Record<string, unknown> | 
   try { return object(JSON.parse(raw)); } catch { return null; }
 }
 
+const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.flatMap((id) => nonEmptyString(id) ?? []) : null);
+const decodeRuling = (o: Record<string, unknown>): RoundOutcome["rulings"][number] =>
+  ({ findingId: nonEmptyString(o["finding_id"] ?? o["findingId"]) ?? "", ruling: nonEmptyString(o["ruling"]) ?? "", reason: nonEmptyString(o["reason"]) ?? "" });
+/** Rounds from before `CONFIRM` stored the same state as a question to the owner. */
+const waitsForConfirmation = (p: Record<string, unknown>, effective: string | null): boolean =>
+  effective === "CONFIRM" || (effective === "ASK_OWNER" && p["confirm_pending"] === true && p["owner_question_kind"] === "confirm_plan");
+
 export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome | null {
   const p = parseStored(raw);
   if (!p) return null;
   const { verdict, attention, project_source: source } = p, result = nonEmptyString(p["result"]), effective = nonEmptyString(p["effective_result"]);
-  const confirmPending = effective === "CONFIRM" || (effective === "ASK_OWNER" && p["confirm_pending"] === true && p["owner_question_kind"] === "confirm_plan");
+  const confirmPending = waitsForConfirmation(p, effective);
   const maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
@@ -154,15 +161,13 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     samePlan: typeof p["same_plan"] === "boolean" ? p["same_plan"] : null,
     revisitWhen: nonEmptyString(p["revisit_when"]),
     projectSource: isPlainObject(source) && typeof source["common_dir"] === "string" ? { origin: nonEmptyString(source["origin"]), common_dir: source["common_dir"] } : null,
-    linkedStops: Array.isArray(p["linked_stops"]) ? p["linked_stops"].flatMap((id) => nonEmptyString(id) ?? []) : [],
+    linkedStops: strings(p["linked_stops"]) ?? [],
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),
     findings: objects(p["findings"]),
-    resolvedPriorIds: Array.isArray(p["resolved_prior_ids"]) ? p["resolved_prior_ids"].flatMap((id) => nonEmptyString(id) ?? []) : null,
-    rulings: (objects(p["rulings"]) ?? []).map((o) => ({
-      findingId: nonEmptyString(o["finding_id"] ?? o["findingId"]) ?? "", ruling: nonEmptyString(o["ruling"]) ?? "", reason: nonEmptyString(o["reason"]) ?? "",
-    })),
+    resolvedPriorIds: strings(p["resolved_prior_ids"]),
+    rulings: (objects(p["rulings"]) ?? []).map(decodeRuling),
     reviewCaseId: nonEmptyString(p["review_case_id"] ?? p["reviewCaseId"]),
     reviewScope: object(p["review_scope"]),
     planEvidence: object(p["plan_evidence"]),
@@ -218,53 +223,36 @@ const parseRiskMatchEntry = (raw: unknown, defaultMode: L2ReviewMode): RiskRuleM
   return { id, reason, matchedPaths, reviewMode };
 };
 
+/** The first value that is present. Old rounds spell some keys in camel case. */
+const firstOf = (p: Record<string, unknown>, ...keys: string[]): unknown => keys.map((k) => p[k]).find((v) => v !== undefined && v !== null);
+
+function storedMatches(p: Record<string, unknown>, mode: L2ReviewMode): readonly RiskRuleMatch[] {
+  const raw = ["risk_matches", "riskMatches", "risk_warnings", "riskWarnings"].map((k) => p[k]).find((v): v is unknown[] => Array.isArray(v)) ?? [];
+  const byRule = new Map<string, RiskRuleMatch>();
+  for (const match of raw.map((item) => parseRiskMatchEntry(item, mode))) {
+    const key = match && `${match.id}\0${match.reviewMode}`;
+    if (key && !byRule.has(key)) byRule.set(key, match);
+  }
+  return [...byRule.values()];
+}
+
+const describeMatch = (m: RiskRuleMatch): string => `${m.id}${m.reason ? `: ${m.reason}` : ""}${m.matchedPaths.length ? ` (${m.matchedPaths.join(", ")})` : ""}`;
+
+/** The risk that a stored round was judged under. A round from before per-rule matches has only the lists of IDs, reasons and files. */
 export function extractRoundRiskDetails(parsed: Record<string, unknown> | null): StoredRiskDetails | null {
   if (!parsed) return null;
-  const rawTier = parsed["risk"];
-  const hasTier = rawTier === "L0" || rawTier === "L1" || rawTier === "L2";
-  const rawBlocking = parsed["review_blocking"] ?? parsed["reviewBlocking"];
-  const defaultMode: L2ReviewMode = rawBlocking === false ? "warn" : "block";
-  const rawMatches = Array.isArray(parsed["risk_matches"])
-    ? parsed["risk_matches"]
-    : Array.isArray(parsed["riskMatches"])
-      ? parsed["riskMatches"]
-      : Array.isArray(parsed["risk_warnings"])
-        ? parsed["risk_warnings"]
-        : Array.isArray(parsed["riskWarnings"])
-          ? parsed["riskWarnings"]
-          : [];
-  const matches: RiskRuleMatch[] = [];
-  const seenIds = new Set<string>();
-  for (const item of rawMatches) {
-    const m = parseRiskMatchEntry(item, defaultMode);
-    if (m && !seenIds.has(`${m.id}\0${m.reviewMode}`)) {
-      seenIds.add(`${m.id}\0${m.reviewMode}`);
-      matches.push(m);
-    }
-  }
-  const rawRuleIds = cleanStringArray(parsed["matched_rule_ids"] ?? parsed["matchedRuleIds"] ?? parsed["riskRuleIds"]);
-  const rawReasons = cleanStringArray(parsed["risk_reasons"] ?? parsed["riskReasons"]);
-  const rawFiles = cleanStringArray(parsed["matched_files"] ?? parsed["matchedFiles"]);
-  if (matches.length === 0 && rawRuleIds.length === 0) return null;
-  if (matches.length === 0 && rawRuleIds.length > 0) {
-    const fallbackReason = rawReasons[0] ?? nonEmptyString(parsed["rationale"]) ?? nonEmptyString(parsed["summary"]) ?? "";
-    for (let i = 0; i < rawRuleIds.length; i += 1) {
-      matches.push({
-        id: rawRuleIds[i]!,
-        reason: rawReasons[i] ?? fallbackReason,
-        matchedPaths: i === 0 ? rawFiles : [],
-        reviewMode: defaultMode,
-      });
-    }
-  }
-  const ruleIds = rawRuleIds.length > 0 ? rawRuleIds : matches.map((m) => m.id);
-  const matchedFiles = rawFiles.length > 0 ? rawFiles : collectUniqueMatchedPaths(matches);
-  const reasons = rawReasons.length > 0
-    ? rawReasons
-    : matches.map((m) => `${m.id}${m.reason ? `: ${m.reason}` : ""}${m.matchedPaths.length ? ` (${m.matchedPaths.join(", ")})` : ""}`);
-  const reviewBlocking = typeof rawBlocking === "boolean"
-    ? rawBlocking
-    : matches.some((m) => m.reviewMode === "block");
-  const tier: RiskTier = hasTier ? rawTier : "L2";
-  return { tier, reviewBlocking, ruleIds, reasons, matchedFiles, matches };
+  const { risk } = parsed, blocking = firstOf(parsed, "review_blocking", "reviewBlocking"), mode: L2ReviewMode = blocking === false ? "warn" : "block";
+  const ids = cleanStringArray(firstOf(parsed, "matched_rule_ids", "matchedRuleIds", "riskRuleIds")), reasons = cleanStringArray(firstOf(parsed, "risk_reasons", "riskReasons"));
+  const files = cleanStringArray(firstOf(parsed, "matched_files", "matchedFiles")), stored = storedMatches(parsed, mode);
+  if (stored.length === 0 && ids.length === 0) return null;
+  const anyReason = reasons[0] ?? nonEmptyString(parsed["rationale"]) ?? nonEmptyString(parsed["summary"]) ?? "";
+  const matches = stored.length > 0 ? stored : ids.map((id, i): RiskRuleMatch => ({ id, reason: reasons[i] ?? anyReason, matchedPaths: i === 0 ? files : [], reviewMode: mode }));
+  return {
+    tier: risk === "L0" || risk === "L1" ? risk : "L2",
+    reviewBlocking: typeof blocking === "boolean" ? blocking : matches.some((m) => m.reviewMode === "block"),
+    ruleIds: ids.length > 0 ? ids : matches.map((m) => m.id),
+    reasons: reasons.length > 0 ? reasons : matches.map(describeMatch),
+    matchedFiles: files.length > 0 ? files : collectUniqueMatchedPaths(matches),
+    matches,
+  };
 }

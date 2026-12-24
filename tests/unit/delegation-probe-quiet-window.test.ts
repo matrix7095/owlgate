@@ -10,11 +10,8 @@ import {
 } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  returnOnlineDelegation,
-  syncAndResolveDelegation,
-  syncAndResolveDelegationSync,
-} from "../../src/apps/shared/delegation-state.js";
+import { returnOnlineDelegation } from "../../src/usecases/delegation/lease.js";
+import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/usecases/delegation/state.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { parseQuietWindowRange } from "../../src/kernel/delegation.js";
 import { CLI_ARGS } from "../helpers/bundles.js";

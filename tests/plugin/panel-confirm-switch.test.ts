@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
-import { applyPatchOptimistically, buildDraftFromPolicy, validateConfigDraft } from "../../src/apps/plugin/panel/policy-draft.js";
-import { mergePolicySavePatch, patchedPolicyKeys, subtractPolicySavePatch } from "../../src/apps/plugin/policy-utils.js";
-import { GLOBAL_SCOPE } from "../../src/apps/plugin/panel/policy-draft.js";
-import { emptyPolicySummary, policyObjectToSummaryView, type PolicySummaryView, type RubricCatalogItemView, type V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { applyPatchOptimistically } from "../../src/apps/plugin/panel/policy/optimistic.js";
+import { buildDraftFromPolicy, GLOBAL_SCOPE } from "../../src/apps/plugin/panel/policy/draft.js";
+import { validateConfigDraft } from "../../src/apps/plugin/panel/policy/validate.js";
+import { mergePolicySavePatch, patchedPolicyKeys, subtractPolicySavePatch } from "../../src/apps/plugin/policy/patch.js";
+import { emptyPolicySummary, policyObjectToSummaryView } from "../../src/apps/plugin/policy/summary.js";
+import { type PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import { type RubricCatalogItemView, type V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
 import { mergeGlobalIntoRepoPolicy } from "../../src/apps/plugin/worker.js";
 

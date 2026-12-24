@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { makeCaseRecord, makeRoundRecord } from "../../src/apps/cli/commands/review-helpers.js";
+import { makeCaseRecord, makeRoundRecord } from "../../src/usecases/records.js";
 import { listDiagnosticRounds } from "../../src/apps/plugin/worker/review-diagnostics.js";
 import { readReviewTrace } from "../../src/apps/plugin/worker/review-trace.js";
 

@@ -5,10 +5,11 @@ import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { findCleanSyncPassedCase } from "../../src/apps/shared/clean-sync.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { findCleanSyncPassedCase } from "../../src/usecases/evidence/clean-sync.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
-import { canCarryForwardCleanSync, evaluateMergeTreeCleanSync, filterGeneratedUnifiedDiff } from "../../src/kernel/roles.js";
+import { canCarryForwardCleanSync, evaluateMergeTreeCleanSync } from "../../src/kernel/clean-sync.js";
+import { filterGeneratedUnifiedDiff } from "../../src/kernel/review-diff.js";
 import {
   cloneGitRepoTemplate,
   createGitRepoTemplate,

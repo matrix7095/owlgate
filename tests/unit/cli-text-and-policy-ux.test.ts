@@ -7,13 +7,9 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
-import {
-  formatQuotaWindows,
-  intFlag,
-  isPlainRecord,
-  ORCA_TERMINAL_REQUIRED_MSG,
-  sanitizeTerminalLine,
-} from "../../src/apps/cli/text-format.js";
+import { formatQuotaWindows, intFlag, sanitizeTerminalLine } from "../../src/apps/cli/text-format.js";
+import { isPlainObject as isPlainRecord } from "../../src/kernel/utils.js";
+import { ORCA_TERMINAL_REQUIRED_MSG } from "../../src/usecases/desk.js";
 
 function initTempGitRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "owlgate-cli-ux-"));

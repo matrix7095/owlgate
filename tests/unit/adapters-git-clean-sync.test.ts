@@ -4,14 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as gitIndex from "../../src/adapters/git/index.js";
-import * as gitWorktree from "../../src/adapters/git/worktree.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import * as reviewHelpers from "../../src/apps/cli/commands/review-helpers.js";
-import { parseRawAndNumstatZ } from "../../src/apps/shared/clean-sync.js";
-import * as gitPolicyRef from "../../src/apps/shared/git-policy-ref.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { parseRawAndNumstatZ } from "../helpers/raw-diff.js";
+import { collectRangeChangedFiles } from "../../src/adapters/git/diff.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const tempDirs: string[] = [];
@@ -28,7 +26,7 @@ function runRealGit(cwd: string, args: string[]): string {
 }
 
 describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-policy-ref", () => {
-  it("parses combined --raw --numstat -z with add/delete, binary, and tab-in-path entries and preserves re-exports", () => {
+  it("parses combined --raw --numstat -z with add/delete, binary, and tab-in-path entries", () => {
     const sample = [
       ":000000 100644 0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 A", "src/new.ts",
       ":100644 000000 2222222222222222222222222222222222222222 0000000000000000000000000000000000000000 D", "src/old.ts",
@@ -41,10 +39,6 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     const parsed = parseRawAndNumstatZ(sample);
     expect(parsed.raw.map((r) => [r.status, r.path])).toEqual([["A", "src/new.ts"], ["D", "src/old.ts"], ["M", "assets/a\tb.bin"]]);
     expect([...parsed.binaryPaths]).toEqual(["assets/a\tb.bin"]);
-    expect(gitIndex.resolvePrimaryRepoName).toBe(gitWorktree.resolvePrimaryRepoName);
-    expect(gitIndex.inspectPrePushHook).toBe(gitWorktree.inspectPrePushHook);
-    expect(reviewHelpers.resolvePolicyDiffForRange).toBe(gitPolicyRef.resolvePolicyDiffForRange);
-    expect(reviewHelpers.collectRangeChangedFiles).toBe(gitPolicyRef.collectRangeChangedFiles);
   });
 
   it("preserves cross-directory rename semantics in review-gate decide()/policy_skip parity with collectRangeChangedFiles", () => {
@@ -61,7 +55,7 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(dir, ["mv", "src/x.md", "docs/x.md"]);
     runRealGit(dir, ["commit", "-m", "rename md"]);
     const headSha = runRealGit(dir, ["rev-parse", "HEAD"]);
-    expect(gitPolicyRef.collectRangeChangedFiles(dir, baseSha, headSha)).toEqual([{ path: "docs/x.md", added: 0, deleted: 0 }]);
+    expect(collectRangeChangedFiles(dir, baseSha, headSha)).toEqual([{ path: "docs/x.md", added: 0, deleted: 0 }]);
     const gate = evaluateLocalReviewGate({
       repoRoot: dir, event: "push", v1DbPath: join(dir, "missing.sqlite"),
       env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") },

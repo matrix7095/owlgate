@@ -103,38 +103,6 @@ export function extractSyncedVersion(readmeContent: string): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
-export function extractCliCommandsFromDispatch(dispatchSource: string): string[] {
-  const startMatch = /export\s+const\s+CLI_COMMANDS\b[^=]*=\s*\{/.exec(dispatchSource);
-  if (!startMatch) {
-    throw new Error("Could not locate `export const CLI_COMMANDS = { ... }` in dispatch.ts.");
-  }
-  const openBraceIndex = startMatch.index + startMatch[0].length - 1;
-  let depth = 0;
-  let endIndex = -1;
-  for (let i = openBraceIndex; i < dispatchSource.length; i += 1) {
-    const ch = dispatchSource[i];
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        endIndex = i;
-        break;
-      }
-    }
-  }
-  if (endIndex < 0) {
-    throw new Error("Unterminated `CLI_COMMANDS` object literal in dispatch.ts.");
-  }
-  const body = dispatchSource.slice(openBraceIndex + 1, endIndex);
-  const commands: string[] = [];
-  const keyRe = /^\s*(?:"([a-z0-9-]+)"|([a-z][a-z0-9-]*))\s*:\s*\{/gm;
-  for (const match of body.matchAll(keyRe)) {
-    const name = match[1] ?? match[2];
-    if (name) commands.push(name);
-  }
-  return commands;
-}
-
 export function readPngDimensions(buffer: Buffer): { readonly width: number; readonly height: number } | null {
   if (buffer.length < 24) return null;
   if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
@@ -517,17 +485,13 @@ function checkOpenShowcasePr(repoDir: string): { readonly hasOpenSyncPr: boolean
   }
 }
 
-async function loadCliCommandSpecModule(repoDir: string): Promise<typeof CommandSpecModule | null> {
-  const targetSpecPath = join(repoDir, "src/apps/cli/command-spec.ts");
-  if (!existsSync(targetSpecPath)) return null;
-  return (await import(pathToFileURL(targetSpecPath).href)) as typeof CommandSpecModule;
+async function loadCliCommandSpecModule(repoDir: string): Promise<typeof CommandSpecModule> {
+  return (await import(pathToFileURL(join(repoDir, "src/apps/cli/command-spec.ts")).href)) as typeof CommandSpecModule;
 }
 
 async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyResult> {
   const specMod = await loadCliCommandSpecModule(repoDir);
-  const cliCommands = specMod
-    ? Object.keys(specMod.CLI_COMMAND_SPECS)
-    : extractCliCommandsFromDispatch(readFileSync(join(repoDir, "src/apps/cli/dispatch.ts"), "utf8"));
+  const cliCommands = Object.keys(specMod.CLI_COMMAND_SPECS);
   const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
   const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
   const usagePath = (name: string) => join(repoDir, "docs/guide", name);
@@ -552,7 +516,7 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
   };
   return checkDocsConsistency({
     cliCommands,
-    ...(specMod ? { commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags } : {}),
+    commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags,
     readmeEn,
     readmeZh,
     ...(usageEn !== undefined ? { usageEn } : {}),

@@ -3,12 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { makeCaseRecord, makeRoundRecord, resolveOrcaPort, runWorkerSessionLoop } from "../../src/apps/cli/commands/review-helpers.js";
-import { pinInterruptedReview, readInterruptedReview } from "../../src/apps/cli/commands/review-recovery.js";
-import { ReviewTiming } from "../../src/apps/cli/commands/review-timing.js";
-import { summarizeActivity } from "../../src/apps/cli/commands/report-activity.js";
-import { buildReviewerSpec, validateReviewerConclusionSemantics } from "../../src/kernel/roles.js";
-import { buildWorkerShowArgs, confirmedWorkerSuccess, type WorkerStatus } from "../../src/adapters/orca-cli/receipt.js";
+import { makeCaseRecord, makeRoundRecord } from "../../src/usecases/records.js";
+import { resolveOrcaPort } from "../../src/usecases/runtime.js";
+import { runWorkerSessionLoop } from "../helpers/worker-session.js";
+import { pinInterruptedReview, readInterruptedReview } from "../../src/usecases/worker/recovery.js";
+import { ReviewTiming } from "../../src/usecases/worker/timing.js";
+import { summarizeActivity } from "../../src/usecases/report/activity.js";
+import { buildReviewerSpec } from "../../src/kernel/review-spec.js";
+import { validateReviewerConclusionSemantics } from "../../src/kernel/review-check.js";
+import { buildWorkerShowArgs } from "../../src/adapters/orca-cli/commands.js";
+import { confirmedWorkerSuccess } from "../../src/adapters/orca-cli/replies.js";
 
 const first = makeCaseRecord({ caseId: "rev-12345678", repo: "org/repo", branch: "test", role: "reviewer", kind: "review",
   status: "running", worktreePath: "/work", round: 1, baseSha: "a".repeat(40) });
@@ -62,8 +66,8 @@ it("requires an intact pinned result, the same context and a confirmed successfu
     const stage = { worker: "succeeded", dispatch: "completed" };
     const projection = { outcome: "succeeded", stage, attention };
     const success = { dispatch: { id: "dispatch" }, projection };
-    let status: WorkerStatus | null = success;
-    const { orca } = resolveOrcaPort({ cwd: stateDir, orca: {
+    let status: Parameters<typeof confirmedWorkerSuccess>[0] = success;
+    const { orca } = resolveOrcaPort({ orca: {
       workerRead: async ({ dispatchId }) => ({ ok: false, dispatchId, errorMessage: "archive_unavailable", attention: [] }),
       workerSucceeded: async id => confirmedWorkerSuccess(status, id),
     } }, stateDir);
@@ -120,7 +124,7 @@ it("serializes matching plans and only recovers the same pinned plan and success
     writeFileSync(join(dir, "conclusion.json"), JSON.stringify({ result: "ASK_OWNER" }));
     const ctx = { current, stateDir, policy: "policy", render: () => "spec", clean: () => true };
     pinInterruptedReview(store, { ...ctx, current: plan }, source, "spec");
-    const { orca } = resolveOrcaPort({ cwd: stateDir, orca: { workerSucceeded: async id => id === "dispatch" } }, stateDir);
+    const { orca } = resolveOrcaPort({ orca: { workerSucceeded: async id => id === "dispatch" } }, stateDir);
     expect(store.beginRunningCase(current)).toBeUndefined();
     expect(await readInterruptedReview(store, orca, { ...ctx, current: { ...current, planHash: "different" } }, source)).toBeNull();
     expect(await readInterruptedReview(store, orca, { ...ctx, clean: () => false }, source)).toBeNull();

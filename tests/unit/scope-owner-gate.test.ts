@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
-import { inspectPlanGate } from "../../src/apps/shared/plan-evidence.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { inspectPlanGate } from "../../src/usecases/evidence/plan-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });

@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { compactWorktreePipelines, type WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
+import { type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 const tempDirs: string[] = [];

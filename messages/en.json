@@ -817,7 +817,6 @@
   "rubrics_baseline_always": "Always on",
   "rubrics_group_reviewer": "Code review",
   "rubrics_group_oracle": "Plans and decisions",
-  "rubrics_source_builtin": "Built-in",
   "rubrics_source_global": "Global",
   "rubrics_source_repo": "Repo",
   "rubrics_enforcement_label": "Enforcement",

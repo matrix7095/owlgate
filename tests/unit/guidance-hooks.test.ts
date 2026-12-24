@@ -25,34 +25,13 @@ import {
 import { canonicalCodexHooksJsonPath, hashCodexHookIdentity } from "../../src/adapters/fs/codex-hook-trust.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  buildOpenCodeGuidancePluginSource,
-  buildPiGuidanceExtensionSource,
-  codexHookIdentity,
-  codexSlotsTrust,
-  buildGuidanceHookCommand,
-  CODEX_INERT_CMD_POSIX,
-  formatHookRemindOutput,
-  inspectAntigravityHooks,
-  inspectClaudeSettingsHooks,
-  inspectCodexHooks,
-  inspectOpenCodePluginSource,
-  inspectPiExtensionSource,
-  isOwlgateSpecPrompt,
-  mergeAntigravityHooks,
-  mergeClaudeSettingsHooks,
-  mergeCodexHooksWithSlots,
-  OWLGATE_GUIDANCE_HOOK_KEY,
-  OWLGATE_OPENCODE_PLUGIN_FILENAME,
-  OWLGATE_OPENCODE_PLUGIN_MARKER,
-  OWLGATE_PI_EXTENSION_FILENAME,
-  OWLGATE_PI_EXTENSION_MARKER,
-  parseCodexHookTrustState,
-  removeAntigravityHooks,
-  removeClaudeSettingsHooks,
-  removeCodexHooks,
-  summarizeAgentGuidanceStatus,
-} from "../../src/kernel/guidance.js";
+import { buildOpenCodeGuidancePluginSource, inspectOpenCodePluginSource, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_OPENCODE_PLUGIN_MARKER } from "../../src/kernel/opencode-guidance-plugin.js";
+import { buildPiGuidanceExtensionSource, inspectPiExtensionSource, OWLGATE_PI_EXTENSION_FILENAME, OWLGATE_PI_EXTENSION_MARKER } from "../../src/kernel/pi-guidance-extension.js";
+import { codexHookIdentity, CODEX_INERT_CMD_POSIX, inspectCodexHooks, mergeCodexHooksWithSlots, removeCodexHooks } from "../../src/kernel/codex-hooks.js";
+import { codexSlotsTrust, parseCodexHookTrustState } from "../../src/kernel/codex-trust.js";
+import { buildGuidanceHookCommand, inspectAntigravityHooks, inspectClaudeSettingsHooks, mergeAntigravityHooks, mergeClaudeSettingsHooks, OWLGATE_GUIDANCE_HOOK_KEY, removeAntigravityHooks, removeClaudeSettingsHooks } from "../../src/kernel/guidance-hooks.js";
+import { formatHookRemindOutput, isOwlgateSpecPrompt } from "../../src/kernel/guidance-text.js";
+import { summarizeAgentGuidanceStatus } from "../../src/kernel/guidance-status.js";
 import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () => {

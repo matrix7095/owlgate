@@ -817,7 +817,6 @@
   "rubrics_baseline_always": "始终生效",
   "rubrics_group_reviewer": "审查代码",
   "rubrics_group_oracle": "方案与决策",
-  "rubrics_source_builtin": "内置",
   "rubrics_source_global": "全局",
   "rubrics_source_repo": "本仓库",
   "rubrics_enforcement_label": "生效方式",

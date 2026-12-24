@@ -169,7 +169,6 @@ REQUIRED_PATHS=(
   "assets"
   "bin/owlgate-worker.bundle.mjs"
   "src/apps/plugin"
-  "src/apps/shared"
   "src/kernel"
   "src/ports"
   "tools/orca-panel-smoke.mjs"

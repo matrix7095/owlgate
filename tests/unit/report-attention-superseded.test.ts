@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { partitionReportAttention } from "../../src/apps/cli/commands/report-activity.js";
+import { partitionReportAttention } from "../../src/usecases/report/attention.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";

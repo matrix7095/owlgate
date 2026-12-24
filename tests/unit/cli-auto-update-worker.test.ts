@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
-import type { V1ActionResult, V1PanelSnapshot, V1UpdatePluginResult } from "../../src/apps/plugin/v1-panel-service.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import type { V1ActionResult, V1UpdatePluginResult } from "../../src/apps/plugin/views/replies.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
-import { STORAGE } from "../../src/apps/plugin/worker/types.js";
+import { STORAGE } from "../../src/apps/plugin/worker/storage-keys.js";
 
 function createHarness(initialStore: Record<string, unknown> = {}) {
   const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();

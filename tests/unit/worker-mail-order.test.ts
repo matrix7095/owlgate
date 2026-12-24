@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { makeCaseRecord, resolveOrcaPort, runWorkerSessionLoop } from "../../src/apps/cli/commands/review-helpers.js";
+import { makeCaseRecord } from "../../src/usecases/records.js";
+import { resolveOrcaPort } from "../../src/usecases/runtime.js";
+import { runWorkerSessionLoop } from "../helpers/worker-session.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -14,7 +16,7 @@ it("collects the worker's mail before it searches the transcripts", async () => 
   const mail = { id: "m1", type: "worker_done", body: "done", dispatchId: "d1", deliveredAt: null };
   let unread = [mail];
   vi.spyOn(LocalTranscriptTokenResolver.prototype, "resolveCaseRoundTranscripts").mockImplementation(() => { order.push("transcripts"); throw new Error("none"); });
-  const { orca } = resolveOrcaPort({ cwd: dir, orca: {
+  const { orca } = resolveOrcaPort({ orca: {
     workerStart: async () => { writeFileSync(join(dir, "conclusion.json"), "{}"); return { status: "ready", recoverableStartUnknown: false, runId: "r1", dispatchId: "d1", terminal: "t1", notes: [] }; },
     workerRead: async ({ dispatchId }) => ({ ok: true, dispatchId, outcome: "succeeded", dispatchState: "completed", attention: [] }),
     checkMessages: async (req) => {

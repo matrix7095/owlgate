@@ -5,9 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OrcaDisposable, OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import type { RemoteCliResult } from "../../src/apps/plugin/orca-env.js";
-import { loadLocalScopedPolicy } from "../../src/apps/plugin/policy-scope-store.js";
-import { buildV1PanelSnapshot, collectWorktreeDiffSummaryAsync, runV1PolicyTest, type V1DelegationLeaseActionResult, type V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { RemoteCliResult } from "../../src/apps/plugin/hosts/types.js";
+import { loadLocalScopedPolicy } from "../../src/apps/plugin/policy/scoped.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { readWorktreeDiff as collectWorktreeDiffSummaryAsync } from "../../src/apps/plugin/hosts/local/snapshot.js";
+import { testLocalPolicy as runV1PolicyTest } from "../../src/apps/plugin/hosts/local/policy-test.js";
+import { type V1DelegationLeaseActionResult } from "../../src/apps/plugin/views/replies.js";
+import { type V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { normalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 

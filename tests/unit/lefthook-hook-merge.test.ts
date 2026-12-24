@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { findLefthookConfig, installPrePushHook, mergeLefthookPrePush } from "../../src/adapters/git/worktree.js";
+import { findLefthookConfig, installPrePushHook, mergeLefthookPrePush } from "../../src/adapters/git/index.js";
 
 const OWLGATE = { run: "owlgate check-push --stdin" };
 

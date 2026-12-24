@@ -4,16 +4,12 @@ import { join } from "node:path";
 import type { OrcaDisposable, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import {
-  computeNextStatusBarTick,
-  deriveStatusBarUpdate,
-} from "../../src/apps/plugin/host-capabilities.js";
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
-import type {
-  PolicySummaryView,
-  V1PanelSnapshot,
-  WorktreePipelineView,
-} from "../../src/apps/plugin/v1-panel-service.js";
+import { computeNextStatusBarTick } from "../../src/apps/plugin/status-bar/tick.js";
+import { deriveStatusBarUpdate } from "../helpers/status-bar.js";
+import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
+import type { WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import {
   computeMsUntilQuietWindowStart,

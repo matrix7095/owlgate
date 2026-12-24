@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { collectRangeChangedFiles, resolveReviewBaseDetails } from "../../src/apps/shared/git-policy-ref.js";
+import { collectRangeChangedFiles } from "../../src/adapters/git/diff.js";
+import { resolveReviewBaseDetails } from "../../src/usecases/evidence/base.js";
 
 let root = "", dir = "";
 const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

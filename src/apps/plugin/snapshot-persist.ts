@@ -1,6 +1,8 @@
 import { compareSemver, normalizeVersion } from "../../kernel/utils.js";
-import { compactWorktreePipelines, resolveBlockerCounts } from "../shared/pipeline-compact.js";
-import type { PipelineStepView, V1PanelSnapshot, WorktreePipelineView } from "./v1-panel-service.js";
+import { compactWorktreePipelines } from "../../kernel/pipeline/compact.js";
+import { resolveBlockerCounts } from "../../kernel/pipeline/blockers.js";
+import type { PipelineStepView, WorktreePipelineView } from "../../kernel/pipeline/types.js";
+import type { V1PanelSnapshot } from "./views/snapshot.js";
 import { PLUGIN_VERSION } from "./plugin-version.js";
 
 export const MAX_PERSISTED_PIPELINES = 16;

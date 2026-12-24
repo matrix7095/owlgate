@@ -7,7 +7,7 @@ import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "../
 import { loadBundledL2Rules, loadPolicy, mergeL2RuleSetsMonotonic } from "../../src/adapters/fs/policy.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { decide } from "../../src/kernel/policy.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { assessRisk } from "../../src/kernel/risk.js";

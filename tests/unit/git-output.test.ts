@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   isObjectId, isObjectIdPrefix, parseGitConfigSection, parseNamesZ, parseNumstatZ, parsePushUpdates, parseRawDiffZ, parseRefs, parseStatusZ, parseTreeZ, REFS_FORMAT,
-} from "../../next/kernel/git-output.js";
+} from "../../src/kernel/git-output.js";
 
 // Windows does not allow these characters in a file name.
 const ODD = process.platform === "win32" ? ["说明 文.txt", "it's.txt"] : ["说明 文.txt", "tab\there.txt", "line\nbreak.txt", 'quote".txt', "back\\slash.txt"];

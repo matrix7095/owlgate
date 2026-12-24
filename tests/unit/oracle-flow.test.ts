@@ -7,12 +7,10 @@ import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } fro
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
-import {
-  enforcePlanConvergenceFreeze,
-  formatPlanFindingsForDisplay,
-  hydratePriorPlanBlockerAcceptanceCriteria,
-  validateOracleConclusionSemantics,
-} from "../../src/kernel/oracle-roles.js";
+import { enforcePlanConvergenceFreeze } from "../../src/kernel/plan-convergence.js";
+import { formatPlanFindingsForDisplay } from "../../src/kernel/plan-findings-text.js";
+import { hydrateBlockerAcceptanceCriteria as hydratePriorPlanBlockerAcceptanceCriteria } from "../../src/kernel/findings.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 import { computePlanSectionDiff, parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
 import { pickOracleModel, resolveOracleConfig } from "../../src/kernel/policy.js";
@@ -461,9 +459,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       [
         {
           id: "P1",
-          severity: "blocker",
-          section: "3. Design",
-          claim: "Original blocker",
           acceptanceCriteria: "Document schema migration and add test.",
         },
       ],

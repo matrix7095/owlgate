@@ -5,7 +5,8 @@ import type { OrcaToolBeforeEvent } from "orca/worker";
 import { expandLeadingTilde } from "../../adapters/fs/path.js";
 import { resolveCurrentBranch } from "../../adapters/git/index.js";
 import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
-import { evaluateLocalReviewGate, type GateNoticeItem, type ReviewGateResult } from "../shared/review-gate.js";
+import { evaluateLocalReviewGate, type ReviewGateResult } from "../../usecases/push/gate.js";
+import { type GateNoticeItem } from "../../usecases/push/notices.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 
 const FORCE_PUSH_DENY =

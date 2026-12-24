@@ -281,72 +281,68 @@ export function evaluateDelegationPep(
   return { allowed: true, blockedBy: null, risk, matchedRuleIds: [], reason: null };
 }
 
-export function resolveDelegationRoute(input: DelegationRouteInput): DelegationRouteResult {
-  const cfg = resolveDelegationConfig(input.policy);
-  const liveLease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
-  const remainingLeaseMs = liveLease ? Math.max(0, Date.parse(liveLease.expiresAt) - input.nowMs) : null;
-  const remainingBudget = liveLease ? Math.max(0, liveLease.maxDecisions - liveLease.usedDecisions) : null;
-  const mk = (
-    presence: EffectivePresenceMode,
-    route: DelegationRouteKind,
-    reason: string,
-    reasonCode: DelegationReasonCode,
-    allowOracleDecide: boolean,
-    opts?: {
-      readonly includeLease?: boolean;
-      readonly reasonParams?: Readonly<Record<string, string | number>>;
-      readonly onlineOverrideUntil?: string | null;
-    },
-  ): DelegationRouteResult => ({
-    presence, route, reason, reasonCode,
-    ...(opts?.reasonParams ? { reasonParams: opts.reasonParams } : {}),
-    allowOracleDecide,
-    activeLease: opts?.includeLease ? liveLease : null,
-    remainingLeaseMs: opts?.includeLease ? remainingLeaseMs : null,
-    remainingBudget: opts?.includeLease ? remainingBudget : null,
-    ...(opts?.onlineOverrideUntil !== undefined ? { onlineOverrideUntil: opts.onlineOverrideUntil } : {}),
-  });
+interface RouteChoice {
+  readonly presence: EffectivePresenceMode; readonly route: DelegationRouteKind; readonly reason: string; readonly reasonCode: DelegationReasonCode;
+  readonly params?: Readonly<Record<string, string | number>> | undefined;
+  readonly allowOracleDecide?: boolean; readonly showLease?: boolean; readonly onlineUntil?: string;
+}
 
-  if (input.paused) {
-    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", false, { includeLease: true });
-  }
-  if (input.pep && !input.pep.allowed) {
-    return mk(liveLease ? "resting" : "online", "pep_blocked", input.pep.reason ?? "PEP rejected automatic delegation.", input.pep.reasonCode ?? "pep_blocked", false, {
-      includeLease: true,
-      ...(input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}),
-    });
-  }
-  if (!cfg.enabled) {
-    return mk("online", "pep_blocked", "Delegation is disabled in this repository (delegation.enabled = false).", "disabled_in_repo", false, { includeLease: true });
-  }
-  if (liveLease) {
-    return mk("resting", "lease", `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`, "lease_active", (remainingBudget ?? 0) > 0, {
-      includeLease: true,
-      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions },
-    });
-  }
-  const liveOverride = isOnlineOverrideLive(input.onlineOverride, input.nowMs) ? input.onlineOverride! : null;
-  if (liveOverride) {
-    return mk("online", "default_online", `Online override active until ${liveOverride.expiresAt}.`, "online_override", false, {
-      reasonParams: { expiresAt: liveOverride.expiresAt },
-      onlineOverrideUntil: liveOverride.expiresAt,
-    });
-  }
-  const probe = input.scriptProbe;
-  if (probe?.ok && (probe.state === "resting" || probe.state === "online")) {
-    const resting = probe.state === "resting";
-    return mk(
-      probe.state, resting ? "script_resting" : "script_online",
-      probe.reason ? `Custom script selected ${probe.state}: ${probe.reason}` : `Custom script selected ${probe.state} mode.`,
-      resting ? "script_resting" : "script_online", resting,
-      probe.reason ? { reasonParams: { detail: probe.reason } } : undefined,
-    );
-  }
-  if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
-    const qw = cfg.quiet_window!;
-    return mk("resting", "quiet_window", `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`, "quiet_window", true, {
-      reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone },
-    });
-  }
-  return mk("online", "default_online", "Online; L1 decisions require human confirmation.", "online_default", false);
+const ONLINE: RouteChoice = { presence: "online", route: "default_online", reason: "Online; L1 decisions require human confirmation.", reasonCode: "online_default" };
+const budgetLeft = (lease: ActiveDelegationLeaseView): number => Math.max(0, lease.maxDecisions - lease.usedDecisions);
+
+/** A pause, a failed enforcement check or a disabled policy wins over every reason to delegate. */
+function blockedRoute({ paused, pep, policy }: DelegationRouteInput, lease: ActiveDelegationLeaseView | null): RouteChoice | null {
+  const presence = lease ? "resting" : "online";
+  if (paused) return { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: true };
+  if (pep && !pep.allowed) return { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: true };
+  if (resolveDelegationConfig(policy).enabled) return null;
+  return { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: true };
+}
+
+function leaseRoute(lease: ActiveDelegationLeaseView | null): RouteChoice | null {
+  if (!lease) return null;
+  const remaining = budgetLeft(lease), { leaseId, maxDecisions: max } = lease;
+  return {
+    presence: "resting", route: "lease", reason: `Matched active delegation lease ${leaseId} (remaining quota ${remaining}/${max}).`, reasonCode: "lease_active",
+    params: { leaseId, remaining, max }, allowOracleDecide: remaining > 0, showLease: true,
+  };
+}
+
+function overrideRoute({ onlineOverride, nowMs }: DelegationRouteInput): RouteChoice | null {
+  if (!onlineOverride || !isOnlineOverrideLive(onlineOverride, nowMs)) return null;
+  const { expiresAt } = onlineOverride;
+  return { presence: "online", route: "default_online", reason: `Online override active until ${expiresAt}.`, reasonCode: "online_override", params: { expiresAt }, onlineUntil: expiresAt };
+}
+
+function scriptRoute(probe: DelegationRouteInput["scriptProbe"]): RouteChoice | null {
+  if (!probe?.ok || (probe.state !== "resting" && probe.state !== "online")) return null;
+  const { state, reason: detail } = probe, route = state === "resting" ? "script_resting" : "script_online";
+  return {
+    presence: state, route, reasonCode: route, allowOracleDecide: state === "resting",
+    reason: detail ? `Custom script selected ${state}: ${detail}` : `Custom script selected ${state} mode.`, params: detail ? { detail } : undefined,
+  };
+}
+
+function quietRoute({ policy, nowMs }: DelegationRouteInput): RouteChoice | null {
+  const quiet = resolveDelegationConfig(policy).quiet_window;
+  if (!quiet || !isWithinQuietWindow(nowMs, quiet)) return null;
+  const { start, end, timezone } = quiet;
+  return { presence: "resting", route: "quiet_window", reason: `Within default quiet window (${start}-${end} ${timezone}).`, reasonCode: "quiet_window", params: { start, end, timezone }, allowOracleDecide: true };
+}
+
+/** Decides who answers a reversible question now. The first route that applies wins. */
+export function resolveDelegationRoute(input: DelegationRouteInput): DelegationRouteResult {
+  const live = input.activeLease && isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
+  const choice = blockedRoute(input, live) ?? leaseRoute(live) ?? overrideRoute(input) ?? scriptRoute(input.scriptProbe) ?? quietRoute(input)
+    ?? ONLINE;
+  const lease = choice.showLease ? live : null;
+  return {
+    presence: choice.presence, route: choice.route, reason: choice.reason, reasonCode: choice.reasonCode,
+    ...(choice.params ? { reasonParams: choice.params } : {}),
+    allowOracleDecide: choice.allowOracleDecide ?? false,
+    activeLease: lease,
+    remainingLeaseMs: lease ? Math.max(0, Date.parse(lease.expiresAt) - input.nowMs) : null,
+    remainingBudget: lease ? budgetLeft(lease) : null,
+    ...(choice.onlineUntil !== undefined ? { onlineOverrideUntil: choice.onlineUntil } : {}),
+  };
 }

@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { resolveProviderSessionIdForTerminal } from "../../src/apps/cli/commands/review-helpers.js";
+import { resolveProviderSessionIdForTerminal } from "../../src/usecases/worker/terminal.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import type { WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import type { WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 
 const tempDirs: string[] = [];

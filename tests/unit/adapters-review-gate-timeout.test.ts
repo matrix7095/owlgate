@@ -7,7 +7,7 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
 
 const realGit = process.platform === "win32" ? "git" : execFileSync("which", ["git"], { encoding: "utf8" }).trim();

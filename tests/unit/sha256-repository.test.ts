@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
-import { executeDecideReview } from "../../src/apps/shared/delegation-ops.js";
-import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
+import { executeDecideReview } from "../helpers/decide-review.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 
 const tempDirs: string[] = [];
 afterEach(() => { while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true }); });

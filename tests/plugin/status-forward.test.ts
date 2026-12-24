@@ -9,10 +9,13 @@ import { expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { createStatusForward } from "../../src/apps/cli/status-forward.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
-import { LOOPBACK, readForwardCredentials, STATUS_PATH } from "../../src/apps/shared/status-forward.js";
-import { PANEL_STATUS_ARGS } from "../../src/apps/shared/panel-status.js";
-import { activateSyncTerminals, clearSyncTerminals, PLUGIN_VERSION, runCliOnPairedEnv } from "../../src/apps/plugin/orca-env.js";
-import { readForwardedStatus, type ForwardMetrics } from "../../src/apps/plugin/orca-env/status-forward.js";
+import { LOOPBACK, readForwardCredentials, STATUS_PATH } from "../../src/adapters/host-status/forward-config.js";
+import { PANEL_STATUS_ARGS } from "../../src/kernel/panel-status.js";
+import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { clearSyncTerminals } from "../../src/apps/plugin/hosts/connections.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { readForwardedStatus, type ForwardMetrics } from "../../src/adapters/host-status/client.js";
 
 const gitOpenSSL = "C:/Program Files/Git/usr/bin/openssl.exe";
 function issue(dir: string, role: "client" | "server") {

@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { collectWorktreeDiffSummaryAsync, parseStatusUntrackedZ } from "../../src/apps/plugin/v1-panel-service.js";
+import { readWorktreeDiff as collectWorktreeDiffSummaryAsync } from "../../src/apps/plugin/hosts/local/snapshot.js";
+import { parseStatusUntrackedZ } from "../../src/adapters/git/changes-async.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
