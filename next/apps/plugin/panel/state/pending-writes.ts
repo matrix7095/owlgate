@@ -59,8 +59,8 @@ export function laneOf(hostId: string, scopeKey: string): Lane {
   lanes.set(key, lane);
   return lane;
 }
-export const isSaving = (hostId: string, scopeKey: string): boolean => laneOf(hostId, scopeKey).running > 0;
-export const policyBeingSaved = (hostId: string, scopeKey: string): PolicySummaryView | null => laneOf(hostId, scopeKey).shown;
+export const isSaving = (hostId: string, scopeKey: string): boolean => (lanes.get(scopedCacheKey(hostId, scopeKey))?.running ?? 0) > 0;
+export const policyBeingSaved = (hostId: string, scopeKey: string): PolicySummaryView | null => lanes.get(scopedCacheKey(hostId, scopeKey))?.shown ?? null;
 /** After a change of the global policy, what the snapshot says about a project is too old. */
 export const outdatedRepoPolicies = new Set<string>();
 export const isGlobalSaving = (hostId: string): boolean => isSaving(hostId, GLOBAL_SCOPE);

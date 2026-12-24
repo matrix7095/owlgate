@@ -41,9 +41,7 @@ export async function exportReport(): Promise<void> {
       const result = await files.saveAs({ suggestedName: name, mimeType: "text/plain", data: text });
       if (result?.status === "saved" && isShown()) set(noticeAtom, { tone: "success", text: m.system_diag_exported_name({ name }, lo) });
       return;
-    } catch {
-      // The worker can write the file too.
-    }
+    } catch {}
   }
   try {
     const reply = await plugin.request<V1DiagnosticsExportResponse | null>("diagnostics.export", { hostId, text }, { timeoutMs: 10_000 });

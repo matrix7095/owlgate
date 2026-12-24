@@ -25,7 +25,6 @@ async function flip<T>(target: HostSwitch<T>, { method, request, value, okText, 
   if (isOk && answer) applySnapshot(answer, { isPush: !isShown });
   else if (isOk && cached) snapshotCache.set(hostId, { ...cached, snapshot: target.writeTo(cached.snapshot, value) });
   else if (!isOk && before) show(before.value);
-  // The owner may have gone to another host.
   if (curHost() === hostId) set(noticeAtom, isOk ? { tone: "success", text: reply?.message ?? okText } : { tone: "danger", text: reply?.error ?? reply?.message ?? failText });
 }
 

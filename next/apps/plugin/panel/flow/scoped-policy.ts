@@ -45,7 +45,6 @@ export async function loadPolicy(scopeKey: string, { keepsChanges = false, isSil
       return;
     }
   } catch {
-    // The snapshot may have the policy.
   } finally {
     if (sequences.scopedPolicy.isNewest(id)) set(scopedLoadingAtom, false);
   }

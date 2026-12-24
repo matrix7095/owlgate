@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { build, type BuildOptions, buildSync } from "esbuild";
 import { resolveOverlay } from "../../../tools/overlay.js";
 import {
@@ -62,20 +62,26 @@ let cachedPanelFactory: ((
 ) => void) | null = null;
 let cachedCheckBuilder: ((nowMs?: number) => Record<string, PanelCheckScenario>) | null = null;
 
-const isNext = process.env["OWLGATE_TEST_TREE"] === "next";
-/** The panel of the tree under test. Only the asynchronous build of esbuild takes plugins. */
-export async function buildPanel(options: BuildOptions): Promise<string> {
+const SOURCE = resolve(process.env["OWLGATE_TEST_TREE"] === "next" ? "next" : "src");
+/** The panel of a source tree, or else of the tree under test. Only the asynchronous build of esbuild takes plugins. */
+export async function buildPanel(options: BuildOptions, source = SOURCE): Promise<string> {
   const { outputFiles } = await build({
     ...options,
-    entryPoints: [join(process.cwd(), isNext ? "next" : "src", "apps/plugin/panel.tsx")],
+    entryPoints: [join(source, "apps/plugin/panel.tsx")],
     bundle: true,
     write: false,
     format: "cjs",
-    plugins: isNext ? [{ name: "next", setup: (b) => b.onResolve({ filter: /^\./ }, ({ path, importer }) => { const file = resolveOverlay(path, importer); return file ? { path: file } : null; }) }] : [],
+    plugins: source === resolve("next") ? [{ name: "next", setup: (b) => b.onResolve({ filter: /^\./ }, ({ path, importer }) => { const file = resolveOverlay(path, importer); return file ? { path: file } : null; }) }] : [],
   });
   return outputFiles![0]!.text;
 }
-const panelCode = await buildPanel({ platform: "node", jsx: "automatic", external: ["orca", "react/jsx-runtime"] });
+let panelCode = "";
+/** From now on `mountPanel` draws the panel of this source tree. */
+export async function usePanelOf(source: string): Promise<void> {
+  panelCode = await buildPanel({ platform: "node", jsx: "automatic", external: ["orca", "react/jsx-runtime"] }, source);
+  cachedPanelFactory = null;
+}
+await usePanelOf(SOURCE);
 export const getPanelCode = (): string => panelCode;
 
 function getPanelFactory(): (

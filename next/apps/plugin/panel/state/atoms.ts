@@ -28,7 +28,6 @@ export const selectedHostAtom = atom<string>("activeHost", "local", storage);
 export const timelineScopeAtom = atom<string>("listScope", "worktree", storage);
 export const activeWorktreeAtom = atom<ActiveWorktreeView | null>("panel.activeWorktree", null, plugin);
 
-// The snapshot
 /** Null until the first write. Then the stored snapshot is no longer needed. */
 export const snapshotAtom = atom<{ readonly value: V1PanelSnapshot | null } | null>(null);
 export const storedSnapshotAtom = atom<V1PanelSnapshot | null>("panel.snapshot", null, plugin);
@@ -45,7 +44,6 @@ export const knownHostsAtom = atom<readonly HostOptionView[]>([{ hostId: "local"
 /** Changes when the time that is left has to be drawn again. */
 export const clockAtom = atom(0);
 
-// The timeline
 export const attentionFilterAtom = atom<{ readonly host: string; readonly scope: TimelineScope } | null>(null);
 export const returnScopeAtom = atom<TimelineScope | null>(null);
 export const expandedStepAtom = atom<string | null>(null);
@@ -54,7 +52,6 @@ export const emptyPreviewAtom = atom<{ readonly key: string; readonly preview: P
 export const jumpingStepAtom = atom<string | null>(null);
 export const reviewingCaseAtom = atom<string | null>(null);
 
-// The settings
 export interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string }
 export const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 export interface ScriptTestState { readonly testing: boolean; readonly script: string; readonly ok: boolean | null; readonly state?: "online" | "resting" | "default"; readonly reason?: string | null; readonly error?: string | null }
@@ -74,7 +71,6 @@ export const scriptDemoAtom = atom<{ readonly isOpen: boolean; readonly id: Dele
 export const customTimezoneAtom = atom(false);
 export const rubricsViewAtom = atom<{ readonly key: string; readonly view: RubricsView } | null>(null);
 
-// What a host reports to the settings
 export interface ModelsState { readonly hostId: string | null; readonly loading: boolean; readonly models: readonly ModelOptionView[]; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null }
 export interface QuotasState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly error: string | null }
 export interface DiagnosticsState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string }
@@ -88,7 +84,6 @@ export const quotasAtom = atom<QuotasState>(NO_QUOTAS);
 export const diagnosticsAtom = atom<DiagnosticsState>(NO_DIAGNOSTICS);
 export const guidanceAtom = atom<GuidanceState>(NO_GUIDANCE);
 
-// Actions that run, and what the panel says about them
 export const noticeAtom = atom<NoticeView | null>(null);
 export const pendingActionAtom = atom<string | null>(null);
 export const guidanceBusyAtom = atom<string | null>(null);
@@ -98,7 +93,6 @@ export const savesInFlightAtom = atom(0);
 export const leaseDrawerAtom = atom<{ readonly isOpen: boolean; readonly preset: LeaseTtlPresetId; readonly scope: PolicyLayer }>({ isOpen: false, preset: "4h", scope: "repo" });
 export const openTipAtom = atom<{ readonly badge: boolean; readonly autoUpdate: boolean }>({ badge: false, autoUpdate: false });
 
-// Kept for each host, to show something at once after a switch
 export interface CachedSnapshot { readonly snapshot: V1PanelSnapshot; /** When the host itself answered. Null when that is not known. */ readonly liveAtMs: number | null }
 export interface CachedPolicy { readonly policy: PolicySummaryView; readonly fetchedAtMs: number }
 export type CachedModels = Omit<ModelsState, "hostId" | "loading">;
