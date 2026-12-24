@@ -1,6 +1,7 @@
 import { validateOracleConclusion, type OracleConclusion } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
 import { validateBlockerVerdictConsistency } from "./findings.js";
+import { isObjectIdPrefix } from "./git-output.js";
 import { hasOwnerQuestionFields, validateOwnerQuestion } from "./owner-question.js";
 
 export type OracleValidationContext = { readonly kind: "plan"; readonly advisoryRubricIds?: ReadonlySet<string> } | { readonly kind: "decide"; readonly validOptionIds: readonly string[] } | { readonly kind: "arbitrate"; readonly openFindingIds: readonly string[] };
@@ -68,7 +69,7 @@ function checkChoice({ option_id, rollback_plan, compensation: undo }: OracleCon
   else if (!validOptionIds.includes(chosen)) errors.push(`option_id "${chosen}" is not in allowed options [${validOptionIds.join(", ")}]`);
   if (!rollback_plan?.trim() && !undo?.summary?.trim()) errors.push('DECIDE result requires non-empty "rollback_plan" or structured "compensation.summary"');
   if (undo?.kind === "command" && !undo.command?.trim()) errors.push('compensation with kind "command" requires non-empty "command"');
-  if (undo?.kind === "git_revert" && typeof undo.base_sha === "string" && !/^[0-9a-f]{7,64}$/i.test(undo.base_sha.trim())) {
+  if (undo?.kind === "git_revert" && typeof undo.base_sha === "string" && !isObjectIdPrefix(undo.base_sha.trim())) {
     errors.push('compensation "base_sha" must be a valid git commit SHA (7-64 hex chars)');
   }
 }

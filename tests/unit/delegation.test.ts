@@ -28,6 +28,7 @@ import {
   resolveDelegationRoute,
 } from "../../src/kernel/delegation.js";
 import type { OrcaPort, OrcaSendMessageRequest, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
+import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 function initGitRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "owlgate-del-repo-"));
@@ -856,11 +857,10 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(narrowRes.exitCode).toBe(3);
       expect(narrowRes.output.data?.["blockedBy"]).toBe("l2_risk");
 
-      const bundleSrc = join(process.cwd(), "bin", "owlgate.bundle.mjs");
       const isolatedDir = join(stateDir, "isolated-bin");
       mkdirSync(isolatedDir, { recursive: true });
       const isolatedBundle = join(isolatedDir, "owlgate.bundle.mjs");
-      copyFileSync(bundleSrc, isolatedBundle);
+      copyFileSync(CLI_BUNDLE, isolatedBundle);
       const storeBeforeBundle = new SqliteV1Store(dbPath);
       const casesBeforeBundle = storeBeforeBundle.listCases({ limit: 100 }).length;
       storeBeforeBundle.close();

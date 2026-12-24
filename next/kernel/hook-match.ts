@@ -2,7 +2,6 @@ import type { PolicyEvent } from "./policy.js";
 
 export interface HookCommandMatch { readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge"; }
 
-// Inside double quotes a backslash only escapes these.
 const DOUBLE_QUOTE_ESCAPES = /["\\$`\n]/;
 
 /** True where a backslash takes the next character with it. */

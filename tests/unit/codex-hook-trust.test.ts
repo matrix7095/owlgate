@@ -27,6 +27,7 @@ import {
   mergeCodexHooksWithSlots,
   type CodexHookSlot,
 } from "../../src/kernel/guidance.js";
+import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 const posix = process.platform !== "win32";
 
@@ -427,8 +428,6 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
   });
 });
 
-const repoRoot = join(__dirname, "..", "..");
-const realBundle = join(repoRoot, "bin", "owlgate.bundle.mjs");
 function systemGit(homeDir = tmpdir()): string | null {
   for (const d of filterTrustedPath(process.env["PATH"], defaultTrustedGitRoots(homeDir))) {
     try {
@@ -464,7 +463,7 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     if (!resolved.ok) return;
     expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit(join(root, "home"))!, ".."));
 
-    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
+    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: CLI_BUNDLE });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
       cwd: work,
       input: "{}",

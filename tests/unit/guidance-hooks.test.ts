@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
@@ -53,6 +53,7 @@ import {
   removeCodexHooks,
   summarizeAgentGuidanceStatus,
 } from "../../src/kernel/guidance.js";
+import { CLI_BUNDLE } from "../helpers/bundles.js";
 
 describe("kernel/guidance: pure hook merge/remove/trust/status contracts", () => {
   it("merges and removes Antigravity hooks alongside existing orca-status without clobbering", async () => {
@@ -1452,7 +1453,7 @@ describe("OpenCode interim guidance plugin", () => {
   });
 
   it("P1 real-CLI smoke: generated plugin writes and closes stdin cleanly against built bin/owlgate.bundle.mjs with isolated state", async () => {
-    const bundlePath = resolve("bin/owlgate.bundle.mjs");
+    const bundlePath = CLI_BUNDLE;
     expect(existsSync(bundlePath)).toBe(true);
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-real-cli-"));
     const savedKeys = [

@@ -2,13 +2,13 @@ import { defineConfig } from "vitest/config";
 import { resolveOverlay } from "./tools/overlay.js";
 
 export default defineConfig(({ mode }) => ({
-  // `pnpm run test:next` runs the same tests against the rewrite in next/.
   plugins: mode === "next" ? [{ name: "owlgate-next", enforce: "pre", resolveId: (id, importer) => resolveOverlay(id, importer) }] : [],
   test: {
     environment: "node",
     isolate: false,
     // Keep concurrent Git processes from competing with the real-time local hook checks on Windows.
     ...(process.platform === "win32" ? { maxWorkers: 2 } : {}),
+    ...(mode === "next" ? { env: { OWLGATE_TEST_TREE: "next" }, globalSetup: ["tests/setup-next-build.ts"] } : {}),
     setupFiles: ["tests/setup-hermetic-policy.ts"],
     include: ["tests/**/*.test.ts"],
     exclude: ["tests/forge-live/**", "tests/meta/fixtures/**"],

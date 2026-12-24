@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
+import { latestBundle, TESTS_NEXT } from "../helpers/bundles.js";
 
 const PLUGIN_RUNTIME_PREFIXES = [
   "orca-plugin.json",
@@ -38,16 +39,9 @@ function copyPluginRuntimeFilesWithoutNodeModules(repoRoot: string, destDir: str
     mkdirSync(dirname(dst), { recursive: true });
     cpSync(src, dst);
   }
-  const distWorker = join(repoRoot, "dist", "owlgate-worker.mjs");
-  if (existsSync(distWorker)) {
-    mkdirSync(join(destDir, "bin"), { recursive: true });
-    cpSync(distWorker, join(destDir, "bin", "owlgate-worker.bundle.mjs"));
-  }
-  const distCli = join(repoRoot, "dist", "owlgate.mjs");
-  if (existsSync(distCli)) {
-    mkdirSync(join(destDir, "bin"), { recursive: true });
-    cpSync(distCli, join(destDir, "bin", "owlgate.bundle.mjs"));
-  }
+  mkdirSync(join(destDir, "bin"), { recursive: true });
+  for (const name of ["owlgate", "owlgate-worker"] as const) cpSync(latestBundle(name), join(destDir, "bin", `${name}.bundle.mjs`));
+  if (TESTS_NEXT) cpSync(join(repoRoot, "next"), join(destDir, "src"), { recursive: true });
 }
 
 describe("Orca plugin zero-node_modules install guard", () => {
@@ -61,9 +55,7 @@ describe("Orca plugin zero-node_modules install guard", () => {
   });
 
   it("ships bin/owlgate-worker.bundle.mjs as a readable unminified zero-dep bundle", () => {
-    const distWorker = join(process.cwd(), "dist", "owlgate-worker.mjs");
-    const bundlePath = existsSync(distWorker) ? distWorker : join(process.cwd(), "bin", "owlgate-worker.bundle.mjs");
-    const content = readFileSync(bundlePath, "utf8");
+    const content = readFileSync(latestBundle("owlgate-worker"), "utf8");
     const lines = content.split("\n");
     expect(lines.length).toBeGreaterThan(500);
     expect(content.length / lines.length).toBeLessThan(200);

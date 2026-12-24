@@ -1,8 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../../src/adapters/forge/http.js";
 import {
@@ -20,6 +19,7 @@ import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
+import { CLI_ARGS } from "../helpers/bundles.js";
 
 const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -294,13 +294,7 @@ describe("reminder-only push check", () => {
       execFileSync("git", ["remote", "add", "origin", remote], { cwd: dir });
       execFileSync("git", ["branch", "feat/second"], { cwd: dir });
       mkdirSync(bin);
-      const cli = pathToFileURL(resolve("src/apps/cli/index.ts")).href, tsx = pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href;
-      writeFileSync(join(root, "run.mts"), `import { runCli, formatCliStdout } from ${JSON.stringify(cli)};
-import { readFileSync } from "node:fs";
-const res = await runCli(process.argv.slice(2), { cwd: process.cwd(), stdinText: readFileSync(0, "utf8") });
-process.stdout.write(formatCliStdout(res)); process.exitCode = res.exitCode;
-`, "utf8");
-      writeFileSync(join(bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" --import "${tsx}" "${join(root, "run.mts")}" "$@"\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" ${CLI_ARGS.map((a) => `"${a}"`).join(" ")} "$@"\n`, { mode: 0o755 });
       installPrePushHook(dir);
       const res = spawnSync("git", ["push", "origin", "feat/check", "feat/second"], {
         cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, OWLGATE_V1_DB_PATH: join(root, "v1.sqlite"), OWLGATE_STATE_DIR: root },

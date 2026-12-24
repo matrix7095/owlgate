@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { analyzeArchitecture } from "../../tools/arch-check.js";
 import { analyzeComplexity, MAX_BRANCHES, MAX_LINES } from "../../tools/complexity-check.js";
 import { resolveOverlay } from "../../tools/overlay.js";
+import { CLI_BUNDLE, latestBundle, TESTS_NEXT } from "../helpers/bundles.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const dir = mkdtempSync(join(tmpdir(), "owlgate-complexity-"));
@@ -19,6 +20,10 @@ function check(name: string, files: Record<string, string>) {
 const branchy = (n: number) => `export function f(x: number) {\n${"  if (x) x += 1;\n".repeat(n)}  return x;\n}\n`;
 
 describe("the rewrite in next/", () => {
+  it("starts the tree under test when a test needs its own process", () => {
+    for (const bundle of [CLI_BUNDLE, latestBundle("owlgate-worker")]) expect(readFileSync(bundle, "utf8").includes("\n// next/kernel/policy.ts"), bundle).toBe(TESTS_NEXT);
+  });
+
   it("keeps the layers, the branch and size limits, and has no import cycle", () => {
     expect(analyzeArchitecture(join(ROOT, "next")).violations).toEqual([]);
     expect(analyzeComplexity(join(ROOT, "next"))).toEqual([]);

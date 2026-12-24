@@ -83,9 +83,7 @@ export const parsePushUpdates = (stdin: string): PushUpdate[] => stdin.split(/\r
 });
 
 const INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
-// `[section]` or `[section "subsection"]`, optionally followed by a comment.
 const CONFIG_HEADER_RE = /^\[\s*([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\s*\]\s*(?:[#;].*)?$/;
-// A whole quoted value with an optional trailing comment, e.g. `"a b" # note`.
 const QUOTED_VALUE_RE = /^"([^"\\]*)"\s*(?:[#;].*)?$/;
 
 /** Reads one section of a Git config file. Null means that only Git itself can answer: an include, an escape, or a line that `abortRe` matches. */
