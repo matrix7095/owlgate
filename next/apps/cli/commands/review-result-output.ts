@@ -8,7 +8,7 @@ import { shortSha, type AlreadyPassed, type CarriedForward } from "../../../usec
 import { summarizeMatches } from "../../../usecases/review/risk.js";
 import type { ReviewVerdict } from "../../../usecases/review/verdict.js";
 import { okOutput, type CommandResult } from "../output.js";
-import { failReview, FIX_BLOCKERS, publishNote, showReviewRefusal, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
+import { arbitrationPublishNote, failReview, FIX_BLOCKERS, publishNote, showReviewRefusal, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 
 /** How `owlgate review` shows its result, as data and as text. */
 type Of<K extends ReviewVerdict["kind"]> = Extract<ReviewVerdict, { kind: K }>;
@@ -91,9 +91,9 @@ function showExhausted({ basis, caseId, round, scope, conclusion, reason, forgeS
 }
 
 function showArbitrated({ basis, caseId, round, scope, conclusion, arbitration }: Of<"arbitrated">): CommandResult {
-  const { oracleCaseId, rulings, message, outcome, exitCode } = arbitration, { headSha } = basis, { findings, summary } = conclusion, risk = describeWarnings(basis), common = { caseId, round, scope, oracleCaseId, rulings, ...risk.data };
+  const { oracleCaseId, rulings, message, outcome, exitCode, forgeStatus } = arbitration, { headSha } = basis, { findings, summary } = conclusion, risk = describeWarnings(basis), common = { caseId, round, scope, oracleCaseId, rulings, ...risk.data };
   const lines = [...risk.lines, formatFindingsForDisplay(findings)];
-  if (outcome === "pass_by_arbitration") return ok({ ...common, verdict: "PASS", overruledByOracle: true, ...evidenceOf(basis), headSha, summary: message }, `owlgate review: PASS (${shortSha(headSha)}, ${message})${risk.text}\n`, risk.warnings);
+  if (outcome === "pass_by_arbitration") return ok({ ...common, verdict: "PASS", overruledByOracle: true, ...evidenceOf(basis), headSha, summary: message, ...(forgeStatus ? { forgeStatus } : {}) }, `owlgate review: PASS (${shortSha(headSha)}, ${message})${risk.text}${arbitrationPublishNote(arbitration)}\n`, risk.warnings);
   if (outcome === "escalate_human") return failReview("ARBITRATION_ESCALATE_HUMAN", message, 3, common, [summary, ...lines]);
   const recovery = outcome === "error" ? "Check the arbitration result with `owlgate status`." : FIX_BLOCKERS;
   return ok({ ...common, verdict: "BLOCK", recovery, headSha, summary, findings, arbitrationOutcome: outcome, skipCommand: SKIP_ESCAPE_COMMAND },

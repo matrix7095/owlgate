@@ -61,6 +61,13 @@ export function publishNote(status: { readonly written: boolean; readonly kind: 
     : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
+/** `--sync-only` needs a PASS from a reviewer. An arbitrated PASS is published again by a plain `owlgate review`, which starts no new review on the same commit and base. */
+export function arbitrationPublishNote(arb: { readonly outcome: string; readonly forgeStatus?: { readonly written: boolean; readonly kind: string } }): string {
+  if (arb.outcome !== "pass_by_arbitration" || !arb.forgeStatus) return "";
+  return arb.forgeStatus.written || arb.forgeStatus.kind === "generic-git" ? publishNote(arb.forgeStatus)
+    : "\nCommit status not published. Push the commit, check access with `owlgate doctor`, then run `owlgate review` without --base. It publishes this PASS and starts no new review.";
+}
+
 /** Refusals that name one next command and need no advice on skipping. */
 const NEXT_COMMANDS: Readonly<Record<string, string>> = {
   PLAN_POLICY_UNAVAILABLE: "owlgate doctor", SCOPE_OWNER_REQUIRED: "owlgate why HEAD", PLAN_REVIEW_REQUIRED: "owlgate review", PLAN_BASE_MISMATCH: "owlgate review", PLAN_REQUIRED: "owlgate oracle plan <file>",
@@ -69,8 +76,8 @@ const NEXT_COMMANDS: Readonly<Record<string, string>> = {
 };
 const ABOUT_ONE_CASE = new Set(["REVIEW_CHANGED", "REVIEW_IN_PROGRESS"]);
 
-export function showReviewRefusal({ code, message, exitCode, details }: ReviewRefusal) {
-  const next = ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
+export function showReviewRefusal({ code, message, exitCode, details, isArbitrated }: ReviewRefusal) {
+  const next = isArbitrated ? "owlgate review" : ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
   return next ? errorOutput("review", code, message, exitCode, next, details) : failReview(code, message, exitCode, details);
 }
 

@@ -13,7 +13,7 @@ import { loadReviewerPromptTemplate } from "../prompts.js";
 import { writeCommitStatusSafe, type ForgeStatusWriteSummary } from "../publish.js";
 import type { ReviewBasis, ReviewDesk, ReviewRequest } from "./basis.js";
 import { recordInstantRound } from "./instant.js";
-import { refuseReview, reviewChanged, syncMiss, type ReviewRefusal } from "./refusal.js";
+import { arbitratedMiss, refuseReview, reviewChanged, syncMiss, type ReviewRefusal } from "./refusal.js";
 import { withRiskPrefix } from "./risk.js";
 
 /** An earlier PASS that still counts: the same commit, or the same change after the branch took in its base. */
@@ -56,23 +56,29 @@ function whyNotPassed({ latest, headSha, baseSha, isCurrent }: ReviewBasis): str
 
 async function publishAgain(desk: ReviewDesk, { isSyncOnly }: ReviewRequest, basis: ReviewBasis, passed: CaseRecord): Promise<AlreadyPassed | ReviewRefusal> {
   const { headSha } = basis, { caseId } = passed, forge = await desk.forge(), doubt = isSyncOnly ? findDoubt(desk, basis, passed) : null;
-  if (doubt) return syncMiss(doubt);
+  if (doubt) return doubt;
   desk.progress(ALREADY_PASSED);
   const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(withRiskPrefix(basis.risk, "Review passed (status synced)"), caseId));
   if (isSyncOnly && !forgeStatus.written) return refuseReview("SYNC_PUBLISH_FAILED", "Local PASS verified. Commit status not published.", 10, { caseId, headSha, forgeStatus });
   return { kind: "already_passed", basis, passed, forgeStatus, scope: { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: ALREADY_PASSED } };
 }
 
-/** `--sync-only` publishes without any review, so the stored verdict must be complete and everything under it unchanged. */
-function findDoubt(desk: Desk, basis: ReviewBasis, c: CaseRecord): string | null {
-  const { repoRoot, repo, branch, worktreePath } = desk, { headSha, baseSha, observed } = basis, store = desk.ledger.open(), newest = store.findLatestCase({ repo, branch, kind: "review" });
+/** Whether the PASS is still the newest result of this branch, and the worktree is still at its commit. */
+function isStillInScope({ repoRoot, repo, branch, worktreePath, ledger }: Desk, { headSha, observed }: ReviewBasis, c: CaseRecord): boolean {
+  const newest = ledger.open().findLatestCase({ repo, branch, kind: "review" });
   const isNewest = newest?.caseId === c.caseId && newest.round === c.round && newest.status === "pass" && newest.updatedAt === c.updatedAt && observed?.caseId === c.caseId;
-  if (!branch || branch === "HEAD" || c.worktreePath !== worktreePath || !isNewest || isWorktreeTampered(repoRoot, headSha) || resolveCurrentBranch(repoRoot) !== branch) return "scope_changed";
-  const round = store.getRound(c.caseId, c.round), outcome = decodeRoundOutcome(round?.result);
+  return Boolean(branch) && branch !== "HEAD" && c.worktreePath === worktreePath && isNewest && !isWorktreeTampered(repoRoot, headSha) && resolveCurrentBranch(repoRoot) === branch;
+}
+
+/** `--sync-only` publishes without any review, so the stored verdict must be complete and everything under it unchanged. */
+function findDoubt(desk: Desk, basis: ReviewBasis, c: CaseRecord): ReviewRefusal | null {
+  if (!isStillInScope(desk, basis, c)) return syncMiss("scope_changed");
+  const { headSha, baseSha } = basis;
+  const round = desk.ledger.open().getRound(c.caseId, c.round), outcome = decodeRoundOutcome(round?.result);
   const isJudged = round?.endedAt && round.agent && round.headSha === headSha && outcome?.baseSha === baseSha && !outcome.skipped && !outcome.carriedForwardFrom && outcome.verdict === "PASS";
-  if (!isJudged || !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok) return "unverified_round";
-  const isSame = basis.trustedPolicy && outcome.syncFingerprint === syncFingerprint(desk, basis, loadReviewerPromptTemplate(repoRoot, basis.scope), loadTrustedRubrics(desk, baseSha).docs);
-  return isSame ? null : "policy_or_evidence_changed";
+  if (!isJudged || !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok) return (outcome?.verdict === "BLOCK" ? arbitratedMiss : syncMiss)("unverified_round");
+  const isSame = basis.trustedPolicy && outcome.syncFingerprint === syncFingerprint(desk, basis, loadReviewerPromptTemplate(desk.repoRoot, basis.scope), loadTrustedRubrics(desk, baseSha).docs);
+  return isSame ? null : syncMiss("policy_or_evidence_changed");
 }
 
 const CARRY_TEXTS: Readonly<Record<string, (files: number) => readonly [summary: string, reason: string]>> = {

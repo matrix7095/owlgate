@@ -13,7 +13,7 @@ import type { CliRuntimeContext } from "../context.js";
 import { okOutput, type CommandResult } from "../output.js";
 import { pickFields, showPlanAnswer } from "./oracle-plan-output.js";
 import { parseTimeoutFlag, withV1Store } from "./review-helpers.js";
-import { failOracle, reviewProgress } from "./review-output.js";
+import { arbitrationPublishNote, failOracle, reviewProgress } from "./review-output.js";
 
 /** `owlgate oracle plan | decide | arbitrate`, `dispute`, `pause` and `resume`. */
 interface Call { readonly args: ParsedArgs; readonly desk: Desk; readonly target: string; readonly timeoutMinutes: number | undefined }
@@ -84,7 +84,7 @@ async function runArbitrate({ desk, target, timeoutMinutes }: Call): Promise<Com
   desk.ledger.openForWork();
   await desk.ledger.stopOrphans();
   const result = await arbitrateByHand(desk, target, timeoutMinutes), { outcome, message, exitCode } = result;
-  return outcome === "error" ? refuse("ARBITRATION_ERROR", message, exitCode) : { exitCode, output: okOutput("oracle arbitrate", { ...result }).output, plainText: `owlgate oracle arbitrate: ${outcome} — ${message}\n` };
+  return outcome === "error" ? refuse("ARBITRATION_ERROR", message, exitCode) : { exitCode, output: okOutput("oracle arbitrate", { ...result }).output, plainText: `owlgate oracle arbitrate: ${outcome} — ${message}${arbitrationPublishNote(result)}\n` };
 }
 
 export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {

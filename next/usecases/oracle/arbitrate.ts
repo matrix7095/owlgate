@@ -15,7 +15,7 @@ import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from 
 import { loadPolicyForRef } from "../evidence/policy-at-ref.js";
 import { judgedUnderScope, readProjectScope } from "../evidence/project-scope.js";
 import { hashPromptTemplate, loadOracleTemplate } from "../prompts.js";
-import { writeCommitStatusSafe } from "../publish.js";
+import { writeCommitStatusSafe, type ForgeStatusWriteSummary } from "../publish.js";
 import { countDecidedArbitrations, makeCaseRecord } from "../records.js";
 import { closeCaseTerminals } from "../worker/release.js";
 import { PAUSED } from "../worker/run.js";
@@ -35,6 +35,7 @@ export interface ArbitrationResult {
   readonly rulings: readonly Ruling[]; readonly arbitrationsCount: number;
   readonly model?: { readonly agent: string; readonly model: string; readonly family: string; readonly crossFamily: boolean | null };
   readonly message: string;
+  /** Missing when nothing was to be published. */ readonly forgeStatus?: ForgeStatusWriteSummary;
 }
 interface Problem { readonly exitCode: number; readonly message: string }
 const problem = (exitCode: number, message: string): Problem => ({ exitCode, message });
@@ -54,10 +55,11 @@ class DisputedReview {
     this.#expected = next;
     return true;
   }
-  async publish(state: CommitStatusState, text: string): Promise<void> {
+  async publish(state: CommitStatusState, text: string): Promise<Pick<ArbitrationResult, "forgeStatus">> {
     const { lastReviewedSha: sha, caseId } = this.record;
-    if (!sha || !this.store.isCaseUnchanged(this.#expected) || (state === "success" && this.desk.ledger.isPaused())) return;
-    await writeCommitStatusSafe(this.forge, sha, state, formatReviewStatusDescription(text, caseId));
+    if (!sha || !this.store.isCaseUnchanged(this.#expected)) return {};
+    if (state === "success" && this.desk.ledger.isPaused()) return { forgeStatus: { written: false, kind: this.forge.kind, state, message: "OwlGate is paused." } };
+    return { forgeStatus: await writeCommitStatusSafe(this.forge, sha, state, formatReviewStatusDescription(text, caseId)) };
   }
   changed(): Problem { return problem(2, `Review case "${this.record.caseId}" changed during arbitration. The ruling was not applied.`); }
   openBlockers(): readonly FindingRecord[] {
@@ -107,12 +109,13 @@ const NOT_CHOSEN: Readonly<Record<string, string>> = {
 
 async function passWithoutRuling(review: DisputedReview): Promise<ArbitrationResult> {
   const { caseId: reviewCaseId, status } = review.record;
+  let published: Pick<ArbitrationResult, "forgeStatus"> = {};
   if (status === "block") {
     if (!review.settle("pass")) return failed(reviewCaseId, review.changed());
     await closeCaseTerminals(review.store, review.desk.orca, reviewCaseId);
-    await review.publish("success", "No open blockers remaining; review passed");
+    published = await review.publish("success", "No open blockers remaining; review passed");
   }
-  return { exitCode: 0, oracleCaseId: "", reviewCaseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining." };
+  return { exitCode: 0, oracleCaseId: "", reviewCaseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining.", ...published };
 }
 
 function askForRulings({ desk, record }: DisputedReview, { trigger, timeoutMinutes }: ArbitrationRequest, blockers: readonly FindingRecord[], choice: OracleChoice, oracleCaseId: string): Promise<HeldRound | Refusal> {
@@ -153,9 +156,9 @@ async function applyRulings(review: DisputedReview, held: HeldRound, blockers: r
   held.settle({ status: "decided" });
   await (end.status === "human" ? held.badge("human", record) : held.badge("clear"));
   await closeCaseTerminals(store, desk.orca, reviewCaseId);
-  await review.publish(end.status === "pass" ? "success" : "failure", end.text);
+  const published = await review.publish(end.status === "pass" ? "success" : "failure", end.text);
   const { agent, model, family, crossFamily } = choice.pick;
-  return { exitCode: end.exitCode, oracleCaseId, reviewCaseId, outcome: end.outcome, rulings, arbitrationsCount: nextState.arbitrations, model: { agent, model, family, crossFamily }, message: end.message };
+  return { exitCode: end.exitCode, oracleCaseId, reviewCaseId, outcome: end.outcome, rulings, arbitrationsCount: nextState.arbitrations, model: { agent, model, family, crossFamily }, message: end.message, ...published };
 }
 
 function weighRulings(c: CaseRecord, blockers: readonly FindingRecord[], rulings: readonly Ruling[], { policy }: OracleChoice, arbitrations: number) {
