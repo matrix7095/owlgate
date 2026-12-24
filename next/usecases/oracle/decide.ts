@@ -19,7 +19,7 @@ import { PAUSED } from "../worker/run.js";
 import { chooseOracle, familySentence, pickNotes, type OracleChoice } from "./model.js";
 import { readQuestion, type Question } from "./options-file.js";
 import { attempt } from "./plan-basis.js";
-import { runOracleRound, type HeldRound } from "./round.js";
+import { HeldDecision, runOracleRound } from "./round.js";
 
 /** Oracle chooses between reversible options while the owner is away. What it may not decide goes to the owner. */
 export interface DecideRequest { readonly path: string; readonly timeoutMinutes: number | undefined }
@@ -69,7 +69,7 @@ function recordBlocked(desk: Desk, path: string, pep: DelegationPepResult, nowMs
 
 const caseOf = ({ repo, branch, worktreePath }: Desk, caseId: string, planPath: string) => ({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, round: 1, planPath }) as const;
 
-function askToChoose(desk: Desk, { path, timeoutMinutes }: DecideRequest, { question, context, options }: Question, choice: OracleChoice): Promise<HeldRound | Refusal> {
+function askToChoose(desk: Desk, { path, timeoutMinutes }: DecideRequest, { question, context, options }: Question, choice: OracleChoice): Promise<HeldDecision | Refusal> {
   const { repoRoot, branch } = desk, caseId = `dec-${randomUUID().slice(0, 8)}`, headSha = attempt(() => resolveHeadSha(repoRoot), null);
   const template = loadOracleTemplate(repoRoot, "decide"), ref = headSha && resolveReviewBaseDetails(repoRoot, headSha, undefined, branch).baseSha, trusted = ref ? loadPolicyForRef(repoRoot, ref, envOption(desk)) : null;
   const rubrics = loadOracleRubrics(repoRoot, "decide", { policy: trusted?.ok ? trusted.policy : choice.policy, ref, round: 1, ...envOption(desk) });
@@ -81,11 +81,11 @@ function askToChoose(desk: Desk, { path, timeoutMinutes }: DecideRequest, { ques
       template, caseId, question, ...(context ? { context } : {}), baseSha: headSha, options, conclusionPath,
       ...(rubrics.renderedSection ? { rubricsSection: rubrics.renderedSection } : {}), ...(retryErrors ? { retryErrors } : {}),
     }),
-  });
+  }, HeldDecision);
 }
 
 /** A choice counts only if Oracle is sure, its undo command is harmless and Oracle may still decide now. */
-async function settleDecision(desk: Desk, held: HeldRound, { route, activeLease }: DelegationStatusView, rules: L2RuleSet): Promise<{ readonly isDecided: boolean; readonly escalatedReason: string | undefined }> {
+async function settleDecision(desk: Desk, held: HeldDecision, { route, activeLease }: DelegationStatusView, rules: L2RuleSet): Promise<{ readonly isDecided: boolean; readonly escalatedReason: string | undefined }> {
   const { conclusion: c } = held, isChoice = c.result === "DECIDE", undo = c.compensation ?? (c.rollback_plan ? { kind: "manual_steps", summary: c.rollback_plan } : null);
   let escalatedReason = isChoice ? doubtAbout(c, rules) : undefined;
   if (isChoice && !escalatedReason) {
@@ -96,7 +96,7 @@ async function settleDecision(desk: Desk, held: HeldRound, { route, activeLease 
     escalatedReason = lost ?? undefined;
   }
   const isDecided = isChoice && escalatedReason === undefined;
-  if (!isDecided) held.settle({ status: "human" }, isChoice ? encodeRoundResult({ ...c, effective_result: "ESCALATE_HUMAN", ...(escalatedReason ? { escalated_reason: escalatedReason } : {}) }) : undefined);
+  if (!isDecided) held.escalate(isChoice ? encodeRoundResult({ ...c, effective_result: "ESCALATE_HUMAN", ...(escalatedReason ? { escalated_reason: escalatedReason } : {}) }) : undefined);
   await held.badge(isDecided ? "clear" : "human");
   return { isDecided, escalatedReason };
 }

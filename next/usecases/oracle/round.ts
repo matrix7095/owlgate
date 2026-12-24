@@ -31,22 +31,35 @@ export interface OracleRoundRequest {
 type Outcome = "clear" | "human";
 interface Claim { readonly store: SqliteV1Store; readonly running: CaseRecord; readonly badge: (outcome: Outcome, about?: CaseRecord) => Promise<void> }
 
-/** An answered round that this process still owns. Its worker is gone, and its icon stays until `badge` is called. */
-export class HeldRound {
+/** An answered round that this process still owns. Its worker is gone, and its icon stays until `badge` is called. How it may end depends on the subclass. */
+abstract class Held {
   readonly kind = "held";
-  #expected: CaseRecord;
-  constructor(private readonly claim: Claim, private readonly record: CaseRecord, readonly round: RoundRecord, readonly conclusion: OracleConclusion, readonly recoveredFrom: string | undefined) {
-    this.#expected = claim.running;
+  protected expected: CaseRecord;
+  constructor(protected readonly claim: Claim, protected readonly record: CaseRecord, readonly round: RoundRecord, readonly conclusion: OracleConclusion, readonly recoveredFrom: string | undefined) {
+    this.expected = claim.running;
   }
+  /** `about` names another case that the icon is about from now on. */
+  badge(outcome: Outcome, about?: CaseRecord): Promise<void> { return this.claim.badge(outcome, about); }
 
   /** Writes the end of the case, unless another process owns the case by now. Without a `result` the round keeps the conclusion as Oracle gave it. */
-  settle(next: Partial<CaseRecord>, result?: string, findings?: readonly FindingRecord[]): boolean {
+  protected commit(next: Partial<CaseRecord>, result?: string, findings?: readonly FindingRecord[]): boolean {
     const at = new Date().toISOString();
     return this.claim.store.commitCase({
-      expected: this.#expected, next: { ...this.record, ...next, updatedAt: at },
+      expected: this.expected, next: { ...this.record, ...next, updatedAt: at },
       ...(result === undefined ? {} : { round: { ...this.round, endedAt: at, result } }), ...(findings ? { findings } : {}),
     });
   }
+}
+
+/** A plan or an arbitration. */
+export class HeldRound extends Held {
+  settle(next: Partial<CaseRecord>, result?: string, findings?: readonly FindingRecord[]): boolean { return this.commit(next, result, findings); }
+}
+
+/** A choice made for the owner. It counts only through `decide`, so nothing else can mark the case as decided. */
+export class HeldDecision extends Held {
+  /** Leaves the choice to the owner. */
+  escalate(result?: string): boolean { return this.commit({ status: "human" }, result); }
   /** Lets Oracle's choice stand for the owner's, in one transaction with the check that Oracle still may decide (ADR-0022). Returns why it may not. The case then waits for the owner. */
   decide(decision: Omit<DelegationDecisionRecord, "caseId" | "reviewStatus" | "reviewedAt" | "createdAt">): string | null {
     const nowIso = new Date().toISOString(), { record } = this;
@@ -54,14 +67,14 @@ export class HeldRound {
       leaseId: decision.leaseId, nowIso, caseRecord: record, decisionRecord: { ...decision, caseId: record.caseId, reviewStatus: "pending", reviewedAt: null, createdAt: nowIso },
     });
     if (settled.settled) return null;
-    this.#expected = { ...record, status: "human", updatedAt: nowIso };
+    this.expected = { ...record, status: "human", updatedAt: nowIso };
     return settled.reason;
   }
-  /** `about` names another case that the icon is about from now on. */
-  badge(outcome: Outcome, about?: CaseRecord): Promise<void> { return this.claim.badge(outcome, about); }
 }
+type Settlement<H extends Held> = new (...args: ConstructorParameters<typeof HeldRound>) => H;
 
-export async function runOracleRound(desk: Desk, request: OracleRoundRequest): Promise<HeldRound | Refusal> {
+/** `settlement` says how the answered round may end. */
+export async function runOracleRound<H extends Held>(desk: Desk, request: OracleRoundRequest, settlement: Settlement<H>): Promise<H | Refusal> {
   const { record, pick } = request, { caseId, round } = record, stage = record.kind === "review" ? "plan" : record.kind;
   desk.progress(`Oracle ${stage} round ${round} · ${pick.agent}/${pick.model}`);
   desk.progress(trackingLine(caseId));
@@ -74,7 +87,7 @@ export async function runOracleRound(desk: Desk, request: OracleRoundRequest): P
     request.onOwned?.();
     const session = await askOracle(desk, request, claim.running, formatWorkerTerminalTitle(stage, round));
     if (!session.ok) return await recordFailure(desk, request, owned, session);
-    const held = await recordAnswer(desk, request, owned, session);
+    const held = await recordAnswer(desk, request, owned, session, settlement);
     if (held.kind === "held") isBadgeOpen = false;
     return held;
   } finally {
@@ -104,12 +117,12 @@ function askOracle(desk: Desk, request: OracleRoundRequest, { caseId, round, upd
 }
 
 /** Stores the conclusion before anything else is checked, so that a crash from here on loses nothing. */
-async function recordAnswer(desk: Desk, { record }: OracleRoundRequest, claim: Claim, session: Answered<OracleConclusion>): Promise<HeldRound | Refusal> {
+async function recordAnswer<H extends Held>(desk: Desk, { record }: OracleRoundRequest, claim: Claim, session: Answered<OracleConclusion>, settlement: Settlement<H>): Promise<H | Refusal> {
   const { store, running } = claim, { conclusion, recoveredFrom } = session;
   const round = { ...session.roundRecord, result: encodeRoundResult(conclusion), endedAt: new Date().toISOString() };
   const isOwned = store.commitCase({ expected: running, next: running, round });
   if (!recoveredFrom) await teardownWorker(desk.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
-  if (isOwned) return new HeldRound(claim, record, round, conclusion, recoveredFrom);
+  if (isOwned) return new settlement(claim, record, round, conclusion, recoveredFrom);
   store.closeRound(round, " [superseded]");
   return refuse("CASE_CHANGED", CASE_CHANGED, 2, record.caseId);
 }

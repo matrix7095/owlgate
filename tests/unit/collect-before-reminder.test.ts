@@ -51,6 +51,13 @@ describe("reviewer mail is collected before Orca sends its reminder", () => {
       expect(calls.includes("collect")).toBe(collected === 1);
     });
 
+  it.each<[string, Partial<Mail>]>([["another worker", { dispatchId: "other" }], ["no worker", { dispatchId: undefined }], ["a question", { type: "question" }]] as [string, Partial<Mail>][])(
+    "leaves the mail alone when the history shows it as mail of %s", async (_name, over) => {
+      const { orca, calls } = fakeOrca([own()], [own({ deliveredAt: null, ...over })]);
+      expect(await drainOwnedRunInbox(orca, input)).toBe(0);
+      expect(calls).toEqual(["peek", "inbox"]);
+    });
+
   it.each([[1200, 1], [1300, 0]])("collects only while the check stays under the limit: %i ms", async (ms, collected) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { orca } = fakeOrca([own({ deliveredAt: null })], [own({ deliveredAt: null })], ms);

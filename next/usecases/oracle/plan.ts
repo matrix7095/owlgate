@@ -22,7 +22,7 @@ import type { ReviewRecovery } from "../worker/recovery.js";
 import { chooseOracle, familySentence, pickNotes, type OracleChoice } from "./model.js";
 import { attempt, findReworkedCase, isBasisUnchanged, keepPlanSnapshot, readPlanBasis, wasJudgedInCase, type PlanBasis, type PlanRequest } from "./plan-basis.js";
 import { blockerIds, planAnswerCheck, REOPEN_REASON_REQUIRED, toPriorFinding, weighPlanAnswer, type PlanVerdict, type PriorRounds } from "./plan-verdict.js";
-import { CASE_CHANGED, runOracleRound, type HeldRound } from "./round.js";
+import { CASE_CHANGED, HeldRound, runOracleRound } from "./round.js";
 
 const BASIS_CHANGED = "The project scope, the plan rules, the remote, the branch or the judged commit changed while Oracle was running. Its verdict was not recorded. Run the same command again.";
 const PLAN_FILE_CHANGED = "The plan file changed while Oracle was running. Oracle read the earlier text, so its approval was not recorded. Run the same command again to have the current text judged.";
@@ -132,7 +132,7 @@ function askAboutPlan(desk: Desk, request: PlanRequest, basis: PlanBasis, ready:
     reason: `Oracle plan review (${request.shownPath}, R${round}/${maxRounds})${familySentence(choice)}${pickNotes(choice)}`,
     check: planAnswerCheck(prior.open, { isRework: rework !== null, isLinked, rubrics: rubrics.active }), failureNotes: linksOf(ready),
     onOwned: () => keepPlanSnapshot(desk, caseId, round, basis.text), ...(recovery ? { recovery } : {}),
-  });
+  }, HeldRound);
 }
 
 /** Lets the next run take over the answer of a worker whose caller died. Only for a clean checkout, because nothing else proves what Oracle saw. */

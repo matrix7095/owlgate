@@ -87,7 +87,7 @@ function revertCommits({ record, undo, baseSha }: Rollback): string[] | Manual |
   if (!isCommitAncestor(cwd, baseSha, "HEAD")) return failure("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`, 2);
   const rows = git("log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`).split("\x1e").map((row) => row.trim()).filter(Boolean), count = rows.length;
   if (count === 0) return failure("NOTHING_TO_REVERT", `No commits found in ${base7}..HEAD.`, 2);
-  const named = rows.flatMap((row) => { const [sha = "", trailers = ""] = row.split("\0"); return trailers.split("\x1f").some((v) => v.trim().toLowerCase() === caseId.toLowerCase()) ? [sha] : []; });
+  const named = rows.flatMap((row) => { const [sha, trailers = ""] = row.split("\0"); return isObjectIdPrefix(sha) && trailers.split("\x1f").some((v) => v.trim().toLowerCase() === caseId.toLowerCase()) ? [sha] : []; });
   if (named.length === 0) {
     return manual("missing_attribution_trailer", `None of the ${count} commit(s) in ${base7}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`, { count, baseSha7: base7, caseId });
   }

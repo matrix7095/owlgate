@@ -21,7 +21,7 @@ import { closeCaseTerminals } from "../worker/release.js";
 import { PAUSED } from "../worker/run.js";
 import { arbiterSentence, chooseOracle, pickNotes, type OracleChoice } from "./model.js";
 import { attempt } from "./plan-basis.js";
-import { runOracleRound, type HeldRound } from "./round.js";
+import { HeldRound, runOracleRound } from "./round.js";
 
 /** Oracle rules on the open blockers of a review that the author disputes, or that came back too often. */
 export interface ArbitrationRequest {
@@ -126,7 +126,7 @@ function askForRulings({ desk, record }: DisputedReview, { trigger, timeoutMinut
       template, oracleCaseId, reviewCaseId, baseSha, headSha, diffExcerpt, conclusionPath, ...(retryErrors ? { retryErrors } : {}),
       findings: blockers.map((f) => ({ id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim, dispute: f.dispute })),
     }),
-  });
+  }, HeldRound);
 }
 
 /** The reviewed change without generated files. The base commit says which files are generated, so a change cannot hide its own. */

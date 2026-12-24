@@ -42,7 +42,7 @@ async function collectAll(inbox: Inbox): Promise<number> {
 async function collectBatch({ orca, runId, terminal, isOwned, onForeign }: Inbox): Promise<number> {
   const startedAt = Date.now(), peek = await orca.checkMessages!({ runId, terminal, peek: true });
   if (!peek.ok || peek.messages.length === 0 || !peek.messages.every(isOwned)) return 0;
-  if (!await mayCollect(orca, runId, peek.messages, startedAt)) return 0;
+  if (!await mayCollect({ orca, runId, isOwned }, peek.messages, startedAt)) return 0;
   const { ok, messages } = await orca.checkMessages!({ runId, terminal, peek: false });
   if (!ok) return 0;
   const foreign = messages.filter((m) => !isOwned(m)).map((m) => m.id);
@@ -52,11 +52,11 @@ async function collectBatch({ orca, runId, terminal, isOwned, onForeign }: Inbox
 }
 
 /** False when Orca has announced one of the messages, or may do so any moment: the caller is then told to read it, so it must stay. */
-async function mayCollect(orca: OrcaPort, runId: string, messages: readonly OrcaInboxMessage[], startedAt: number): Promise<boolean> {
+async function mayCollect({ orca, runId, isOwned }: Pick<Inbox, "orca" | "runId" | "isOwned">, messages: readonly OrcaInboxMessage[], startedAt: number): Promise<boolean> {
   const timed = messages.every((m) => m.deliveredAt !== undefined);
   if (!timed && !orca.readInbox) return true;
   const history = timed ? messages : await orca.readInbox(`run:${runId}`);
-  const undelivered = new Set(history.filter((m) => m.deliveredAt === null).map((m) => m.id));
+  const undelivered = new Set(history.filter((m) => m.deliveredAt === null && isOwned(m)).map((m) => m.id));
   return Date.now() - startedAt < MAX_CHECK_BEFORE_COLLECT_MS && messages.every((m) => undelivered.has(m.id));
 }
 
