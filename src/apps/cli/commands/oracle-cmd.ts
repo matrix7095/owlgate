@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { CliOutput, OracleConclusion, OraclePlanFinding, OwlGatePolicy } from "../../../contracts/index.js";
-import { formatReviewStatusDescription, OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
+import { formatReviewStatusDescription, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
@@ -42,11 +42,12 @@ import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import type { ReviewRecovery } from "./review-recovery.js";
-import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
+import { arbitrationPublishNote, trackingLine, failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, mergeFindings, parseTimeoutFlag, PAUSED, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
+  writeCommitStatusSafe, type ForgeStatusWriteSummary,
 } from "./review-helpers.js";
 
 const fileHolds = (path: string, text: string): boolean => { try { return readFileSync(path, "utf8") === text; } catch { return false; } };
@@ -223,6 +224,7 @@ export interface ArbitrationRunResult {
   readonly arbitrationsCount: number;
   readonly model?: { readonly agent: string; readonly model: string; readonly family: string; readonly crossFamily: boolean | null };
   readonly message: string;
+  readonly forgeStatus?: ForgeStatusWriteSummary;
 }
 
 export async function runOracleArbitration(input: {
@@ -268,19 +270,20 @@ export async function runOracleArbitration(input: {
     return true;
   };
   const changed = (oracleCaseId = "") => arbErr(2, `Review case "${reviewCase.caseId}" changed during arbitration. The ruling was not applied.`, reviewCase.caseId, oracleCaseId);
-  const setStatus = async (state: CommitStatusState, text: string) => {
-    if (reviewCase.lastReviewedSha && input.store.isCaseUnchanged(expected) && !(state === "success" && isPaused())) {
-      await input.forge.setCommitStatus({ sha: reviewCase.lastReviewedSha, context: OWLGATE_REVIEW_CONTEXT, state, description: formatReviewStatusDescription(text, reviewCase.caseId) }).catch(() => {});
-    }
+  const setStatus = async (state: CommitStatusState, text: string): Promise<ForgeStatusWriteSummary | undefined> => {
+    if (!reviewCase.lastReviewedSha || !input.store.isCaseUnchanged(expected)) return undefined;
+    if (state === "success" && isPaused()) return { written: false, kind: input.forge.kind, state, message: "OwlGate is paused." };
+    return writeCommitStatusSafe(input.forge, reviewCase.lastReviewedSha, state, formatReviewStatusDescription(text, reviewCase.caseId));
   };
 
   if (openFindings.length === 0) {
+    let forgeStatus: ForgeStatusWriteSummary | undefined;
     if (reviewCase.status === "block") {
       if (!settleReviewCase("pass", new Date().toISOString())) return changed();
       await closeCaseTerminals(input.store, input.orca, reviewCase.caseId);
-      await setStatus("success", "No open blockers remaining; review passed");
+      forgeStatus = await setStatus("success", "No open blockers remaining; review passed");
     }
-    return { exitCode: 0, oracleCaseId: "", reviewCaseId: reviewCase.caseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining." };
+    return { ...(forgeStatus ? { forgeStatus } : {}), exitCode: 0, oracleCaseId: "", reviewCaseId: reviewCase.caseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining." };
   }
 
   const loadedPolicy = loadPolicy(input.repoRoot, input.env ? { env: input.env } : undefined);
@@ -391,9 +394,9 @@ export async function runOracleArbitration(input: {
     outcome: spec.status === "human" ? "human" : "clear", round: reviewCase.round,
   }).catch(() => {});
   if (spec.close) await closeCaseTerminals(input.store, input.orca, reviewCase.caseId);
-  await setStatus(spec.forge, spec.desc);
+  const forgeStatus = await setStatus(spec.forge, spec.desc);
   return {
-    exitCode: spec.exitCode, oracleCaseId, reviewCaseId: reviewCase.caseId, outcome: spec.outcome, rulings,
+    ...(forgeStatus ? { forgeStatus } : {}), exitCode: spec.exitCode, oracleCaseId, reviewCaseId: reviewCase.caseId, outcome: spec.outcome, rulings,
     arbitrationsCount: step.nextState.arbitrations,
     model: { agent: pick.agent, model: pick.model, family: pick.family, crossFamily: pick.crossFamily }, message: spec.message,
   };
@@ -979,7 +982,7 @@ export async function handleOracle(
     await flushRecoveredOrphans();
     const arb = await runManualArbitration(target!, repoRoot, arbStore, orca, isFake, ctx, explicitFrom, fromTerminal, timeoutOverride, progress);
     if (arb.outcome === "error") return failOracle("oracle arbitrate", "ARBITRATION_ERROR", arb.message, arb.exitCode);
-    return { exitCode: arb.exitCode, output: okOutput("oracle arbitrate", { ...arb }).output, plainText: `owlgate oracle arbitrate: ${arb.outcome} — ${arb.message}\n` };
+    return { exitCode: arb.exitCode, output: okOutput("oracle arbitrate", { ...arb }).output, plainText: `owlgate oracle arbitrate: ${arb.outcome} — ${arb.message}${arbitrationPublishNote(arb)}\n` };
   } finally {
     await flushRecoveredOrphans().catch(() => {});
     lazyStore?.close();

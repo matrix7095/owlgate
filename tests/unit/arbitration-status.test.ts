@@ -1,0 +1,137 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
+import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
+import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
+
+// A PASS that Oracle arbitration reaches before the commit is pushed cannot be written to GitHub (422).
+// The command must say so, like every other PASS does, and point to a command that publishes it later.
+
+const cleanups: string[] = [];
+afterEach(() => {
+  for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function setup(arbitrateAfter: number) {
+  const repo = mkdtempSync(join(tmpdir(), "owlgate-arb-status-repo-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "owlgate-arb-status-state-"));
+  cleanups.push(repo, stateDir);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  git("config", "commit.gpgsign", "false");
+  mkdirSync(join(repo, ".owlgate"), { recursive: true });
+  writeFileSync(join(repo, ".owlgate", "policy.yaml"), [
+    "version: 1",
+    "roles:",
+    "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: xhigh }]",
+    "  reviewer: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
+    "review:",
+    `  arbitrate_after: ${arbitrateAfter}`,
+    "  max_rounds: 6",
+    "rules:",
+    "  - default:",
+    "    then: { action: review }",
+  ].join("\n") + "\n", "utf8");
+  writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+  git("add", ".");
+  git("commit", "-q", "-m", "base");
+  git("checkout", "-q", "-b", "feat/arb-status");
+  writeFileSync(join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+  git("commit", "-q", "-am", "change");
+
+  // Before the push GitHub does not know the commit, so every status write fails.
+  const forge = { pushed: false, statuses: [] as CommitStatusInput[] };
+  const fakeForge: ForgePort = {
+    kind: "github",
+    setCommitStatus: async (s) => {
+      forge.statuses.push(s);
+      return forge.pushed ? { ok: true } : { ok: false, message: "No commit found for SHA" };
+    },
+    getPullRequest: async () => null,
+  };
+  const starts: OrcaWorkerStartRequest[] = [];
+  const fakeOrca: Partial<OrcaPort> = {
+    listInstalledAgents: async () => [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }],
+    listModels: async (a) => a === "claude"
+      ? [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }]
+      : [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+    listAgents: async () => [{ agent: "claude", state: "working" }],
+    showTerminal: async (h) => ({ handle: h, status: "running" }),
+    closeTerminal: async (h) => ({ ok: true, handle: h }),
+    sendMessage: async () => ({ ok: true, messageId: "msg_1" }),
+    workerStart: async (req) => {
+      starts.push(req);
+      const spec = readFileSync(req.specPath, "utf8");
+      const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+      const answer = spec.includes("Review Task Metadata")
+        ? { verdict: "BLOCK", head_sha: git("rev-parse", "HEAD"), summary: "Blocker found", resolved_prior_ids: [], findings: [{
+            id: "F1", severity: "blocker", file: "app.ts", line: 1, claim: "Suspected bug", evidence: "Line 1", repro: null,
+            acceptance_criteria: "Fix the suspected bug in app.ts.", prior_id: null }] }
+        : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "False positive" }] };
+      writeFileSync(conclusionPath, JSON.stringify(answer), "utf8");
+      return {
+        status: "ready", recoverableStartUnknown: false, runId: req.runId ?? `run_${starts.length}`, taskId: `task_${starts.length}`,
+        dispatchId: `d_${starts.length}`, terminal: req.terminal ?? `term_${starts.length}`, state: "ready", keptOpen: true, notes: [],
+      };
+    },
+    workerRead: async (req) => ({ ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] }),
+  };
+  const ctx = {
+    cwd: repo, env: { OWLGATE_GLOBAL_POLICY_PATH: join(stateDir, "global-policy.yaml") },
+    v1DbPath: join(stateDir, "owlgate.v1.sqlite"), stateDir, pollIntervalMs: 5, orca: fakeOrca, forge: fakeForge,
+  };
+  return { ctx, forge, starts };
+}
+
+const NOT_PUBLISHED = "Commit status not published.";
+
+describe("a PASS reached by Oracle arbitration reports its commit status", () => {
+  it("says so when review's own arbitration cannot publish, and a plain review publishes it without a new review", async () => {
+    const { ctx, forge, starts } = setup(1);
+    const res = await runCli(["review"], ctx);
+    expect(res.exitCode).toBe(0);
+    const text = formatCliStdout(res);
+    expect(text).toContain("Passed via Oracle arbitration");
+    expect(text).toContain(NOT_PUBLISHED);
+    expect(text).toContain("`owlgate review`");
+    expect(text).not.toContain("--sync-only");
+
+    forge.pushed = true;
+    const startsBefore = starts.length;
+    const again = await runCli(["review", "--json"], ctx);
+    expect(again.exitCode).toBe(0);
+    expect(again.output.data?.["forgeStatus"]).toEqual(expect.objectContaining({ written: true, state: "success" }));
+    expect(starts.length).toBe(startsBefore);
+  });
+
+  it("returns forgeStatus in review --json", async () => {
+    const { ctx } = setup(1);
+    const res = await runCli(["review", "--json"], ctx);
+    expect(res.exitCode).toBe(0);
+    expect(res.output.data?.["overruledByOracle"]).toBe(true);
+    expect(res.output.data?.["forgeStatus"]).toEqual(expect.objectContaining({ written: false, state: "success" }));
+  });
+
+  it("says so after oracle arbitrate and dispute --arbitrate", async () => {
+    const manual = setup(5);
+    const blocked = await runCli(["review", "--json"], manual.ctx);
+    expect(blocked.exitCode).toBe(1);
+    const arb = await runCli(["oracle", "arbitrate", String(blocked.output.data?.["caseId"])], manual.ctx);
+    expect(arb.exitCode).toBe(0);
+    expect(formatCliStdout(arb)).toContain(NOT_PUBLISHED);
+
+    const disputed = setup(5);
+    const blocked2 = await runCli(["review", "--json"], disputed.ctx);
+    expect(blocked2.exitCode).toBe(1);
+    const dispute = await runCli(["dispute", String(blocked2.output.data?.["caseId"]), "F1", "--reason", "By design", "--arbitrate", "--json"], disputed.ctx);
+    expect(dispute.exitCode).toBe(0);
+    const arbitration = dispute.output.data?.["arbitration"] as Record<string, unknown> | undefined;
+    expect(arbitration?.["outcome"]).toBe("pass_by_arbitration");
+    expect(arbitration?.["forgeStatus"]).toEqual(expect.objectContaining({ written: false, state: "success" }));
+  });
+});
