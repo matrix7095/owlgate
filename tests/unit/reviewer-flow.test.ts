@@ -2777,8 +2777,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         commitTracked(dir, "fix F1");
 
         phase = "r2_fail";
+        // The budget starts before the worker does. 30 ms was sometimes used up before the start on a busy runner,
+        // and then no reviewer existed to stop. 3 s still times out, because the fake reviewer never finishes.
         const r2FailArgs =
-          failMode === "timeout" ? ["review", "--timeout", "0.0005", "--json"] : ["review", "--json"];
+          failMode === "timeout" ? ["review", "--timeout", "0.05", "--json"] : ["review", "--json"];
         const r2Fail = await runCli(r2FailArgs, ctx);
         expect(r2Fail.exitCode).toBe(10);
         expect(r2Fail.output.error?.code).toBe(failMode === "timeout" ? "REVIEW_TIMEOUT" : "ORCA_DISPATCH_FAILED");
