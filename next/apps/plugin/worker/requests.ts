@@ -116,7 +116,6 @@ async function switchUpdates({ state, shim, board, reader, syncsHosts }: Updates
   else shim.cancel();
   log.add({ level: "info", event: "v1.cliAutoUpdate.set", hostId, detail: `enabled=${isOn}` });
   const snapshot = board.repost(hostId);
-  // The new state of the host decides whether its CLI is updated now.
   if (isOn && syncsHosts && hostId !== "local") void reader.read({ hostId, force: true, isProbe: true }).catch(() => {});
   return { ok: true, message: isOn ? m.worker_cli_auto_update_on({}, lo) : m.worker_cli_auto_update_off({}, lo), ...(snapshot ? { snapshot } : {}) };
 }

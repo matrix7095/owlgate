@@ -80,7 +80,6 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     activateSyncTerminals();
     const { v1DbPath, now, env } = deps, { storage } = orca;
 
-    // What the worker remembers.
     const session = new WorkerSession(storage), log = new DiagnosticsLog(orca, now), backoff = new BackoffTable(now);
     let stored: Promise<void> | undefined;
     const whenRead = () => stored ??= readStored();
@@ -99,7 +98,6 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
       index.readStored(indexRows);
     };
 
-    // The hosts, and what they answer.
     const directory = new HostDirectory(deps.discoverHosts);
     const listModels = deps.listModels ?? ((envName) => listModelsViaOrca(envName, undefined, undefined, { hostApi: orca.host, envId: envName && directory.envId(envName), runtimeId: envName && directory.runtimeId(envName) }));
     const models = new ModelCatalogs({ queue, log, now, ask: async (envName) => {
@@ -121,7 +119,6 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     const quotas: HostQuotas = new HostQuotas(now, clients, tests), guidance: HostGuidance = new HostGuidance({ queue, now, whenRead, clients });
     const locator = new WorkspaceLocator({ orca, session, directory, index, log, whenRead, listWorktrees: (envName, force) => clients.worktrees(envName, force), exists: deps.existsSync });
 
-    // The state that the panel shows, and the changes that the owner makes.
     const board = new SnapshotBoard({ orca, session, snapshots, policies, directory, updates, log, now, modelsOf: (hostId) => models.summary(hostId), isPolicyWriting: (...place) => editor.isWriting(...place) });
     const reader = new SnapshotReader({
       orca, session, directory, locator, snapshots, policies, board, backoff, log, now, v1DbPath, whenRead, remoteOps: () => clients.remoteOps(), isPolicyWriting: (...place) => editor.isWriting(...place),
@@ -143,7 +140,6 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
       else if (deps.autoSyncCli) cli.consider(snap, isReachable);
     });
 
-    // What Orca and the panel send.
     const disposables: Array<{ dispose(): void }> = [], track = (given: unknown) => { if (isDisposable(given)) disposables.push(given); };
     const terminals = new LiveTerminals(), events = new OrcaEvents({ orca, session, index, locator, terminals, snapshots, reader, live, log, now, agentWaitMs: deps.agentDebounceMs });
     const navigator = new Navigator({ orca, session, locator, terminals, clients, reader, board, log, now, jumpByCli: deps.jumpPairedEnv }), report = new DiagnosticsReport({ log, snapshots, backoff, copy: deps.copyToClipboard, logsDir: deps.exportLogsDir });
@@ -163,7 +159,6 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
       queue.close();
     });
 
-    // The first reads. Nothing waits for them, and each failure shows itself at the next request.
     const whenShown = session.readStored(), inBackground = (work: () => Promise<void>) => void work().catch((err: unknown) => log.add({ level: "warn", event: "worker.start", hostId: "local", detail: err instanceof Error ? err.message : String(err) }));
     void locator.refresh();
     inBackground(async () => {

@@ -6,8 +6,8 @@ import type { ModelOptionView } from "../hosts/types.js";
 import type { V1ModelsListResponse } from "../views/replies.js";
 import type { ModelCatalogSummaryView } from "../views/snapshot.js";
 import type { DiagnosticsLog } from "./diagnostics-log.js";
-import { type AnswerRequest, answerFrom } from "./host-answers.js";
-import { type CacheRead, HostCache } from "./host-cache.js";
+import { answerKnown, type AnswerRequest } from "./host-answers.js";
+import { HostCache } from "./host-cache.js";
 import type { PersistQueue } from "./persist-queue.js";
 import { MAX_PERSISTED_HOSTS, STORAGE } from "./storage-keys.js";
 
@@ -21,27 +21,21 @@ export class ModelCatalogs {
     this.cache = new HostCache(TTL_MS, parts.now, () => parts.queue.add(STORAGE.model, () => this.toStored()));
   }
 
-  list(request: AnswerRequest): Promise<V1ModelsListResponse> {
-    const { hostId } = request, { log, now } = this.parts, describe = (value: ModelCatalog) => ({ ok: value.models.length > 0 || !value.error, hostId, ...value });
-    return answerFrom(this.cache, request, {
-      describe, unknown: { ok: true, hostId, models: [] },
-      ask: async () => {
-        const startedAt = now(), store = await this.read(hostId), { models, warnings, error } = store.value;
-        log.add({ level: warnings?.length ? "warn" : "info", event: "v1.models.list", hostId, durationMs: now() - startedAt, detail: `models=${models.length}${error ? ` warnings=${error}` : ""}` });
-        return { reply: describe(store.value), store };
-      },
-    });
+  async list(request: AnswerRequest): Promise<V1ModelsListResponse> {
+    const { hostId, force } = request, describe = (value: ModelCatalog) => ({ ok: value.models.length > 0 || !value.error, hostId, ...value });
+    return answerKnown(this.cache, request, { describe, unknown: { ok: true, hostId, models: [] } }) ?? describe((await this.read(hostId, force)).value);
   }
   /** The models that a host names now. Those that are only remembered are left out, because they may not be usable. */
-  async ask(hostId: string): Promise<readonly ModelOptionView[]> {
-    const { value, ttlMs, named } = await this.read(hostId);
-    this.cache.put(hostId, value, ttlMs);
-    return named;
-  }
-  private async read(hostId: string): Promise<Required<NonNullable<CacheRead<ModelCatalog, never>["store"]>> & { readonly named: readonly ModelOptionView[] }> {
-    const answer = await this.parts.ask(envNameOf(hostId)), { warnings, error, models } = mergeModelCatalogWithCache(this.cache.peek(hostId)?.value.models ?? [], answer);
-    const value = { models, ...(warnings?.length ? { warnings } : {}), ...(error ? { error } : {}) }, isWarned = hasWarning(value);
-    return { value, named: answer.models, ttlMs: models.length === 0 ? (isWarned ? 0 : EMPTY_TTL_MS) : isWarned ? WARNED_TTL_MS : TTL_MS };
+  async ask(hostId: string): Promise<readonly ModelOptionView[]> { return (await this.read(hostId, false)).named; }
+  /** Both ways to ask share this read, so that a slow one cannot replace the answer of a later, forced one. */
+  private read(hostId: string, force: boolean): Promise<{ readonly value: ModelCatalog; readonly named: readonly ModelOptionView[] }> {
+    const { ask, log, now } = this.parts;
+    return this.cache.read(hostId, force, async () => {
+      const startedAt = now(), answer = await ask(envNameOf(hostId)), { warnings, error, models } = mergeModelCatalogWithCache(this.cache.peek(hostId)?.value.models ?? [], answer);
+      const value = { models, ...(warnings?.length ? { warnings } : {}), ...(error ? { error } : {}) }, isWarned = hasWarning(value);
+      log.add({ level: warnings?.length ? "warn" : "info", event: "v1.models.list", hostId, durationMs: now() - startedAt, detail: `models=${models.length}${error ? ` warnings=${error}` : ""}` });
+      return { reply: { value, named: answer.models }, store: { value, ttlMs: models.length === 0 ? (isWarned ? 0 : EMPTY_TTL_MS) : isWarned ? WARNED_TTL_MS : TTL_MS } };
+    });
   }
 
   /** Undefined unless every agent has told its models, not long ago. */

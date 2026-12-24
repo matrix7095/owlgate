@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { KnownPolicies } from "../../next/apps/plugin/policy/known.js";
 import { emptyPolicySummary } from "../../next/apps/plugin/policy/summary.js";
 import type { PolicyTests } from "../../next/apps/plugin/policy/tests.js";
 import { type PolicyEdit, SaveLane, type Written } from "../../next/apps/plugin/policy/save-lane.js";
 import type { SnapshotBoard } from "../../next/apps/plugin/snapshots/board.js";
+import { CliUpdater } from "../../next/apps/plugin/updates/cli-updater.js";
+import { UpdateState } from "../../next/apps/plugin/updates/state.js";
 import type { V1PanelSnapshot } from "../../next/apps/plugin/views/snapshot.js";
 import { LatestWins } from "../../next/apps/plugin/worker/latest-wins.js";
+import { ModelCatalogs } from "../../next/apps/plugin/worker/model-catalogs.js";
 import type { PersistQueue } from "../../next/apps/plugin/worker/persist-queue.js";
 import { PolicyCache } from "../../next/apps/plugin/worker/policy-cache.js";
 import { SnapshotCache } from "../../next/apps/plugin/worker/snapshot-cache.js";
@@ -53,11 +57,58 @@ describe("LatestWins", () => {
     expect(answers.map(({ by }) => by)).toEqual(["first", "third", "third"]);
   });
 
+  it.each([["fails", () => ({ ok: false })], ["throws", () => { throw new Error("reply lost"); }]])("writes a value again when the write between %s, because it may have taken effect", async (_name, lose) => {
+    const lane = new LatestWins<boolean, { readonly ok: boolean }>((a, b) => a === b), calls: boolean[] = [];
+    let isOn = false, last: Promise<{ readonly ok: boolean }> | undefined;
+    const write = async (value: boolean) => {
+      calls.push(value);
+      isOn = value;
+      if (value) return { ok: true };
+      last = lane.set(true, write);
+      return lose();
+    };
+    await Promise.allSettled([lane.set(true, write), lane.set(false, write)]);
+    expect(await last).toEqual({ ok: true });
+    expect({ calls, isOn }).toEqual({ calls: [true, false, true], isOn: true });
+  });
+
   it("goes on after a write that failed", async () => {
     const lane = new LatestWins<number, { readonly ok: boolean }>((a, b) => a === b);
     const failed = lane.set(1, () => Promise.reject(new Error("offline"))), next = lane.set(1, async () => ({ ok: true }));
     await expect(failed).rejects.toThrow("offline");
     expect(await next).toEqual({ ok: true });
+  });
+});
+
+describe("ModelCatalogs", () => {
+  it("keeps the answer of a forced read when an older question of the policy preview ends later", async () => {
+    const waiting: Array<(names: readonly string[]) => void> = [], model = (name: string) => ({ id: name, agent: "codex", model: name, family: "openai", label: name, efforts: [] });
+    const parts = { queue: { add: () => {} }, log: { add: () => {} }, now: () => 0, ask: () => new Promise((answer) => { waiting.push((names) => answer({ models: names.map(model) })); }) };
+    const models = new ModelCatalogs(parts as unknown as ConstructorParameters<typeof ModelCatalogs>[0]), request = { hostId: "local", force: true, cachedOnly: false };
+    const preview = models.ask("local"), forced = models.list(request);
+    await vi.waitFor(() => expect(waiting).toHaveLength(2));
+    waiting[1]!(["new"]);
+    await forced;
+    waiting[0]!(["old"]);
+    expect((await preview).map(({ id }) => id)).toEqual(["old"]);
+    expect((await models.list({ ...request, force: false })).models.map(({ id }) => id)).toEqual(["new"]);
+  });
+});
+
+describe("CliUpdater", () => {
+  it("forgets an earlier failure when an automatic update succeeds", async () => {
+    const snap = { hostId: "env:G", repoRoot: null, cliVersion: "0.0.1", cliMissing: false, dataStale: false, pipelines: [] } as unknown as V1PanelSnapshot, results = [{ ok: false, error: "timeout" }, { ok: true, message: "done" }, { ok: false, error: "timeout" }];
+    let now = 0;
+    const updates = new UpdateState({ get: async () => null, set: async () => {} } as unknown as ConstructorParameters<typeof UpdateState>[0], () => now, false), idle = { repost: () => undefined, post: () => {}, commit: (value: unknown) => value, describe: (value: unknown) => value };
+    const installCli = vi.fn(async () => results[installCli.mock.calls.length - 1]!), parts = { session: { isDisposed: false, locale: "en", activeHost: "local" }, updates, clients: { for: async () => ({ installCli }) }, reader: { read: async () => ({ ...snap, cliVersion: PLUGIN_VERSION }) }, board: idle, log: { add: () => {} }, now: () => now };
+    const updater = new CliUpdater(parts as unknown as ConstructorParameters<typeof CliUpdater>[0]);
+    await updates.setEnabled(true);
+    for (const count of [1, 2, 3]) {
+      updater.consider(snap, true);
+      await vi.waitFor(() => expect([installCli.mock.calls.length, updates.isInstalling("env:G")]).toEqual([count, false]));
+      now += 86_400_000;
+    }
+    expect(updates.decide("env:G", snap, true)).toEqual({ action: "sync" });
   });
 });
 

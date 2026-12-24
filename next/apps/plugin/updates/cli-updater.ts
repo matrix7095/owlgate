@@ -55,6 +55,7 @@ export class CliUpdater {
     const snap = await read();
     // The owner has another CLI on that host, and it is found first. Trying again would not change that.
     if (isAuto && (isPreserved || isCliOutdated(snap.cliVersion))) updates.fail(hostId, isPreserved ? "SHIM-PRESERVED" : `unmanaged CLI shadowed (v${snap.cliVersion})`, { unmanaged: true });
+    else updates.succeed(hostId);
     updates.setInstalling(hostId, false);
     const snapshot = snap.dataStale ? board.describe(snap) : board.commit(snap);
     if (!isAuto || session.activeHost === hostId) board.post(snapshot);

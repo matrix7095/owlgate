@@ -20,9 +20,13 @@ export class LatestWins<T, R extends { readonly ok: boolean }> {
     for (let next = this.take(); next; next = this.take()) {
       try {
         const result: R = done && this.isSame(done.value, next.value) ? done.result : await next.write(next.value);
-        if (result.ok) done = { value: next.value, result };
+        // A write can take effect and still lose its answer. So after a failure nobody knows how the switch stands.
+        done = result.ok ? { value: next.value, result } : null;
         for (const give of next.answer) give(result);
-      } catch (err) { for (const give of next.fail) give(err); }
+      } catch (err) {
+        done = null;
+        for (const give of next.fail) give(err);
+      }
     }
     this.isRunning = false;
   }

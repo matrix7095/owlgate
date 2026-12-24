@@ -30,7 +30,6 @@ export class UpdateState {
   async setEnabled(isOn: boolean): Promise<void> {
     this.wasSet = true;
     this.isOn = isOn;
-    // The owner wants a new try, or no update at all.
     if (isOn) this.breakers.clear();
     else this.deferred.clear();
     await this.storage.set(STORAGE.cliAutoUpdate, isOn).catch(() => {});
