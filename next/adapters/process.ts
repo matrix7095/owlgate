@@ -77,14 +77,18 @@ function collector(limit: number): { take: (chunk: Buffer) => boolean; text: () 
   };
 }
 
-/** Runs a program to its end and never rejects. After the deadline it gets SIGTERM, and SIGKILL if it stays. */
+/** Runs a program to its end and never rejects. After the deadline it gets SIGTERM, and SIGKILL if it stays. Programs that it started are not waited for. */
 export function runAsync(file: string, args: readonly string[], options: AsyncRunOptions): Promise<ProcessOutcome> {
   const { timeoutMs, cwd, env, input, signal, maxOutputBytes = MAX_OUTPUT_BYTES, killGraceMs = KILL_GRACE_MS } = options;
   return new Promise((resolve) => {
     const out = collector(maxOutputBytes), err = collector(maxOutputBytes);
-    let timedOut = false, overflowed = false, killTimer: NodeJS.Timeout | undefined;
+    let timedOut = false, overflowed = false, isStopping = false, killTimer: NodeJS.Timeout | undefined;
     const child = spawn(file, [...args], { cwd, env, signal, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    // A program that the child started can hold the output open after the child is gone. "close" would then wait for that program.
+    const dropOutput = () => { child.stdout.destroy(); child.stderr.destroy(); };
     const stop = () => {
+      isStopping = true;
+      if (child.exitCode !== null || child.signalCode !== null) return dropOutput();
       child.kill("SIGTERM");
       killTimer ??= setTimeout(() => child.kill("SIGKILL"), killGraceMs).unref();
     };
@@ -105,6 +109,7 @@ export function runAsync(file: string, args: readonly string[], options: AsyncRu
       if (child.pid !== undefined) stop(); // An aborted program can ignore the signal that Node sent.
       finish({ stdout: out.text(), stderr: err.text(), exitCode: e.code ?? 1, signal: null, timedOut, startError: e.message });
     });
+    child.on("exit", () => { if (isStopping) dropOutput(); });
     child.on("close", (code, killedBy) => {
       clearTimeout(killTimer);
       finish(overflowed
