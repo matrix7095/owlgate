@@ -1,17 +1,20 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseNumstatZ } from "../../kernel/git-output.js";
+import { parseNamesZ, parseNumstatZ, parseStatusZ } from "../../kernel/git-output.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
 import { resolveHeadSha } from "./refs.js";
-import { runGitRaw } from "./run.js";
+import { runGitRaw, tryRunGit } from "./run.js";
 
 /** What a checkout holds beyond its last commit. */
+
+/** Never lets Git refresh the index while it looks: another process may be using it. */
+export const hasLocalChanges = (repoRoot: string): boolean => runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim().length > 0;
 
 /** True when HEAD moved or the worktree has changes, or when neither can be read. `headOnly` skips the slow `git status` scan. */
 export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string, opts: { readonly headOnly?: boolean } = {}): boolean {
   try {
     if (resolveHeadSha(repoRoot) !== expectedHeadSha) return true;
-    return !opts.headOnly && runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim().length > 0;
+    return !opts.headOnly && hasLocalChanges(repoRoot);
   } catch { return true; }
 }
 
@@ -33,21 +36,32 @@ function diffTracked(repoRoot: string, options: readonly string[]): string {
 }
 
 function listUntracked(repoRoot: string): readonly string[] {
-  try { return runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean); }
+  try { return parseNamesZ(runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])); }
   catch { return []; }
 }
 
-export function collectDirtyFileStats(repoRoot: string): readonly ChangedFileStat[] {
+export const collectDirtyFileStats = (repoRoot: string): readonly ChangedFileStat[] => sumByPath(repoRoot, diffTracked(repoRoot, ["--numstat"]), listUntracked(repoRoot));
+
+/** The same, but throws when Git cannot tell, for a caller that must not show a wrong number. */
+export function readDirtyFileStats(repoRoot: string): readonly ChangedFileStat[] {
+  const against = tryRunGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]) === null ? "--cached" : "HEAD";
+  return sumByPath(repoRoot, runGitRaw(repoRoot, ["diff", "-z", "--numstat", against]), parseNamesZ(runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])));
+}
+
+function sumByPath(repoRoot: string, numstat: string, untracked: readonly string[]): readonly ChangedFileStat[] {
   const stats = new Map<string, ChangedFileStat>();
-  for (const { path, added, deleted } of parseNumstatZ(diffTracked(repoRoot, ["--numstat"]))) {
+  for (const { path, added, deleted } of parseNumstatZ(numstat)) {
     const before = stats.get(path);
     stats.set(path, { path, added: (before?.added ?? 0) + added, deleted: (before?.deleted ?? 0) + deleted });
   }
-  for (const path of listUntracked(repoRoot)) {
-    if (!stats.has(path)) stats.set(path, { path, added: countFileLines(join(repoRoot, path)), deleted: 0 });
-  }
+  for (const path of untracked) if (!stats.has(path)) stats.set(path, { path, added: countFileLines(join(repoRoot, path)), deleted: 0 });
   return [...stats.values()];
 }
 
 export const collectDirtySurvivingPaths = (repoRoot: string): readonly string[] =>
   [...new Set([...diffTracked(repoRoot, ["--name-only", "--diff-filter=ACMRT"]).split("\0").filter(Boolean), ...listUntracked(repoRoot)])];
+
+/** Every path with local edits, each file of a new folder included, so that a folder of Markdown is seen as Markdown. Null when Git cannot tell. */
+export function listDirtyPaths(repoRoot: string): readonly string[] | null {
+  try { return parseStatusZ(runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])).map((row) => row.path); } catch { return null; }
+}

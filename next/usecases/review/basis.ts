@@ -1,7 +1,7 @@
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules } from "../../adapters/fs/policy.js";
 import { collectRangeChangedFiles } from "../../adapters/git/diff.js";
-import { isCommitAncestor, resolveHeadSha, runGitRaw } from "../../adapters/git/index.js";
+import { hasLocalChanges, isCommitAncestor, resolveHeadSha } from "../../adapters/git/index.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import { decide, resolveReviewConfig, type PolicyInput } from "../../kernel/policy.js";
 import { assessRisk, type L2RuleSet, type RiskAssessment } from "../../kernel/risk.js";
@@ -39,7 +39,7 @@ export async function readReviewBasis(desk: ReviewDesk, request: ReviewRequest) 
   const { headSha, gate } = start;
   if (request.isSyncOnly && !ledger.exists()) return syncMiss("no_history");
   if (ledger.isPaused()) return refuseReview("PAUSED", "OwlGate dispatches are paused.");
-  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return refuseReview("DIRTY_WORKTREE", "Working tree is not clean.");
+  if (hasLocalChanges(repoRoot)) return refuseReview("DIRTY_WORKTREE", "Working tree is not clean.");
   const range = await resolveRange(desk, request, headSha, gate);
   if ("kind" in range) return range;
   const loaded = loadPolicyForRef(repoRoot, headSha, envOption(desk));

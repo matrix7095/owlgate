@@ -5,8 +5,8 @@ import { parseRepoSlugFromUrl, resolveCurrentBranch, resolveOriginUrl, resolvePr
 export interface RepoContext { readonly repoRoot: string; readonly worktreePath: string; readonly repo: string; readonly branch: string }
 type NotARepo = { readonly ok: false; readonly message: string };
 
-const describeRepo = (repoRoot: string): RepoContext => ({
-  repoRoot, worktreePath: normalizeWorktreePath(repoRoot), branch: resolveCurrentBranch(repoRoot),
+export const describeRepo = (repoRoot: string, branch?: string): RepoContext => ({
+  repoRoot, worktreePath: normalizeWorktreePath(repoRoot), branch: branch ?? resolveCurrentBranch(repoRoot),
   repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
 });
 

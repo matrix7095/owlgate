@@ -7,5 +7,5 @@ export * from "./objects.js";
 export * from "./origin.js";
 export * from "./pre-push-hook.js";
 export * from "./refs.js";
-export { resolveDefaultGitTimeoutMs, runGit, runGitRaw } from "./run.js";
+export { resolveDefaultGitTimeoutMs, runGit, runGitRaw, tryRunGit } from "./run.js";
 export * from "./tree-files.js";

@@ -18,6 +18,8 @@ export const buildMissingPlanReminderText = (branch: string | null): string =>
 export const buildUnreviewedCommitsReminderText = (branch: string | null, headSha7: string): string =>
   `[OwlGate Reminder] ${branch ? `Branch \`${branch}\` ` : ""}HEAD \`${headSha7}\` has no passing \`owlgate review\` record; run \`owlgate review\` before pushing or opening a PR.`;
 
+export const PLAN_CONFIRMATION_NOTE = "Plan confirmation is on (oracle.confirm_plans): before any edit, even a small one, write a plan, run `owlgate oracle plan`, show the owner the result and stop until the owner approves. When Oracle approves, `oracle plan` returns CONFIRM (exit 3): show the owner the plan and stop.";
+
 export function formatHookRemindOutput(client: GuidanceClient, event: GuidanceEvent, text: string | null): string {
   if (!text?.trim()) return "{}\n";
   switch (client) {

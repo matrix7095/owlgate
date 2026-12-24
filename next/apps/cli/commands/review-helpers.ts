@@ -1,5 +1,3 @@
-import { loadPolicy, parsePolicyOverlayFile } from "../../../adapters/fs/policy.js";
-import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { OrcaWorkerStartRequest, OrcaWorkerStartResult } from "../../../ports/orca.js";
 import type { RoundRecord } from "../../../ports/store.js";
@@ -20,6 +18,7 @@ export { resolveForgeSafe, writeCommitStatusSafe, type ForgeStatusWriteSummary }
 export { countDecidedArbitrations, makeCaseRecord, makeRoundRecord } from "../../../usecases/records.js";
 export { notAGitRepoMessage, resolveRepoContext, tryResolveRepoContext, tryResolveRepoRoot } from "../../../usecases/repo.js";
 export { resolveOrcaPort } from "../../../usecases/runtime.js";
+export { detectRedundantRepoKeys } from "../../../usecases/setup.js";
 export { drainOwnedRunInbox, watchCompletion } from "../../../usecases/worker/mail.js";
 export { pollWorkerUntilDone, type PollWorkerOutcome } from "../../../usecases/worker/poll.js";
 export { closeCaseTerminals, collectTerminalDispatchIds, stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker } from "../../../usecases/worker/release.js";
@@ -62,13 +61,4 @@ export function parseTimeoutFlag(raw: string | boolean | undefined): { readonly 
   if (typeof raw !== "string") return { ok: false, message: "Flag --timeout requires a positive number of minutes." };
   const minutes = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
   return Number.isFinite(minutes) && minutes > 0 ? { ok: true, minutes } : { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
-}
-
-export function detectRedundantRepoKeys(
-  repoRoot: string, layers: { readonly global?: string | null | undefined; readonly repo?: string | null | undefined }, env?: NodeJS.ProcessEnv,
-): string[] {
-  if (!layers.repo) return [];
-  const repoOverlay = parsePolicyOverlayFile(layers.repo, "repo");
-  const lower = loadPolicy(repoRoot, { ...(env ? { env } : {}), globalPolicyPath: layers.global ?? null, repoPolicyOverride: null });
-  return repoOverlay.ok && lower.ok ? findRedundantRepoOverrides(repoOverlay.overlay, lower.policy) : [];
 }

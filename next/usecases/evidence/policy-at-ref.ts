@@ -5,7 +5,7 @@ import {
   EMBEDDED_DEFAULT_POLICY_PATH, getEmbeddedDefaultPolicyRaw, loadPolicy, POLICY_REL_PATH, resolvePolicyForHook,
   type HookPolicyResolution, type LoadPolicyOptions, type PolicyFieldIssue, type PolicyLayerRawOverride, type PolicyLoadResult,
 } from "../../adapters/fs/policy.js";
-import { getMergeBase, openTree, readGitFileAtRef, resolveDefaultBranchAndTarget, runGit, runGitRaw, type TreeFiles } from "../../adapters/git/index.js";
+import { getMergeBase, openTree, readGitFileAtRef, hasLocalChanges, resolveDefaultBranchAndTarget, runGit, type TreeFiles } from "../../adapters/git/index.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { PolicyRelaxationInput } from "../../kernel/risk.js";
 
@@ -111,7 +111,7 @@ function readWorkingL2Rules(repoRoot: string): string | null {
 /** What a review of the current state would compare: local edits with `HEAD`, or the branch with its base. */
 export function resolvePreviewPolicyDiff(repoRoot: string, workingCopyPolicy: OwlGatePolicy, options?: LoadPolicyOptions): PolicyRelaxationInput | undefined {
   try {
-    if (runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim()) return resolvePolicyDiffForRange(repoRoot, hasHead(repoRoot) ? "HEAD" : null, null, workingCopyPolicy, options);
+    if (hasLocalChanges(repoRoot)) return resolvePolicyDiffForRange(repoRoot, hasHead(repoRoot) ? "HEAD" : null, null, workingCopyPolicy, options);
     return resolvePolicyDiffForRange(repoRoot, getMergeBase(repoRoot, resolveDefaultBranchAndTarget(repoRoot).targetRef, "HEAD"), "HEAD", undefined, options);
   } catch { return undefined; }
 }

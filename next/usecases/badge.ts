@@ -203,3 +203,12 @@ export async function settleWorktreeBadge(store: StorePort, orca: OrcaPort, inpu
   if (isRestored) deleteIfUnchanged(store, { key, raw });
   return isRestored;
 }
+
+/** Changes the setting and brings the icons that are shown now in line with it. */
+export async function changeBadgeConfig(
+  store: StorePort, resolveOrca: () => OrcaPort, patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle },
+): Promise<{ readonly config: WorktreeBadgeConfig; readonly cleared: number; readonly refreshed: number }> {
+  const { style: before } = loadWorktreeBadgeConfig(store), config = saveWorktreeBadgeConfig(store, patch);
+  if (!config.enabled) return { config, refreshed: 0, cleared: await reconcileWorktreeBadges(store, resolveOrca(), { forceClearAll: true }).catch(() => 0) };
+  return { config, cleared: 0, refreshed: config.style === before ? 0 : await refreshActiveWorktreeBadgesForStyle(store, resolveOrca(), config.style).catch(() => 0) };
+}
