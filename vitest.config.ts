@@ -8,7 +8,8 @@ export default defineConfig(({ mode }) => ({
     isolate: false,
     // Keep concurrent Git processes from competing with the real-time local hook checks on Windows.
     ...(process.platform === "win32" ? { maxWorkers: 2 } : {}),
-    ...(mode === "next" ? { env: { OWLGATE_TEST_TREE: "next" }, globalSetup: ["tests/setup-next-build.ts"] } : {}),
+    // The cache on disk does not see a new file in next/, so an unchanged module in src/ would keep its import of the old one.
+    ...(mode === "next" ? { env: { OWLGATE_TEST_TREE: "next" }, globalSetup: ["tests/setup-next-build.ts"], fsModuleCache: false } : {}),
     setupFiles: ["tests/setup-hermetic-policy.ts"],
     include: ["tests/**/*.test.ts"],
     exclude: ["tests/forge-live/**", "tests/meta/fixtures/**"],

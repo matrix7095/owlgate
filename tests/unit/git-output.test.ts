@@ -53,6 +53,8 @@ describe("readers of Git output", () => {
     expect(rows.map((r) => r.path).sort()).toEqual(["bin.dat", ...ODD.map((n) => `d/${n}`)].sort());
     expect(rows.find((r) => r.path === "bin.dat")).toMatchObject({ mode: "100644", kind: "blob", size: 3 });
     expect(parseTreeZ(git("ls-tree", "-z", "HEAD")).find((r) => r.path === "d")).toMatchObject({ kind: "tree", size: null });
+    const sha = "a".repeat(40);
+    expect(parseTreeZ(`100644 blob ${sha}     BAD\ta.md\0`)).toEqual([{ mode: "100644", kind: "blob", sha, size: null, path: "a.md" }]); // Git cannot find the blob.
     const head = git("rev-parse", "HEAD").trim();
     git("update-ref", "refs/remotes/origin/main", head); git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     const refs = parseRefs(git("for-each-ref", REFS_FORMAT));

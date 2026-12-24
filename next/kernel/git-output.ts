@@ -56,12 +56,12 @@ export function parseStatusZ(raw: string): StatusRow[] {
 
 export interface TreeRow { readonly mode: string; readonly kind: string; readonly sha: string; readonly size: number | null; readonly path: string }
 
-const TREE_ROW = /^(\d{6}) (\S+) ([0-9a-f]{40,64})(?: +(\d+|-))?\t([^]+)$/;
+const TREE_ROW = /^(\d{6}) (\S+) ([0-9a-f]{40,64})(?: +(\d+|-|BAD))?\t([^]+)$/;
 
-/** `ls-tree -z`, with or without `-l` for the size. */
+/** `ls-tree -z`, with or without `-l` for the size. Git prints `-` for a folder and `BAD` for a blob that is missing. */
 export const parseTreeZ = (raw: string): TreeRow[] => parseNamesZ(raw).flatMap((row) => {
   const [, mode, kind, sha, size, path] = TREE_ROW.exec(row) ?? [];
-  return mode && kind && sha && path ? [{ mode, kind, sha, size: size && size !== "-" ? Number(size) : null, path }] : [];
+  return mode && kind && sha && path ? [{ mode, kind, sha, size: size && /^\d/.test(size) ? Number(size) : null, path }] : [];
 });
 
 export const REFS_FORMAT = "--format=%(refname)%09%(symref)%09%(objectname)";
