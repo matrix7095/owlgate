@@ -15,7 +15,8 @@ import { SourceReset } from "./source-reset.js";
 /** The rules that a review follows, and how strict each one is. */
 const isBuiltIn = ({ namespace }: RubricCatalogItemView): boolean => namespace === "owlgate";
 const LEVELS: Readonly<Record<RubricEnforcement, typeof m.rubrics_enforcement_off>> = { off: m.rubrics_enforcement_off, blocking: m.rubrics_enforcement_blocking, advisory: m.rubrics_enforcement_advisory };
-const originOf = ({ namespace }: RubricCatalogItemView, locale: SupportedLocale): string => (namespace === "user" ? m.rubrics_source_global : m.rubrics_source_repo)({}, { locale });
+const ORIGINS: Readonly<Record<string, typeof m.rubrics_source_repo>> = { owlgate: m.rubrics_source_builtin, user: m.rubrics_source_global };
+const originOf = ({ namespace }: RubricCatalogItemView, locale: SupportedLocale): string => (ORIGINS[namespace] ?? m.rubrics_source_repo)({}, { locale });
 const arrow = (isOpen: boolean): string => (isOpen ? "▾" : "▸");
 function setLevel(id: string, enforcement: RubricEnforcement): void {
   const { rubrics } = read(draftAtom);

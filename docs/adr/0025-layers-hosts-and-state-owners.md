@@ -10,7 +10,7 @@ Twenty plugin files imported each other in a circle. One worker object had 77 fi
 
 **Layers.** `usecases` is a new layer between `apps` and `adapters`. A use case does one thing for a user and returns data. A command file reads the arguments, calls one use case and formats the answer. Imports only point down: `apps`, `usecases`, `adapters`, `kernel`, `ports`, `contracts`.
 
-**Limits.** No import cycle, no function above 25 branches and no file above 400 lines at a width of 100. `tests/arch/limits.test.ts` checks all of `src/`. The sample data of the panel is the only file outside the limits.
+**Limits.** No import cycle, no function above 25 branches and no file above 400 lines at a width of 100. `tests/arch/limits.test.ts` checks every hand-written file in `src/`.
 
 **Rounds.** `usecases/worker/run.ts` starts a worker, waits for it and collects its answer for every kind of round. Each command settles its own result. Reviews, plans and arbitration settle through `commitCase` ([ADR-0022](0022-one-entry-for-case-changes.md)), and a delegated decision settles in its own transaction, which checks the lease.
 

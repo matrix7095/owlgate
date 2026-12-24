@@ -40,7 +40,6 @@ export class SqliteV1Store implements StorePort {
   }
   get db(): Sql["db"] { return this.sql.db; }
 
-  // Running a round
 
   recordWorkerCheck(caseId: string, round: number, at: number): void { this.owners.recordCheck(caseId, round, at); }
   unconfirmedSince(c: CaseRecord, now = Date.now()): string | undefined { return this.owners.unconfirmedSince(c, now); }
@@ -75,7 +74,6 @@ export class SqliteV1Store implements StorePort {
     }) ?? { acquired: true };
   }
 
-  // Cases
 
   upsertCase(record: CaseRecord): void { writeCase(this.sql, record); }
   /** True while the stored case is still the one the caller last read or wrote. */
@@ -123,7 +121,6 @@ export class SqliteV1Store implements StorePort {
     return caseRecord ? { caseRecord, round: this.listRounds(ref).at(-1) ?? null } : byCommit === "ambiguous" ? null : byCommit;
   }
 
-  // Rounds and findings
 
   upsertRound(record: RoundRecord): void { ROUNDS.upsert(this.sql, record); }
   getRound(caseId: string, round: number): RoundRecord | null {
@@ -157,7 +154,6 @@ export class SqliteV1Store implements StorePort {
     return this.sql.all(`SELECT * FROM findings WHERE case_id = ?${status ? " AND status = ?" : ""} ORDER BY finding_id ASC`, caseId, ...(status ? [status] : [])).map(FINDINGS.read);
   }
 
-  // Reports
 
   reportActivity(sinceIso: string, includeSessionHistory = false) { return reports.reportActivity(this.sql, sinceIso, includeSessionHistory); }
   reportPriorVerdicts(sinceIso: string) { return reports.reportPriorVerdicts(this.sql, sinceIso); }
@@ -168,7 +164,6 @@ export class SqliteV1Store implements StorePort {
   listRubricStats(sinceIso?: string) { return reports.rubricStats(this.sql, sinceIso); }
   listRubricStatsForCases(caseIds: readonly string[]) { return reports.rubricStatsForCases(this.sql, caseIds); }
 
-  // Settings
 
   getSetting(key: string): string | null {
     const value = this.sql.get("SELECT value FROM settings WHERE key = ?", key)?.["value"];
@@ -180,7 +175,6 @@ export class SqliteV1Store implements StorePort {
     return this.sql.all("SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC", `${prefix.replace(/[\\%_]/g, "\\$&")}%`).map((r) => ({ key: String(r["key"]), value: String(r["value"]) }));
   }
 
-  // Delegation
 
   grantDelegationLease(record: DelegationLeaseRecord): void { LEASES.upsert(this.sql, record); }
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null { return activeLease(this.sql, nowIso, repo); }

@@ -611,10 +611,11 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       "timeline_host_en",
     ]);
 
+    for (const file of ["attention.ts", "blockers.ts"]) expect(resolveChangedPanelTargets([`src/kernel/pipeline/${file}`]).views, file).toEqual(timelineOnly.views);
+
     const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/policy/rubrics.ts"], { locale: "en" });
     expect(rubricsEn.views).toEqual(["settings_policy_en"]);
 
-    // A renamed module must not drop out of the table unseen.
     for (const [part] of PANEL_PARTS) expect(existsSync(join(REPO_ROOT, part)), part).toBe(true);
 
     const delegationExpectedAll = [

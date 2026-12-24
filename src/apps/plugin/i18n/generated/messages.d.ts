@@ -435,6 +435,7 @@ export declare const m: {
   readonly rubrics_remote_create_unsupported: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_remote_local_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_shared: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly rubrics_source_builtin: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_source_global: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_source_repo: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_stage_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;

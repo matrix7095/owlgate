@@ -20,7 +20,6 @@ it("does not change the CLI on another host from a preview build", async () => {
   try {
     writeFileSync(file, await bundle(true));
     const { installCliOnPairedEnv } = await import(pathToFileURL(file).href) as typeof import("../../src/apps/plugin/hosts/install.js");
-    // Any call would fail on this path with another message.
     expect(await installCliOnPairedEnv("box", { orcaBin: join(ROOT, "no-such-orca"), pluginRoot: ROOT })).toEqual({ ok: false, message: expect.stringContaining(REFUSAL) });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
