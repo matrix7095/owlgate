@@ -20,7 +20,7 @@ import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cm
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "5.2.7";
+export const CLI_VERSION = "5.2.8";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
   init: { stability: "stable", summary: "Install the pre-push reminder and report the Project Scope" },
