@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import * as esbuild from "esbuild";
+import { resolveOverlay } from "./overlay.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -18,7 +19,13 @@ const WORKER_BANNER = [
 
 async function main(): Promise<void> {
   const buildShipped = process.argv.includes("--shipped");
-  const outDir = join(ROOT, "dist");
+  const next = process.argv.includes("--next");
+  if (next && buildShipped) throw new Error("The rewrite in next/ cannot be shipped before the switch.");
+  const outDir = join(ROOT, "dist", next ? "next" : "");
+  const plugins: esbuild.Plugin[] = next ? [{ name: "owlgate-next", setup: (build) => build.onResolve({ filter: /^\.|[\\/](src|next)[\\/]/ }, ({ path, importer }) => {
+    const found = resolveOverlay(path, importer);
+    return found ? { path: found } : undefined;
+  }) }] : [];
   mkdirSync(outDir, { recursive: true });
   const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
   const embeddedAssets: Record<string, string> = {
@@ -47,6 +54,7 @@ async function main(): Promise<void> {
   const common: esbuild.BuildOptions = {
     entryPoints: [join(ROOT, "src", "apps", "cli", "index.ts")],
     bundle: true,
+    plugins,
     format: "esm",
     platform: "node",
     target: "node24",
@@ -60,6 +68,7 @@ async function main(): Promise<void> {
   const workerCommon: esbuild.BuildOptions = {
     entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
     bundle: true,
+    plugins,
     format: "esm",
     platform: "node",
     target: "node24",
@@ -93,7 +102,7 @@ async function main(): Promise<void> {
   console.log(
     buildShipped
       ? "Built dist/owlgate.mjs, dist/owlgate-worker.mjs, bin/owlgate.bundle.mjs, and bin/owlgate-worker.bundle.mjs"
-      : "Built dist/owlgate.mjs and dist/owlgate-worker.mjs",
+      : `Built ${relative(ROOT, outDir).replaceAll("\\", "/")}/owlgate.mjs and owlgate-worker.mjs`,
   );
 }
 

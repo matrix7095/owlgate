@@ -1,6 +1,9 @@
 import { defineConfig } from "vitest/config";
+import { resolveOverlay } from "./tools/overlay.js";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  // `pnpm run test:next` runs the same tests against the rewrite in next/.
+  plugins: mode === "next" ? [{ name: "owlgate-next", enforce: "pre", resolveId: (id, importer) => resolveOverlay(id, importer) }] : [],
   test: {
     environment: "node",
     isolate: false,
@@ -13,4 +16,4 @@ export default defineConfig({
     // Setup hooks spawn git too; on a busy Windows runner a few spawns can exceed vitest's 10 s hook default.
     hookTimeout: process.platform === "win32" ? 30_000 : 10_000,
   },
-});
+}));

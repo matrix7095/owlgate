@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "rootDirs": [".", "../src"], "incremental": true, "tsBuildInfoFile": "../node_modules/.cache/next.tsbuildinfo" },
+  "include": ["./**/*.ts", "./**/*.tsx", "../src/**/*.d.ts"]
+}
