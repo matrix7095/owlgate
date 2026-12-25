@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.2.12
+
+### Patch Changes
+
+- d224a07: Give external agents a standalone project-improve skill to research opportunities, check existing discussions and hand off evidence before plan review.
+
 ## 5.2.11
 
 ### Patch Changes

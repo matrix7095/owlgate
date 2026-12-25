@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "5.2.11",
+  "version": "5.2.12",
   "description": "You set the direction, agents make the improvements. OwlGate reviews each plan before coding, then has another agent review the code. For Claude Code, Codex and Antigravity in Orca.",
   "author": {
     "name": "matrix7095",
