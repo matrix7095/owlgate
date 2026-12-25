@@ -56,8 +56,13 @@ function describeConclusion(outcome: RoundOutcome | null, status: string): strin
   return (result === "DECIDE" ? outcome?.optionId : null) ?? result ?? outcome?.verdictText ?? (status.toUpperCase() || null);
 }
 
-function describeQuestion({ kind, round }: CaseRecord, r: RoundRecord, outcome: RoundOutcome | null, isWaiting: boolean): Pick<PipelineStepView, "attention"> {
-  return isWaiting && r.round === round && (kind === "review" || kind === "plan") && outcome?.attention ? { attention: outcome.attention } : {};
+function describeQuestion({ kind, round }: CaseRecord, r: RoundRecord, outcome: RoundOutcome | null, isWaiting: boolean): Pick<PipelineStepView, "attention" | "ownerQuestion"> {
+  if (!isWaiting || r.round !== round || !outcome) return {};
+  const { attention, ownerQuestion: asked } = outcome;
+  return {
+    ...(attention && (kind === "review" || kind === "plan") ? { attention } : {}),
+    ...(asked ? { ownerQuestion: { reason: asked.reason, recommendation: asked.recommendation, options: asked.options, ifNoDecision: asked.ifNoDecision } } : {}),
+  };
 }
 
 function summarize({ caseRecord: { role }, findings }: PipelineCaseInput, r: RoundRecord, verdict: StepVerdict, isLast: boolean): string | null {

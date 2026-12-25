@@ -38,6 +38,7 @@ export function readTimelineProps(view: HostView, { suppressAccentPrimary, hides
     actions: {
       filter: (isOn) => filterAttention(scope, isOn), changeScope: changeTimelineScope, returnTo: returnToScope, selectWorktree: (path) => openWorktree(path, scope), toggleStep,
       jump: (step, path, mode) => void jumpTo(step, path, mode), openFile: (path, file, line) => void openFile(path, file, line), copyCommand: (cmd) => void copyText(cmd, m.timeline_why_copied({ cmd }, { locale })),
+      copyAnswer: (text) => void copyText(text, m.timeline_owner_copied({}, { locale })),
       openPolicySettings: () => {
         set(settingsTabAtom, "review");
         openTab("settings");

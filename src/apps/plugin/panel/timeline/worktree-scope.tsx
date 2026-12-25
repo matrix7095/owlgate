@@ -1,4 +1,5 @@
 import { Box, Button, Code, Row, Separator, Stack, Text } from "orca";
+import { resolvePipelineAttention } from "../../../../kernel/pipeline/attention.js";
 import type { PolicyTestView } from "../../views/policy.js";
 import { m } from "../../i18n/index.js";
 import { normalizeWorktreePath } from "../../worktree-path.js";
@@ -6,6 +7,7 @@ import { formatStepAgentModel } from "../format/agents.js";
 import { pipelineStateLabel, pipelineStateTone, unconfirmedActivity } from "../format/status.js";
 import { HRow, NoShrink, RelTime, StateIndicator } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
+import { OwnerQuestion } from "./owner-question.js";
 import { CopyCommand, PendingDecisions, RiskMatches, ScopeHeader, StaleLine, TotalsGrid } from "./parts.js";
 import { StepList } from "./step-list.js";
 
@@ -88,17 +90,19 @@ function EmptyWorktree({ t }: Props) {
 
 export function WorktreeScope({ t }: Props) {
   const { locale, isCurrent, worktree: { name, branch, pipeline }, pendingDecisions } = t, shown = pipeline && pipeline.steps.length > 0 ? pipeline : null, steps = shown?.steps ?? [], cases = new Set(steps.map(({ caseId }) => caseId));
+  const waiting = shown ? resolvePipelineAttention(shown)?.step : undefined, asked = waiting?.ownerQuestion ? { step: waiting, question: waiting.ownerQuestion } : null;
   const state = shown ? <StateIndicator running={isCurrent && shown.state === "running" && !unconfirmedActivity(steps)} tone={pipelineStateTone(shown.state, steps[0])} label={pipelineStateLabel(shown.state, steps[0], locale, steps)} pillForDanger /> : <Text size="xs" muted>{m.status_idle({}, { locale })}</Text>;
   return (
     <Stack gap="sm">
       <Stack gap="sm">
         <ScopeHeader title={name} subtitle={branch} right={state} />
+        {asked ? <OwnerQuestion t={t} {...asked} /> : null}
         {shown ? <TotalsGrid totals={shown.totals} state={shown.state} findings={shown.findings} steps={steps} locale={locale} /> : null}
         <DiffLine t={t} /><SyncLine t={t} /><StaleLine t={t} />
       </Stack>
       <Separator />
       <PendingDecisions t={t} items={pendingDecisions.filter(({ caseId }) => cases.has(caseId))} />
-      {shown ? <StepList t={t} pipeline={shown} /> : <EmptyWorktree t={t} />}
+      {shown ? <StepList t={t} pipeline={shown} askedKey={asked?.step.key} /> : <EmptyWorktree t={t} />}
     </Stack>
   );
 }

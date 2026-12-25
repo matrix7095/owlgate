@@ -426,6 +426,7 @@ export interface StatusStep {
   sessionAlive: boolean;
   unconfirmedSince?: string;
   attention?: "reviewer_question" | "invalid_conclusion";
+  ownerQuestion?: StatusOwnerQuestion;
   remaining?: string[];
   targetCaseId?: string | null;
   ruledFindingIds?: string[];
@@ -437,6 +438,17 @@ export interface StatusTrigger {
   ruleIndex: number | null;
   reason: string;
   headSha: string | null;
+}
+export interface StatusOwnerQuestion {
+  reason: string | null;
+  recommendation: string | null;
+  options: {
+    id: string;
+    label: string;
+    tradeoffs: string;
+    reversible: boolean;
+  }[];
+  ifNoDecision: string | null;
 }
 export interface StatusRuling {
   findingId: string;

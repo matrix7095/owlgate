@@ -319,4 +319,21 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     expect(compacted?.findings[0]?.evidence?.length).toBe(60);
     expect(compacted?.findings[0]?.repro?.length).toBe(60);
   });
+
+  it("shortens a question to the owner and keeps every option with its ID", () => {
+    const over = "E".repeat(500), option = { label: over, tradeoffs: over, reversible: false };
+    const [compacted] = compactWorktreePipelines([{
+      worktreePath: "/repo/wt", repo: "/repo", branch: "feat/x", updatedAt: "2026-12-10T00:00:00Z", state: "human", findings: [],
+      totals: { durationMs: 1000, tokens: 500, findings: 0, resolved: 0, open: 0 },
+      steps: [{
+        key: "plan-1#1", caseId: "plan-1", role: "oracle", kind: "plan", label: "Plan", round: 1, agent: "claude", model: "opus", effort: "high", family: "claude",
+        startedAt: "2026-12-10T00:00:00Z", endedAt: "2026-12-10T00:01:00Z", durationMs: 60_000, tokens: 500, verdict: "human", conclusion: "ASK_OWNER", summary: over,
+        ownerQuestion: { reason: "user_cost", recommendation: "a", options: [{ id: "a", ...option }, { id: "b", ...option }], ifNoDecision: over },
+        trigger: { kind: "manual", ruleIndex: null, reason: "r", headSha: null }, raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false,
+      }],
+    }], { maxTextChars: 60 });
+    const question = compacted?.steps[0]?.ownerQuestion;
+    expect(question?.options.map(({ id, reversible }) => [id, reversible])).toEqual([["a", false], ["b", false]]);
+    for (const text of [question?.ifNoDecision, ...question!.options.flatMap(({ label, tradeoffs }) => [label, tradeoffs])]) expect(text).toHaveLength(60);
+  });
 });

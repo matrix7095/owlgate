@@ -152,6 +152,34 @@
         "reason": { "type": "string" }
       }
     },
+    "StatusOwnerQuestion": {
+      "type": "object",
+      "required": ["reason", "recommendation", "options", "ifNoDecision"],
+      "properties": {
+        "reason": {
+          "type": ["string", "null"]
+        },
+        "recommendation": {
+          "type": ["string", "null"]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "tradeoffs", "reversible"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string" },
+              "tradeoffs": { "type": "string" },
+              "reversible": { "type": "boolean" }
+            }
+          }
+        },
+        "ifNoDecision": {
+          "type": ["string", "null"]
+        }
+      }
+    },
     "StatusStep": {
       "type": "object",
       "required": [
@@ -242,6 +270,7 @@
           "type": "string",
           "enum": ["reviewer_question", "invalid_conclusion"]
         },
+        "ownerQuestion": { "$ref": "#/definitions/StatusOwnerQuestion" },
         "remaining": {
           "type": "array",
           "items": { "type": "string" }

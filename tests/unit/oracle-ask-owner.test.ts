@@ -124,6 +124,21 @@ describe("oracle plan with ASK_OWNER", () => {
     } finally { store.close(); }
   });
 
+  it("hands the question to the panel and to `why` while it is open", async () => {
+    let result: object = askOwner({ owner_options: [{ ...options[0]!, label: "Events with\npolling fallback" }, options[1]!] });
+    const p = project(() => result), caseId = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
+    const newest = async () => ((await p.cli("status")).output.data as { pipelines: { steps: Record<string, unknown>[] }[] }).pipelines[0]!.steps[0]!;
+    expect((await newest())["ownerQuestion"]).toEqual({ reason: "user_cost", recommendation: "trial", options, ifNoDecision: "Nothing changes." });
+    expect((await p.cli("why", caseId)).output.data).toEqual(expect.objectContaining({ status: "human", question: "Raises the minimum Orca version.", askOwner: expect.objectContaining({ recommendation: "trial", options }) }));
+    const said = (await runCli(["why", caseId], { ...p.ctx, reviewProgress: () => {} })).plainText;
+    for (const line of ["Summary: Raises the minimum Orca version.", "1. [trial] (recommended) Events with polling fallback", "2. [reject] Keep polling", "If no decision: Nothing changes."]) expect(said).toContain(line);
+    writeFileSync(p.plan, "# Plan\nUse Orca events.\n\n## Owner decision\nOwner: \"trial\".\n");
+    result = { kind: "plan", result: "APPROVE", summary: "Within the decision.", findings: [], resolved_prior_ids: [] };
+    const approved = await p.cli("oracle", "plan", p.plan);
+    expect(await newest()).not.toHaveProperty("ownerQuestion");
+    expect((await p.cli("why", String(approved.output.data?.["caseId"]))).output.data).not.toHaveProperty("askOwner");
+  });
+
   it("prints numbered options and dispatches a fresh review on every re-run", async () => {
     let result: object = askOwner();
     const p = project(() => result);

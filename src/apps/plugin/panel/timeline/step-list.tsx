@@ -23,7 +23,7 @@ function describeNextStep({ attention, terminalHandle, risk, role, kind, conclus
 }
 
 interface StepProps { readonly t: TimelineContext; readonly step: PipelineStepView }
-function StepRow({ t: { locale, localePref, models, expandedStepKey, isCurrent, actions }, step, hidesResult }: StepProps & { /** The result stands in full below the row. */ readonly hidesResult?: boolean }) {
+function StepRow({ t: { locale, localePref, models, expandedStepKey, isCurrent, actions }, step, hidesResult }: StepProps & { /** The result stands in full below the row, or above the list. */ readonly hidesResult?: boolean }) {
   const lo = { locale }, { key, verdict, conclusion, caseId, risk, unconfirmedSince } = step, isOpen = expandedStepKey === key, tone = stepTone(step), agentModel = formatStepAgentModel(step, models);
   const figures = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), risk && !risk.reviewBlocking ? risk.ruleIds.join(", ") : "", hidesResult ? "" : formatStepResultSnippet(step, locale)].filter((text) => text && text !== "—").join(" · ") || "—";
   return (
@@ -49,19 +49,19 @@ function StepRow({ t: { locale, localePref, models, expandedStepKey, isCurrent, 
 }
 
 /** What a step shows below its row. The newest step tells more, because it decides the state of the worktree. */
-function hintsOf({ isCurrent, expandedStepKey, snap: { cliMissing } }: TimelineContext, { state }: WorktreePipelineView, step: PipelineStepView, isNewest: boolean) {
+function hintsOf({ isCurrent, expandedStepKey, snap: { cliMissing } }: TimelineContext, { state }: WorktreePipelineView, step: PipelineStepView, { isNewest, isAsked }: { readonly isNewest: boolean; /** Its question stands above the list. */ readonly isAsked: boolean }) {
   const { verdict, risk, caseId, attention, terminalHandle } = step, tellsMore = isCurrent && isNewest, isOpen = expandedStepKey === step.key, isClosedNewest = tellsMore && !isOpen;
-  const isRunning = isCurrent && verdict === "running", needsOwner = tellsMore && state === "human" && verdict === "human", hasQuestion = needsOwner && attention === "reviewer_question" && Boolean(terminalHandle);
-  const warnings = isClosedNewest && risk && !risk.reviewBlocking ? risk.matches : [], hasWhy = isClosedNewest && !cliMissing && Boolean(caseId) && (state === "human" || state === "blocked"), hasJump = (isRunning && !isOpen) || hasQuestion;
+  const isRunning = isCurrent && verdict === "running", needsOwner = tellsMore && !isAsked && state === "human" && verdict === "human", hasQuestion = needsOwner && attention === "reviewer_question" && Boolean(terminalHandle);
+  const warnings = isClosedNewest && risk && !risk.reviewBlocking ? risk.matches : [], hasWhy = isClosedNewest && !isAsked && !cliMissing && Boolean(caseId) && (state === "human" || state === "blocked"), hasJump = (isRunning && !isOpen) || hasQuestion;
   const hasStop = isClosedNewest && isStopped(step) && Boolean(step.summary);
-  return { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes: needsOwner || warnings.length > 0 || hasWhy || hasJump || hasStop };
+  return { isOpen, isRunning, hidesResult: isAsked || hasStop, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes: needsOwner || warnings.length > 0 || hasWhy || hasJump || hasStop };
 }
-function StepBlock({ t, step, pipeline, hints: { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes }, isLast }: StepProps & { readonly pipeline: WorktreePipelineView; readonly hints: ReturnType<typeof hintsOf>; readonly isLast: boolean }) {
+function StepBlock({ t, step, pipeline, hints: { isOpen, isRunning, hidesResult, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes }, isLast }: StepProps & { readonly pipeline: WorktreePipelineView; readonly hints: ReturnType<typeof hintsOf>; readonly isLast: boolean }) {
   const { locale } = t, lo = { locale }, padding = isRunning ? "xs" : "none";
   return (
     <Stack gap="xs">
       <Box direction="column" gap="xs" background={isRunning ? "muted" : "none"} {...(isRunning ? { border: true } : {})} radius="sm" paddingX={padding} paddingY={padding}>
-        <List label={m.timeline_list_step_aria({ label: formatStepLabel(step, locale) }, lo)}><StepRow key={step.key} t={t} step={step} hidesResult={hasStop} /></List>
+        <List label={m.timeline_list_step_aria({ label: formatStepLabel(step, locale) }, lo)}><StepRow key={step.key} t={t} step={step} hidesResult={hidesResult} /></List>
         {hasStop ? <Box paddingX="xs"><StopReason step={step} locale={locale} /></Box> : null}
         {needsOwner ? <Box paddingX="xs"><Text size="xs">{describeNextStep(step, locale)}</Text></Box> : null}
         {warnings.length > 0 ? <Box paddingX="xs"><Text size="xs" tone="warning">{m.timeline_risk_warn_inline({ detail: formatRiskMatchesInline(warnings) }, lo)}</Text></Box> : null}
@@ -75,15 +75,15 @@ function StepBlock({ t, step, pipeline, hints: { isOpen, isRunning, needsOwner, 
 }
 
 /** Steps with nothing to add share one list. Each other step has a block of its own. */
-export function StepList({ t, pipeline }: { readonly t: TimelineContext; readonly pipeline: WorktreePipelineView }) {
+export function StepList({ t, pipeline, askedKey }: { readonly t: TimelineContext; readonly pipeline: WorktreePipelineView; readonly askedKey: string | undefined }) {
   const { steps } = pipeline, blocks: OrcaNode[] = [];
   let plain: PipelineStepView[] = [];
   const flush = () => {
-    if (plain[0]) blocks.push(<List key={`steps-${plain[0].key}`} label={m.timeline_list_step_aria({ label: t.worktree.name }, { locale: t.locale })}>{plain.map((step) => <StepRow key={step.key} t={t} step={step} />)}</List>);
+    if (plain[0]) blocks.push(<List key={`steps-${plain[0].key}`} label={m.timeline_list_step_aria({ label: t.worktree.name }, { locale: t.locale })}>{plain.map((step) => <StepRow key={step.key} t={t} step={step} hidesResult={step.key === askedKey} />)}</List>);
     plain = [];
   };
   steps.forEach((step, index) => {
-    const hints = hintsOf(t, pipeline, step, index === 0);
+    const hints = hintsOf(t, pipeline, step, { isNewest: index === 0, isAsked: step.key === askedKey });
     if (!hints.isOpen && !hints.isRunning && !hints.hasNotes) return void plain.push(step);
     flush();
     blocks.push(<StepBlock key={step.key} t={t} step={step} pipeline={pipeline} hints={hints} isLast={index === steps.length - 1} />);

@@ -1,4 +1,5 @@
 import type { CaseRecord, FindingRecord, FindingSeverity, FindingStatus, RoundRecord } from "../../ports/store.js";
+import type { OwnerQuestionView } from "../owner-question.js";
 import type { RiskRuleMatch } from "../risk.js";
 import type { StoredRiskDetails } from "../round-outcome.js";
 
@@ -17,9 +18,12 @@ export interface FindingView {
 }
 export interface PipelineStepTriggerView { readonly kind: string; readonly ruleIndex: number | null; readonly reason: string; readonly headSha: string | null; }
 export interface PipelineStepRulingView { readonly findingId: string; readonly ruling: string; readonly reason: string; }
+export type PipelineOwnerQuestionView = Pick<OwnerQuestionView, "reason" | "recommendation" | "options" | "ifNoDecision">;
 export interface PipelineStepView {
   readonly unconfirmedSince?: string;
   readonly attention?: "reviewer_question" | "invalid_conclusion";
+  /** Set while the round waits for the owner's choice. An older host leaves it out. */
+  readonly ownerQuestion?: PipelineOwnerQuestionView;
   readonly key: string; readonly caseId: string; readonly role: "reviewer" | "oracle"; readonly kind: string;
   readonly label: string; readonly round: number; readonly agent: string | null; readonly model: string | null;
   readonly effort: string | null; readonly family: string | null; readonly startedAt: string; readonly endedAt: string | null;

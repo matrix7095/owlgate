@@ -74,7 +74,7 @@ owlgate why HEAD
 - **定方向**：对 Agent 说「接入 OwlGate」。它和你一起起草根目录 `AGENTS.md` 的 `## Project Scope` 章节，你同意后提交。步骤见[接入一个项目](./agent-workflow.zh-CN.md#接入一个项目)。`owlgate doctor` 会报告定位状态，普通会话不会追问。
 - **锁方向**：定位合入默认分支后，修改该章节或它链接的文件时，`owlgate review` 会停下，等负责人在对话里同意，推送检查也会提醒。Agent 把你的原话写进提交尾注 `OwlGate-Scope-Approved: <原话>`。之后再改，需要重新同意。
 - **算职责**：内置准则 `owlgate/responsibility-ledger` 让方案审核、托管决策和代码审查核对这次改动新增或减少了哪些长期职责，以及现成工具是否已经承担。
-- **问负责人**：方案会改变定位、新增职责、把成本转给用户、把握不足或碰到红线时，`owlgate oracle plan` 返回 `ASK_OWNER`（退出码 `3`），附带编号选项、利弊和推荐项。Agent 在原会话里问你，不会自动放行。
+- **问负责人**：方案会改变定位、新增职责、把成本转给用户、把握不足或碰到红线时，`owlgate oracle plan` 返回 `ASK_OWNER`（退出码 `3`），附带编号选项、利弊和推荐项。Agent 在原会话里问你，面板也会显示提问和选项：在选中的那项点「复制答复」，贴回原会话就行。不会自动放行。
 
 参见[定位来源与限制](./agent-workflow.zh-CN.md#项目定位)和 [ADR-0018](../adr/0018-owner-questions.md)。
 

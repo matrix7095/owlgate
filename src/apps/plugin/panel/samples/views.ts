@@ -17,10 +17,20 @@ const emptyWorktree = (s: Sample) => scenario(s, timeline("worktree"), s.snap, {
   "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
 });
 
-function planWaits(s: Sample, conclusion: "CONFIRM" | "ASK_OWNER"): Scenario {
-  const first = s.snap.pipelines[0]!, plan = first.steps.find((step) => step.kind === "plan")!;
-  const summary = conclusion === "CONFIRM" ? s.text("方案评审完成", "Plan review complete") : s.text("请确定改动范围", "Choose the scope of the change");
-  const step: PipelineStepView = { ...plan, verdict: "human", conclusion, summary, sessionId: null };
+const askScope = ({ text }: Sample): Partial<PipelineStepView> => ({
+  conclusion: "ASK_OWNER", summary: text("修缓存键时，命令行要不要一起改？", "Should the cache key fix also cover the CLI?"),
+  ownerQuestion: {
+    reason: "scope_change", recommendation: "panel",
+    options: [
+      { id: "panel", label: text("只改面板", "Only the panel"), tradeoffs: text("改动小。命令行里同样的问题先留着，另开一个 issue。", "A small change. The same problem stays in the CLI and gets its own issue."), reversible: true },
+      { id: "both", label: text("面板和命令行一起改", "The panel and the CLI"), tradeoffs: text("一次改完，但所有人的本地缓存会失效一次。", "Done in one go, but everyone loses their local cache once."), reversible: false },
+    ],
+    ifNoDecision: text("先停在这里，不改代码。", "the work stops here and no code changes."),
+  },
+});
+const waitForConfirmation = ({ text }: Sample): Partial<PipelineStepView> => ({ conclusion: "CONFIRM", summary: text("方案评审完成", "Plan review complete") });
+function planWaits(s: Sample, waiting: Partial<PipelineStepView>): Scenario {
+  const first = s.snap.pipelines[0]!, plan = first.steps.find((step) => step.kind === "plan")!, step: PipelineStepView = { ...plan, verdict: "human", ...waiting, sessionId: null };
   return scenario(s, timeline("worktree"), {
     ...s.snap, pipelines: [{ ...first, state: "human", steps: [step], findings: [], totals: { durationMs: step.durationMs, tokens: step.tokens, findings: 0, resolved: 0, open: 0 } }],
   });
@@ -109,8 +119,8 @@ const VIEWS = {
   settings_system: (s: Sample) => scenario(s, { panelTab: "settings", settingsTab: "system", activeHost: "local" }, s.snap),
   orca_cli_missing: orcaCliMissing,
   cli_missing: cliMissing,
-  timeline_confirm: (s: Sample) => planWaits(s, "CONFIRM"),
-  timeline_owner: (s: Sample) => planWaits(s, "ASK_OWNER"),
+  timeline_confirm: (s: Sample) => planWaits(s, waitForConfirmation(s)),
+  timeline_owner: (s: Sample) => planWaits(s, askScope(s)),
   timeline_no_change: planStopped,
   timeline_unconfirmed: unconfirmed,
   timeline_question: question,
