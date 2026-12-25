@@ -14,21 +14,15 @@ import {
 } from "../../src/adapters/orca-cli/index.js";
 import { defaultV1StateDir, resolveV1StateDir, SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
-import {
-  closeCaseTerminals,
-  drainOwnedRunInbox,
-  loadPromptTemplate,
-  makeCaseRecord,
-  makeRoundRecord,
-  pollWorkerUntilDone,
-  resolveApprovedPlanPath,
-  watchCompletion,
-  resolveOrcaPort,
-  runWorkerSessionLoop,
-  teardownAndDrainWorker,
-  teardownWorker,
-  waitForTerminalTurnIdle,
-} from "../../src/apps/cli/commands/review-helpers.js";
+import { closeCaseTerminals, teardownAndDrainWorker, teardownWorker } from "../../src/usecases/worker/release.js";
+import { drainOwnedRunInbox, watchCompletion } from "../../src/usecases/worker/mail.js";
+import { loadPromptTemplate } from "../../src/usecases/prompts.js";
+import { makeCaseRecord, makeRoundRecord } from "../../src/usecases/records.js";
+import { pollWorkerUntilDone } from "../../src/usecases/worker/poll.js";
+import { resolveApprovedPlanPath } from "../../src/usecases/evidence/case-files.js";
+import { resolveOrcaPort } from "../../src/usecases/runtime.js";
+import { runWorkerSessionLoop } from "../helpers/worker-session.js";
+import { waitForTerminalTurnIdle } from "../../src/usecases/worker/terminal.js";
 import type {
   OrcaCheckMessagesRequest,
   OrcaInboxMessage,
@@ -281,7 +275,6 @@ describe("orchestration lifecycle & prompt loading", () => {
     const repo = makeTempDir("owlgate-resolve-port-");
     const partialFake = resolveOrcaPort(
       {
-        cwd: repo,
         orca: {
           showTerminal: async (h) => ({ handle: h, status: "running" }),
         },
@@ -296,7 +289,6 @@ describe("orchestration lifecycle & prompt loading", () => {
 
     const withLifecycle = resolveOrcaPort(
       {
-        cwd: repo,
         orca: {
           checkMessages: async () => ({ ok: true, messages: [] }),
           workerRelease: async (req) => ({ ok: true, dispatchId: req.dispatchId, state: "released" }),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { drainOwnedRunInbox } from "../../src/apps/cli/commands/review-helpers.js";
+import { drainOwnedRunInbox } from "../../src/usecases/worker/mail.js";
 import type { OrcaCheckMessagesRequest, OrcaPort } from "../../src/ports/orca.js";
 
 const NOTE = "Orca already sent this terminal a reminder";

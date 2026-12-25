@@ -1,4 +1,3 @@
-import { execFile, execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -7,11 +6,14 @@ import {
   isWithinQuietWindow, parseAvailabilityScriptOutput, parseClockMinutes,
   type DelegationScriptProbeResult,
 } from "../../kernel/delegation.js";
-import { resolveGlobalPolicyPath } from "../fs/policy.js";
+import { resolveGlobalPolicyPath } from "../fs/policy-paths.js";
+import { BoundedMap } from "../fs/stat-cache.js";
+import { runAsync, runSync } from "../process.js";
 
 const DEFAULT_TIMEOUT_MS = 2_000;
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const MAX_PROBE_CACHE_ENTRIES = 64;
+const MAX_OUTPUT_BYTES = 64 * 1024;
 
 interface CachedProbe {
   readonly fetchedAtMs: number;
@@ -19,7 +21,7 @@ interface CachedProbe {
   readonly result: DelegationScriptProbeResult;
 }
 
-const probeCache = new Map<string, CachedProbe>();
+const probeCache = new BoundedMap<string, CachedProbe>(MAX_PROBE_CACHE_ENTRIES);
 
 export function clearDelegationProbeCache(): void {
   probeCache.clear();
@@ -59,14 +61,6 @@ function resolveProbeCommand(resolved: string): [string, string[]] {
       : isPs1
         ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]]
         : [resolved, []];
-}
-
-function setProbeCache(key: string, entry: CachedProbe): void {
-  if (!probeCache.has(key) && probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
-    const oldest = probeCache.keys().next().value;
-    if (oldest !== undefined) probeCache.delete(oldest);
-  }
-  probeCache.set(key, entry);
 }
 
 function normalizeProbeQuietWindow(
@@ -156,7 +150,7 @@ function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   }
   if (fileSig === null) {
     const res: DelegationScriptProbeResult = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
-    if (cacheTtlMs > 0) setProbeCache(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res });
+    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res });
     return { hit: res };
   }
   const [cmd, args] = resolveProbeCommand(resolved);
@@ -168,13 +162,12 @@ function finalizeProbeResult(
   prep: Exclude<PreparedProbe, { readonly hit: DelegationScriptProbeResult }>,
   result: DelegationScriptProbeResult,
 ): DelegationScriptProbeResult {
-  if (prep.cacheTtlMs > 0) setProbeCache(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result });
+  if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result });
   return result;
 }
 
-function parseProbeSuccess(stdout: string | null | undefined, startedAt: number): DelegationScriptProbeResult {
+function parseProbeSuccess(text: string, startedAt: number): DelegationScriptProbeResult {
   const durationMs = Math.max(0, Date.now() - startedAt);
-  const text = stdout ?? "";
   const parsed = parseAvailabilityScriptOutput(text);
   return parsed
     ? { ok: true, state: parsed.state, reason: parsed.reason, durationMs }
@@ -185,40 +178,28 @@ function parseProbeSuccess(stdout: string | null | undefined, startedAt: number)
     };
 }
 
-function parseProbeFailure(err: unknown, stderr: string | Buffer | undefined, timeoutMs: number, startedAt: number): DelegationScriptProbeResult {
-  const durationMs = Math.max(0, Date.now() - startedAt);
-  const e = err as { killed?: boolean; code?: string | number; stderr?: string | Buffer; message?: string };
-  const timedOut = e.killed === true || e.code === "ETIMEDOUT";
-  const rawErr = stderr ?? e.stderr;
-  const stderrText = typeof rawErr === "string" ? rawErr.trim() : Buffer.isBuffer(rawErr) ? rawErr.toString("utf8").trim() : "";
-  return { ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : (stderrText || e.message || String(err)), durationMs };
-}
+interface ProbeFailure { readonly timedOut: boolean; readonly stderr: string; readonly message: string }
+const parseProbeFailure = ({ timedOut, stderr, message }: ProbeFailure, timeoutMs: number, startedAt: number): DelegationScriptProbeResult =>
+  ({ ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : stderr.trim() || message, durationMs: Math.max(0, Date.now() - startedAt) });
+
+const optionsFor = ({ timeoutMs, childEnv }: { readonly timeoutMs: number; readonly childEnv: NodeJS.ProcessEnv }) => ({ timeoutMs, env: childEnv, maxOutputBytes: MAX_OUTPUT_BYTES });
 
 export function runDelegationScriptProbeSync(opts: RunDelegationScriptOptions): DelegationScriptProbeResult {
   const prep = prepareProbe(opts);
   if (prep.hit) return prep.hit;
   const startedAt = Date.now();
   try {
-    const stdout = execFileSync(prep.cmd, prep.args, {
-      timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8",
-      env: prep.childEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    });
-    return finalizeProbeResult(prep, parseProbeSuccess(stdout, startedAt));
+    return finalizeProbeResult(prep, parseProbeSuccess(runSync(prep.cmd, prep.args, optionsFor(prep)), startedAt));
   } catch (err) {
-    return finalizeProbeResult(prep, parseProbeFailure(err, undefined, prep.timeoutMs, startedAt));
+    const { code, stderr, message } = err as { code?: unknown; stderr?: unknown; message?: string };
+    return finalizeProbeResult(prep, parseProbeFailure({ timedOut: code === "ETIMEDOUT", stderr: typeof stderr === "string" ? stderr : "", message: message ?? String(err) }, prep.timeoutMs, startedAt));
   }
 }
 
 export async function runDelegationScriptProbe(opts: RunDelegationScriptOptions): Promise<DelegationScriptProbeResult> {
   const prep = prepareProbe(opts);
   if (prep.hit) return prep.hit;
-  const startedAt = Date.now();
-  const result = await new Promise<DelegationScriptProbeResult>((done) => {
-    execFile(
-      prep.cmd, prep.args,
-      { timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: prep.childEnv, windowsHide: true },
-      (err, stdout, stderr) => done(err ? parseProbeFailure(err, stderr, prep.timeoutMs, startedAt) : parseProbeSuccess(stdout, startedAt)),
-    );
-  });
-  return finalizeProbeResult(prep, result);
+  const startedAt = Date.now(), { stdout, stderr, exitCode, timedOut, startError } = await runAsync(prep.cmd, prep.args, optionsFor(prep));
+  if (exitCode === 0 && !timedOut) return finalizeProbeResult(prep, parseProbeSuccess(stdout, startedAt));
+  return finalizeProbeResult(prep, parseProbeFailure({ timedOut, stderr, message: startError ?? `Command failed: ${[prep.cmd, ...prep.args].join(" ")}` }, prep.timeoutMs, startedAt));
 }

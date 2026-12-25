@@ -5,11 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import {
-  buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
-  formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap,
-} from "../../src/apps/plugin/panel/quota.js";
-import { loadRemoteQuotas } from "../../src/apps/plugin/remote-host-service.js";
+import { buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines, formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap } from "../../src/apps/plugin/panel/policy/quota.js";
+import { loadRemoteQuotas } from "../helpers/paired-host.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import type { OrcaAgentQuotaSnapshot } from "../../src/ports/orca.js";
 

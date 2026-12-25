@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildReviewerSpec, type ReviewerSpecInput } from "../../src/kernel/roles.js";
+import { buildReviewerSpec, type ReviewerSpecInput } from "../../src/kernel/review-spec.js";
 
 const base = "a".repeat(40), head = "b".repeat(40);
 const spec = (initialDiff: string, changedFiles = ["a.ts"], extra: Partial<ReviewerSpecInput> = {}) =>

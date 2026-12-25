@@ -9,12 +9,13 @@ import { parseClaudeUsageTokens, parsePiUsageTokens } from "../../src/adapters/f
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  resolveAuthor, resolveProviderSessionIdForRound, stopRecoveredInterruptedWorkers,
-} from "../../src/apps/cli/commands/review-helpers.js";
+import { resolveAuthor } from "../../src/usecases/author.js";
+import { resolveProviderSessionIdForRound } from "../../src/usecases/worker/terminal.js";
+import { stopRecoveredInterruptedWorkers } from "../../src/usecases/worker/release.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { compactWorktreePipelines, type WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
+import { type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { inferModelFamily } from "../../src/kernel/model-family.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";

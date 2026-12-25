@@ -7,7 +7,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import { whyCommand } from "../../src/apps/cli/commands/review-output.js";
-import { needsAttention } from "../../src/apps/shared/pipeline-view.js";
+import { needsAttention } from "../../src/kernel/pipeline/attention.js";
 import type { CaseStatus } from "../../src/ports/store.js";
 
 let cwd: string, v1DbPath: string;

@@ -4,25 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OrcaApiVersion, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  deriveStatusBarUpdate,
-  hasHostMethod,
-  normalizeFindingPathForEditor,
-  supportsHostApiMinor,
-} from "../../src/apps/plugin/host-capabilities.js";
+import { deriveStatusBarUpdate } from "../helpers/status-bar.js";
+import { hasHostMethod, supportsHostApiMinor } from "../../src/apps/plugin/host-rpc.js";
+import { normalizeFindingPathForEditor } from "../../src/apps/plugin/editor-path.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import {
-  clearOrcaEnvCaches,
-  resolvePairedEnvViaHostApi,
-  type HostApiBridge,
-} from "../../src/apps/plugin/orca-env.js";
-import type {
-  V1DiagnosticsListResponse,
-  V1JumpResult,
-  V1OpenFileResponse,
-  V1PanelSnapshot,
-  WorktreePipelineView,
-} from "../../src/apps/plugin/v1-panel-service.js";
+import { clearOrcaEnvCaches } from "../../src/apps/plugin/hosts/connections.js";
+import { resolvePairedEnvViaHostApi } from "../../src/apps/plugin/hosts/workspaces.js";
+import { type HostApiBridge } from "../../src/apps/plugin/hosts/types.js";
+import type { V1DiagnosticsListResponse, V1JumpResult, V1OpenFileResponse } from "../../src/apps/plugin/views/replies.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
+import type { WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 
 function makeSnap(overrides: Partial<V1PanelSnapshot> = {}): V1PanelSnapshot {
@@ -157,8 +148,8 @@ describe("host-capabilities pure helpers", () => {
     expect(hasHostMethod(null, "workspace.list")).toBe(false);
     expect(hasHostMethod({}, "workspace.list")).toBe(true);
     expect(hasHostMethod({}, "statusBar.update", { defaultIfMissing: false })).toBe(false);
-    expect(hasHostMethod({ has: (m) => m === "editor.open" }, "editor.open")).toBe(true);
-    expect(hasHostMethod({ has: (m) => m === "editor.open" }, "statusBar.update")).toBe(false);
+    expect(hasHostMethod({ has: (m: string) => m === "editor.open" }, "editor.open")).toBe(true);
+    expect(hasHostMethod({ has: (m: string) => m === "editor.open" }, "statusBar.update")).toBe(false);
   });
 
   it("evaluates supportsHostApiMinor across major/minor versions and missing api", () => {

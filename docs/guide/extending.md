@@ -2,10 +2,10 @@
 
 ## Clean Layering
 
-OwlGate enforces strict downward dependencies via `tools/arch-check.ts` and `tests/arch/layering.test.ts`:
+OwlGate enforces strict downward dependencies via `tools/arch-check.ts` and `tests/arch/layering.test.ts`. A new command needs an entry in `src/apps/cli/command-table.ts`, a use case and a command file:
 
 ```text
-apps  ->  adapters  ->  kernel  ->  ports  ->  contracts
+apps  ->  usecases  ->  adapters  ->  kernel  ->  ports  ->  contracts
 ```
 
 | Layer | Directory | Rules |
@@ -14,7 +14,8 @@ apps  ->  adapters  ->  kernel  ->  ports  ->  contracts
 | **Ports** | `src/ports/` | Pure TypeScript interfaces (`OrcaPort`, `ForgePort`, `StorePort`); zero `node:*` or external imports |
 | **Kernel** | `src/kernel/` | Pure deterministic logic (`policy.ts`, `risk.ts`, `roles.ts`, `oracle-roles.ts`, `review-loop.ts`, `hook-match.ts`, `model-family.ts`); zero I/O, clock, randomness, or `process.env` |
 | **Adapters** | `src/adapters/` | Concrete I/O implementations (`orca-cli/`, `forge/`, `git/`, `fs/`, `sqlite/`) |
-| **Apps** | `src/apps/` | CLI (`cli/`), shared local gate (`shared/`), and Orca plugin (`plugin/`) |
+| **Use cases** | `src/usecases/` | One flow for each operation (`review/`, `oracle/`, `push/`, `delegation/`, `status/`, `worker/`); returns data, formats nothing |
+| **Apps** | `src/apps/` | CLI (`cli/`) and Orca plugin (`plugin/`) |
 
 All `orca` CLI invocations live strictly in `src/adapters/orca-cli/`, and all Orca Host API calls live strictly in `src/apps/plugin/`.
 

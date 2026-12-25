@@ -1,5 +1,5 @@
 import { chmodSync } from "node:fs";
-import { REFERENCE } from "./builds.js";
+import { GO_BACK } from "./builds.js";
 import type { Sandbox, WorkerAnswer } from "./sandbox.js";
 
 /** One story played on both builds. Everything it does goes through the CLI, the plugin or files, never through source code. */
@@ -360,6 +360,7 @@ export const SCENARIOS: readonly Scenario[] = [
     await s.cli(["report"]); await s.cli(["report"], { text: true });
     await s.cli(["decide-review", id, "--rollback"]);
     await s.cli(["decide-review", id, "--accept"]);
+    await s.cli(["decide-review", id, "--rollback"], { text: true });
     await s.cli(["presence"]);
   } },
   ...([
@@ -404,7 +405,7 @@ export const SCENARIOS: readonly Scenario[] = [
     const id = caseOf(await s.cli(["review"]));
     s.commit({ "src/a.ts": "c\n" });
     await s.cli(["review"]);
-    s.installRelease(REFERENCE);
+    s.installRelease(GO_BACK);
     const read = (await s.cli(["status"])).out.data;
     s.note({ releaseReads: read.reviewers.concat(read.oracles).map((c: any) => [c.kind, c.status, c.round]), sameCase: read.reviewers.some((c: any) => c.caseId === id) });
     for (const args of [["why"], ["status", "--short"], ["report"], ["presence"], ["review"], ["review", "--sync-only"], ["oracle", "plan", "../plan.md"]]) await s.cli(args);
@@ -445,7 +446,7 @@ export const SCENARIOS: readonly Scenario[] = [
   { name: "init-doctor-guidance", play: async (s) => {
     s.project();
     s.write({ ".git/hooks/pre-push": "#!/bin/sh\necho mine\n", "../../hosts/local/.claude/settings.json": JSON.stringify({ model: "opus", hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo mine" }] }] } }), "../../hosts/local/.codex/config.toml": "model = \"x\"\n[features]\na = true\n" });
-    for (const args of [["init"], ["init"], ["doctor"], ["guidance"], ["guidance", "install"], ["guidance", "install"], ["guidance", "status"], ["guidance", "off"], ["guidance", "on"], ["guidance", "uninstall"], ["badge"], ["badge", "off"], ["badge", "style", "minimal"], ["quotas"], ["upgrade", "--check"]]) await s.cli(args);
+    for (const args of [["init"], ["init"], ["doctor"], ["guidance"], ["guidance", "install"], ["guidance", "install"], ["guidance", "status"], ["guidance", "off"], ["guidance", "on"], ["guidance", "uninstall"], ["badge"], ["badge", "off"], ["badge", "style", "minimal"], ["badge", "style", "minimal"], ["quotas"], ["upgrade", "--check"]]) await s.cli(args);
     await s.cli(["doctor"], { text: true });
   } },
   { name: "init-fresh-and-upgrade", play: async (s) => {
@@ -532,7 +533,7 @@ export const SCENARIOS: readonly Scenario[] = [
   } },
   { name: "paired-same-version", play: paired("same", "cli-terminals") },
   { name: "paired-host-api", play: paired("same", "host-terminals") },
-  { name: "paired-reference-version", play: paired("v5.2.7", "cli-terminals") },
+  { name: "paired-go-back-version", play: paired(GO_BACK, "cli-terminals") },
   { name: "paired-old-status", play: paired("v5.0.0", "cli-terminals") },
   { name: "paired-old-status-host-api", play: paired("v5.0.0", "host-terminals") },
   { name: "paired-late-reply", play: async (s) => {

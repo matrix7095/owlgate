@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import type { PolicySummaryView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { assertDesignSystemInvariants } from "./helpers/orca-layout-validator.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel, type VNode } from "./helpers/panel-harness.js";
 

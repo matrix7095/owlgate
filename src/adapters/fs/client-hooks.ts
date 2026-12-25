@@ -4,7 +4,12 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
 import { expandLeadingTilde, resolveWriteTarget } from "./path.js";
-import { buildOpenCodeGuidancePluginSource, buildPiGuidanceExtensionSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, inspectPiExtensionSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_PI_EXTENSION_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
+import { buildOpenCodeGuidancePluginSource, inspectOpenCodePluginSource, OWLGATE_OPENCODE_PLUGIN_FILENAME } from "../../kernel/opencode-guidance-plugin.js";
+import { buildPiGuidanceExtensionSource, inspectPiExtensionSource, OWLGATE_PI_EXTENSION_FILENAME } from "../../kernel/pi-guidance-extension.js";
+import { codexSlotsTrust, parseCodexHookTrustState } from "../../kernel/codex-trust.js";
+import { inspectAntigravityHooks, inspectClaudeSettingsHooks, mergeAntigravityHooks, mergeClaudeSettingsHooks, removeAntigravityHooks, removeClaudeSettingsHooks } from "../../kernel/guidance-hooks.js";
+import { inspectCodexHooks, mergeCodexHooksWithSlots, removeCodexHooks } from "../../kernel/codex-hooks.js";
+import { type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance-types.js";
 
 export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly codexFallbackDirs?: readonly string[]; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
 export interface ClientHooksMutationResult { readonly updatedPaths: readonly string[]; readonly preservedInertSlots: number; readonly warnings: readonly string[]; readonly codexPending?: CodexTrustPending; }

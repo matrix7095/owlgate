@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
-export type ArchLayer = "contracts" | "ports" | "kernel" | "adapters" | "apps";
+export type ArchLayer = "contracts" | "ports" | "kernel" | "adapters" | "usecases" | "apps";
 
 export interface ArchViolation {
   readonly rule: "layering" | "kernel-purity";
@@ -29,7 +29,8 @@ const ALLOWED_DOWNWARD_LAYERS: Readonly<Record<ArchLayer, ReadonlySet<ArchLayer>
   ports: new Set(["contracts", "ports"]),
   kernel: new Set(["contracts", "ports", "kernel"]),
   adapters: new Set(["contracts", "ports", "kernel", "adapters"]),
-  apps: new Set(["contracts", "ports", "kernel", "adapters", "apps"]),
+  usecases: new Set(["contracts", "ports", "kernel", "adapters", "usecases"]),
+  apps: new Set(["contracts", "ports", "kernel", "adapters", "usecases", "apps"]),
 };
 
 const MAX_SOFT_LINES = 400;
@@ -56,6 +57,7 @@ function classifyLayer(relFromSrc: string): ArchLayer | null {
     top === "ports" ||
     top === "kernel" ||
     top === "adapters" ||
+    top === "usecases" ||
     top === "apps"
   ) {
     return top;

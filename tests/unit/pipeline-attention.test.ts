@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildWorktreePipelines,
-  classifyPipelineAttention,
-  resolvePipelineAttentionVerdict,
-  type PipelineCaseInput,
-  type PipelineStepView,
-  type WorktreePipelineView,
-} from "../../src/apps/shared/pipeline-view.js";
+import { buildWorktreePipelines } from "../helpers/pipelines.js";
+import { classifyPipelineAttention, resolvePipelineAttentionVerdict } from "../../src/kernel/pipeline/attention.js";
+import { type PipelineCaseInput, type PipelineStepView, type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
 
 function mkCase(overrides: Partial<CaseRecord> & Pick<CaseRecord, "caseId" | "role" | "kind" | "status">): CaseRecord {

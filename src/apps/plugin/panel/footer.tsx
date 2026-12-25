@@ -1,214 +1,108 @@
-import { Box, IconButton, Separator, Text } from "orca";
-import { m, type SupportedLocale } from "../i18n/index.js";
-import type { V1PanelSnapshot } from "../v1-panel-service.js";
-import type { LeaseTtlPreset, LeaseTtlPresetId } from "./delegation.js";
-import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow } from "./primitives.js";
-import { Segmented } from "./timeline.js";
+import { Box, IconButton, read, Separator, Text } from "orca";
+import { m } from "../i18n/index.js";
+import { grantLease, installCli, isRepoDelegationOff, patchLeaseDrawer, revokeLease, updatePlugin } from "./flow/host-actions.js";
+import { drawerHost, closeReviewDrawer, toggleReviewDrawer } from "./flow/review-drawer.js";
+import { discardDraft, saveDraft } from "./flow/save-policy.js";
+import { setPaused } from "./flow/switches.js";
+import { getLeaseTtlPresets } from "./policy/delegation-draft.js";
+import { leaseDrawerAtom } from "./state/atoms.js";
+import { curRepo } from "./state/reads.js";
+import type { TimelineScope } from "./timeline/scope.js";
+import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, Segmented, SplitRow } from "./ui/layout.js";
+import type { HostView } from "./view/host-view.js";
 
-export function PanelFooter(p: {
-  readonly snap: V1PanelSnapshot | null;
-  readonly hostReady: boolean;
-  readonly locale: SupportedLocale;
-  readonly isBusy: boolean;
-  readonly pendingAction: string | null;
-  readonly cliIsOutdated: boolean;
-  readonly cliActionLocked: boolean;
-  readonly targetCliVersion: string | null;
-  readonly effectivePresence: "online" | "resting";
-  readonly activeLease: NonNullable<V1PanelSnapshot["delegation"]>["activeLease"];
-  readonly repoPath: string;
-  readonly repoDelegationDisabled?: boolean;
-  readonly globalDelegationDisabled?: boolean;
-  readonly leaseDrawerOpen: boolean;
-  readonly leasePreset: LeaseTtlPresetId;
-  readonly leasePresets: readonly LeaseTtlPreset[];
-  readonly leaseScope: "repo" | "global";
-  readonly showSaveBar: boolean;
-  readonly canSave: boolean;
-  readonly draftOk: boolean;
-  readonly draftReason: string | null;
-  readonly hasTopAccentPrimary: boolean;
-  readonly diagnostics: { readonly toggle: () => void; readonly tip: string; readonly open: boolean } | null;
-  readonly onSaveConfig: () => void;
-  readonly onDiscardConfig: () => void;
-  readonly onInstallCli: () => void;
-  readonly onUpdatePlugin: () => void;
-  readonly onSetPaused: (paused: boolean) => void;
-  readonly onToggleLeaseDrawer: () => void;
-  readonly onCloseLeaseDrawer: () => void;
-  readonly onSelectLeasePreset: (id: LeaseTtlPresetId) => void;
-  readonly onSelectLeaseScope: (scope: "repo" | "global") => void;
-  readonly onGrantLease: () => void;
-  readonly onRevokeLease: () => void;
-}) {
-  const {
-    snap, hostReady, locale, isBusy, pendingAction, cliIsOutdated, cliActionLocked, targetCliVersion,
-    effectivePresence, activeLease, repoPath, repoDelegationDisabled = false, globalDelegationDisabled = false,
-    leaseDrawerOpen, leasePreset, leasePresets,
-    leaseScope, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
-    onSaveConfig, onDiscardConfig, onInstallCli, onUpdatePlugin, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
-    onSelectLeasePreset, onSelectLeaseScope, onGrantLease, onRevokeLease,
-  } = p;
-  const lo = { locale };
-  const allDelegationDisabled = Boolean(globalDelegationDisabled && (repoDelegationDisabled || !repoPath));
-  const drawerActive = hostReady && leaseDrawerOpen && !allDelegationDisabled;
-  const restingOwnsAccent = hostReady && effectivePresence === "resting" && !showSaveBar && !drawerActive;
-  const upgradeOwnsAccent = !showSaveBar && !drawerActive && !restingOwnsAccent && !hasTopAccentPrimary;
+const CARD = { direction: "column", gap: "xs", padding: "sm", radius: "md", background: "card", border: true } as const;
+const accentIf = (isPrimary: boolean) => (isPrimary ? { v: "solid", tone: "accent" } as const : { v: "outline" } as const);
 
-  const pluginLabel = snap?.pluginVersion ? `v${snap.pluginVersion}` : "—";
-  const details = snap?.cliVersion && snap.cliVersion !== snap.pluginVersion
-    ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo) : null;
-  const version = p.diagnostics && snap?.pluginVersion
-    ? <Btn tip={details ? `${p.diagnostics.tip} · ${details}` : p.diagnostics.tip} tone={p.diagnostics.open ? "accent" : "neutral"} onPress={p.diagnostics.toggle}>{pluginLabel}</Btn>
-    : <Muted truncate>{pluginLabel}</Muted>;
+export interface SaveBarView { readonly canSave: boolean; /** Why the draft cannot be saved. */ readonly reason: string | null }
+const SaveBar = ({ canSave, reason, view: { locale, isBusy } }: SaveBarView & { readonly view: HostView }) => (
+  <Box {...CARD}>
+    {reason ? <Text size="xs" tone="warning">{reason}</Text> : null}
+    <SplitRow>
+      <HRow>
+        <Btn v="solid" tone="accent" disabled={!canSave} onPress={saveDraft}>{m.common_save({}, { locale })}</Btn>
+        <Btn v="outline" disabled={isBusy} onPress={discardDraft}>{m.common_undo({}, { locale })}</Btn>
+      </HRow>
+      <Muted truncate>{m.common_unsaved({}, { locale })}</Muted>
+    </SplitRow>
+  </Box>
+);
 
+interface LeaseLimits { readonly isRepoOff: boolean; readonly isGlobalOff: boolean; /** Nothing can be delegated. */ readonly isOff: boolean }
+function leaseLimits({ snap }: HostView): LeaseLimits {
+  const isRepoOff = isRepoDelegationOff(), isGlobalOff = snap?.globalPolicy?.delegation?.enabled === false;
+  return { isRepoOff, isGlobalOff, isOff: isGlobalOff && (isRepoOff || !curRepo()) };
+}
+/** For how long, and where, the agents may decide alone. */
+function LeaseDrawer({ view: { locale, isBusy, pending }, limits: { isRepoOff, isGlobalOff, isOff }, hasSaveBar }: { readonly view: HostView; readonly limits: LeaseLimits; readonly hasSaveBar: boolean }) {
+  const lo = { locale }, { preset, scope } = read(leaseDrawerAtom), canUseRepo = Boolean(curRepo()) && !isRepoOff, close = () => patchLeaseDrawer({ isOpen: false });
+  return (
+    <Box {...CARD}>
+      <SplitRow>
+        <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
+        <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={close} />
+      </SplitRow>
+      <Segmented columns={4} items={getLeaseTtlPresets(locale).map(({ id, label }) => ({ id, label, active: preset === id, disabled: isBusy, onPress: () => patchLeaseDrawer({ preset: id }) }))} />
+      <Segmented columns={1} items={[
+        { id: "repo", label: m.delegation_scope_repo({}, lo), active: scope === "repo" && canUseRepo, disabled: isBusy || !canUseRepo, onPress: () => patchLeaseDrawer({ scope: "repo" }) },
+        { id: "global", label: m.delegation_scope_global({}, lo), active: scope === "global" || !canUseRepo, disabled: isBusy || isGlobalOff, onPress: () => patchLeaseDrawer({ scope: "global" }) },
+      ]} />
+      <Muted>{isRepoOff && !isGlobalOff ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({}, lo)}</Muted>
+      <HRow>
+        <Btn {...accentIf(!hasSaveBar)} disabled={isBusy || isOff} onPress={() => void grantLease()}>{pending === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}</Btn>
+        <Btn v="outline" disabled={isBusy} onPress={close}>{m.common_cancel({}, lo)}</Btn>
+      </HRow>
+    </Box>
+  );
+}
+
+const SCOPE_NAMES = { worktree: m.scope_worktree, project: m.scope_project, host: m.scope_host } as const;
+/** The version is also the button for the review data. */
+function Versions({ view: { snap, locale, hostId, cli, isBusy, pending }, diagnosedScope, canAccent }: { readonly view: HostView; readonly diagnosedScope: TimelineScope | null; readonly canAccent: boolean }) {
+  const lo = { locale }, { pluginVersion, cliVersion, pluginUpdate } = snap ?? {}, name = pluginVersion ? `v${pluginVersion}` : "—", cliText = cliVersion ? <Muted truncate>{`CLI ${cliVersion}`}</Muted> : null;
+  const both = pluginVersion && cliVersion && cliVersion !== pluginVersion ? m.system_footer_plugin_cli({ plugin: pluginVersion, cli: cliVersion }, lo) : null, tip = diagnosedScope ? m.review_diag_tip({ scope: SCOPE_NAMES[diagnosedScope]({}, lo) }, lo) : "";
+  const toggle = () => {
+    patchLeaseDrawer({ isOpen: false });
+    void toggleReviewDrawer(hostId);
+  };
+  const version = diagnosedScope && pluginVersion ? <Btn tip={both ? `${tip} · ${both}` : tip} tone={drawerHost() === hostId ? "accent" : "neutral"} onPress={toggle}>{name}</Btn> : <Muted truncate>{name}</Muted>;
+  if (snap?.cliMissing) return version;
+  if (cli.isOld) return <HRow>{version}{cliText}<Btn {...accentIf(canAccent)} icon="upload" tip={m.system_footer_upgrade_tip({ version: cli.wanted ?? "" }, lo)} disabled={cli.isLocked} onPress={() => void installCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn></HRow>;
+  if (pluginUpdate?.updateAvailable && !pluginUpdate.isDevInstall) {
+    const { latestVersion } = pluginUpdate;
+    return <HRow>{version}<Muted truncate>{`v${latestVersion}`}</Muted><Btn v="outline" icon="upload" tip={m.system_plugin_update_tip({ version: latestVersion }, lo)} disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({}, lo)}</Btn></HRow>;
+  }
+  return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}</HRow>;
+}
+
+function PresenceButton({ view: { snap, locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {
+  const lo = { locale }, hasLease = Boolean(snap?.delegation?.activeLease), { isOpen } = read(leaseDrawerAtom);
+  if (isResting) {
+    const label = pending === "revoke-lease" ? m.delegation_footer_revoking : hasLease ? m.delegation_footer_revoke : m.delegation_footer_go_online;
+    return <Btn {...accentIf(canAccent)} tip={hasLease ? m.delegation_footer_revoke_tip({}, lo) : m.delegation_footer_go_online_tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
+  }
+  const toggle = () => {
+    closeReviewDrawer();
+    patchLeaseDrawer(isOpen ? { isOpen: false } : { isOpen: true, scope: curRepo() && !isRepoDelegationOff() ? "repo" : "global" });
+  };
+  return <Btn v={isOpen ? "ghost" : "outline"} tone="neutral" tip={isOff ? m.delegation_footer_disabled_tip({}, lo) : m.delegation_footer_btn_tip({}, lo)} disabled={isBusy || isOff} onPress={toggle}>{m.delegation_footer_btn({}, lo)}</Btn>;
+}
+function PauseButton({ view: { snap, locale, isBusy } }: { readonly view: HostView }) {
+  const isPaused = Boolean(snap?.paused), label = isPaused ? m.footer_resume_dispatch({}, { locale }) : m.footer_pause_dispatch({}, { locale });
+  return <IconButton icon={isPaused ? "play" : "pause"} label={label} tooltip={label} size="xs" variant={isPaused ? "solid" : "ghost"} tone={isPaused ? "warning" : "neutral"} disabled={isBusy} onPress={() => setPaused(!isPaused)} />;
+}
+
+/** Only one button of the panel may have the accent color: save, then the lease, then an upgrade. */
+export function PanelFooter({ view, saveBar, diagnosedScope, hasNoticeAccent }: { readonly view: HostView; readonly saveBar: SaveBarView | null; /** The scope of the review data, or null when it cannot be shown now. */ readonly diagnosedScope: TimelineScope | null; readonly hasNoticeAccent: boolean }) {
+  const { isReady, isResting } = view, limits = leaseLimits(view), hasSaveBar = saveBar !== null, isDrawerOpen = isReady && read(leaseDrawerAtom).isOpen && !limits.isOff, isFree = !hasSaveBar && !isDrawerOpen, isRestingFirst = isReady && isResting && isFree;
   return (
     <Box direction="column" gap="xs" shrink={false}>
-      {showSaveBar ? (
-        <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
-          {!draftOk && draftReason ? <Text size="xs" tone="warning">{draftReason}</Text> : null}
-          <SplitRow>
-            <HRow>
-              <Btn v="solid" tone="accent" disabled={!canSave} onPress={onSaveConfig}>{m.common_save({}, lo)}</Btn>
-              <Btn v="outline" disabled={isBusy} onPress={onDiscardConfig}>{m.common_undo({}, lo)}</Btn>
-            </HRow>
-            <Muted truncate>{m.common_unsaved({}, lo)}</Muted>
-          </SplitRow>
-        </Box>
-      ) : null}
-      {drawerActive ? (
-        <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
-          <SplitRow>
-            <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
-            <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={onCloseLeaseDrawer} />
-          </SplitRow>
-          <Segmented
-            columns={4}
-            items={leasePresets.map((pr) => ({
-              id: pr.id,
-              label: pr.label,
-              active: leasePreset === pr.id,
-              disabled: isBusy,
-              onPress: () => onSelectLeasePreset(pr.id),
-            }))}
-          />
-          <Segmented
-            columns={1}
-            items={[
-              {
-                id: "repo",
-                label: m.delegation_scope_repo({}, lo),
-                active: leaseScope === "repo" && Boolean(repoPath) && !repoDelegationDisabled,
-                disabled: isBusy || !repoPath || repoDelegationDisabled,
-                onPress: () => onSelectLeaseScope("repo"),
-              },
-              {
-                id: "global",
-                label: m.delegation_scope_global({}, lo),
-                active: leaseScope === "global" || !repoPath || repoDelegationDisabled,
-                disabled: isBusy || globalDelegationDisabled,
-                onPress: () => onSelectLeaseScope("global"),
-              },
-            ]}
-          />
-          <Muted>{repoDelegationDisabled && !globalDelegationDisabled ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({}, lo)}</Muted>
-          <HRow>
-            <Btn
-              v={showSaveBar ? "outline" : "solid"}
-              {...(showSaveBar ? {} : { tone: "accent" as const })}
-              disabled={isBusy || allDelegationDisabled}
-              onPress={onGrantLease}
-            >
-              {pendingAction === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}
-            </Btn>
-            <Btn v="outline" disabled={isBusy} onPress={onCloseLeaseDrawer}>{m.common_cancel({}, lo)}</Btn>
-          </HRow>
-        </Box>
-      ) : null}
+      {saveBar ? <SaveBar {...saveBar} view={view} /> : null}
+      {isDrawerOpen ? <LeaseDrawer view={view} limits={limits} hasSaveBar={hasSaveBar} /> : null}
       <Separator />
       <SplitRow>
-        <Grow>
-          <HRow>
-            {snap?.cliMissing ? (
-              version
-            ) : cliIsOutdated ? (
-              <HRow>
-                {version}
-                {snap?.cliVersion ? <Muted truncate>{`CLI ${snap.cliVersion}`}</Muted> : null}
-                <Btn
-                  v={upgradeOwnsAccent ? "solid" : "outline"}
-                  {...(upgradeOwnsAccent ? { tone: "accent" as const } : {})}
-                  icon="upload"
-                  tip={m.system_footer_upgrade_tip({ version: targetCliVersion ?? snap?.pluginVersion ?? "" }, lo)}
-                  disabled={cliActionLocked}
-                  onPress={onInstallCli}
-                >
-                  {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}
-                </Btn>
-              </HRow>
-            ) : snap?.pluginUpdate?.updateAvailable && !snap.pluginUpdate.isDevInstall ? (
-              <HRow>
-                {version}
-                <Muted truncate>{`v${snap.pluginUpdate.latestVersion}`}</Muted>
-                <Btn
-                  v="outline"
-                  icon="upload"
-                  tip={m.system_plugin_update_tip({ version: snap.pluginUpdate.latestVersion }, lo)}
-                  disabled={isBusy}
-                  onPress={onUpdatePlugin}
-                >
-                  {pendingAction === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({}, lo)}
-                </Btn>
-              </HRow>
-            ) : (
-              details && !p.diagnostics ? <Muted truncate>{details}</Muted> : <HRow>
-                {version}
-                {details ? <Muted truncate>{`CLI ${snap?.cliVersion}`}</Muted> : null}
-              </HRow>
-            )}
-          </HRow>
-        </Grow>
-        {hostReady ? (
-          <NoShrink>
-            <HRow>
-              {effectivePresence === "resting" ? (
-                <Btn
-                  v={restingOwnsAccent ? "solid" : "outline"}
-                  {...(restingOwnsAccent ? { tone: "accent" as const } : {})}
-                  tip={activeLease ? m.delegation_footer_revoke_tip({}, lo) : m.delegation_footer_go_online_tip({}, lo)}
-                  disabled={isBusy}
-                  onPress={onRevokeLease}
-                >
-                  {pendingAction === "revoke-lease"
-                    ? m.delegation_footer_revoking({}, lo)
-                    : activeLease
-                      ? m.delegation_footer_revoke({}, lo)
-                      : m.delegation_footer_go_online({}, lo)}
-                </Btn>
-              ) : (
-                <Btn
-                  v={leaseDrawerOpen ? "ghost" : "outline"}
-                  tone="neutral"
-                  tip={allDelegationDisabled ? m.delegation_footer_disabled_tip({}, lo) : m.delegation_footer_btn_tip({}, lo)}
-                  disabled={isBusy || allDelegationDisabled}
-                  onPress={onToggleLeaseDrawer}
-                >
-                  {m.delegation_footer_btn({}, lo)}
-                </Btn>
-              )}
-              <IconButton
-                icon={snap?.paused ? "play" : "pause"}
-                label={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
-                tooltip={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
-                size="xs"
-                variant={snap?.paused ? "solid" : "ghost"}
-                tone={snap?.paused ? "warning" : "neutral"}
-                disabled={isBusy}
-                onPress={() => onSetPaused(!snap?.paused)}
-              />
-            </HRow>
-          </NoShrink>
-        ) : null}
+        <Grow><HRow><Versions view={view} diagnosedScope={diagnosedScope} canAccent={isFree && !isRestingFirst && !hasNoticeAccent} /></HRow></Grow>
+        {isReady ? <NoShrink><HRow><PresenceButton view={view} isOff={limits.isOff} canAccent={isRestingFirst} /><PauseButton view={view} /></HRow></NoShrink> : null}
       </SplitRow>
     </Box>
   );

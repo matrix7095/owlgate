@@ -1,7 +1,7 @@
-import { appendUntrustedBlock } from "./oracle-roles.js";
+import { appendUntrustedBlock } from "./spec-text.js";
 import { isGeneratedArtifactPath } from "./policy.js";
 import type { GlobMatcher } from "./risk.js";
-import type { ReviewerSpecInput } from "./roles.js";
+import type { ReviewerSpecInput } from "./review-spec.js";
 import { extractUnifiedDiffPath, splitUnifiedDiffSections } from "./utils.js";
 
 export function filterGeneratedUnifiedDiff(rawDiff: string, extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): string {

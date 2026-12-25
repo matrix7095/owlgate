@@ -1,11 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { validateRubricDocument, type RubricDocument, type RubricNamespace } from "../../kernel/rubrics.js";
+import { parseTreeZ } from "../../kernel/git-output.js";
 import { resolvePrimaryRepoRoot, runGitRaw } from "../git/index.js";
+import { readBlobs } from "../git/objects.js";
 import { BUILTIN_RUBRIC_ASSET_REL_PATHS, getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset.js";
-import { resolveGlobalPolicyPath } from "./policy.js";
+import { resolveGlobalPolicyPath } from "./policy-paths.js";
 
 export const REPO_RUBRICS_REL_DIR = ".owlgate/rubrics";
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
@@ -133,58 +134,31 @@ export function loadDirectoryRubrics(dirPath: string, expectedNamespace: "user" 
   return { docs, warnings };
 }
 
-type BatchBlobRes = { readonly ok: true; readonly raw: string } | { readonly ok: false; readonly err: string };
-
-function readGitBlobsBatched(repoRoot: string, shas: readonly string[]): Map<string, BatchBlobRes> {
-  const out = new Map<string, BatchBlobRes>();
-  let buf: Buffer;
-  try {
-    buf = execFileSync("git", ["cat-file", "--batch"], { cwd: repoRoot, input: `${shas.join("\n")}\n`, maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 15_000, stdio: ["pipe", "pipe", "pipe"] });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    for (const sha of shas) out.set(sha, { ok: false, err: msg });
-    return out;
-  }
-  let offset = 0;
-  for (const sha of shas) {
-    const nl = buf.indexOf(0x0a, offset);
-    if (nl < 0) { out.set(sha, { ok: false, err: "truncated cat-file --batch stream" }); continue; }
-    const hdr = buf.subarray(offset, nl).toString("utf8").trim();
-    if (hdr.endsWith(" missing")) { out.set(sha, { ok: false, err: `missing object ${sha}` }); offset = nl + 1; continue; }
-    const size = Number.parseInt(hdr.split(/\s+/)[2] ?? "", 10);
-    if (!Number.isInteger(size) || size < 0 || nl + 1 + size > buf.length) { out.set(sha, { ok: false, err: `malformed cat-file header "${hdr}"` }); break; }
-    out.set(sha, { ok: true, raw: buf.subarray(nl + 1, nl + 1 + size).toString("utf8") });
-    offset = nl + 1 + size + (buf[nl + 1 + size] === 0x0d && buf[nl + 2 + size] === 0x0a ? 2 : 1);
-  }
-  for (const sha of shas) if (!out.has(sha)) out.set(sha, { ok: false, err: "missing from cat-file --batch response" });
-  return out;
+/** Why an entry of the rubrics folder is not read, or null. */
+function refuseEntry(mode: string, path: string, where: string): string | null {
+  if (mode !== "100644" && mode !== "100755") return `Rejected non-regular rubric entry (${mode}) at ${where}`;
+  return path.includes("..") || !path.startsWith(`${REPO_RUBRICS_REL_DIR}/`) ? `Rejected unsafe rubric path at ${where}` : null;
 }
 
 export function loadRepoRubricsAtRef(repoRoot: string, gitRef: string): RubricCatalogLoadResult {
-  const docs: RubricDocument[] = [], warnings: string[] = [];
-  let rawTree = "";
-  try { rawTree = runGitRaw(repoRoot, ["ls-tree", "-r", "-z", gitRef, "--", REPO_RUBRICS_REL_DIR]); } catch { return { docs, warnings }; }
-  const steps: Array<{ readonly warn?: string; readonly relPath?: string; readonly sha?: string }> = [], uniqueShas: string[] = [], seenShas = new Set<string>();
-  for (const entry of rawTree.split("\0").filter(Boolean)) {
-    const tab = entry.indexOf("\t");
-    if (tab < 0) continue;
-    const meta = entry.slice(0, tab).trim().split(/\s+/), mode = meta[0] ?? "", sha = meta[2] ?? "", relPath = entry.slice(tab + 1).trim();
-    if (!relPath.toLowerCase().endsWith(".md")) continue;
-    if (mode !== "100644" && mode !== "100755") steps.push({ warn: `Rejected non-regular rubric entry (${mode}) at ${gitRef}:${relPath}` });
-    else if (relPath.includes("..") || !relPath.startsWith(`${REPO_RUBRICS_REL_DIR}/`)) steps.push({ warn: `Rejected unsafe rubric path at ${gitRef}:${relPath}` });
-    else if (!sha) steps.push({ warn: `Failed to read ${gitRef}:${relPath}: missing object id` });
-    else { if (!seenShas.has(sha)) { seenShas.add(sha); uniqueShas.push(sha); } steps.push({ relPath, sha }); }
-  }
-  const blobs = uniqueShas.length > 0 ? readGitBlobsBatched(repoRoot, uniqueShas) : null, seenIds = new Set<string>();
-  for (const step of steps) {
-    if (step.warn) { warnings.push(step.warn); continue; }
-    const blob = blobs?.get(step.sha!);
-    if (!blob?.ok) { warnings.push(`Failed to read ${gitRef}:${step.relPath}: ${blob?.err ?? "unknown error"}`); continue; }
-    const parsed = parseRubricMarkdown(blob.raw, "repo", `${gitRef}:${step.relPath}`);
-    if (!parsed.ok) { warnings.push(parsed.error); continue; }
-    if (seenIds.has(parsed.doc.id)) { warnings.push(`Duplicate rubric id "${parsed.doc.id}" at ${gitRef}:${step.relPath}; ignored.`); continue; }
-    seenIds.add(parsed.doc.id);
-    docs.push(parsed.doc);
+  const docs: RubricDocument[] = [], warnings: string[] = [], seenIds = new Set<string>();
+  let tree = "";
+  try { tree = runGitRaw(repoRoot, ["ls-tree", "-r", "-z", gitRef, "--", REPO_RUBRICS_REL_DIR]); } catch { return { docs, warnings }; }
+  const entries = parseTreeZ(tree).filter((e) => e.path.trim().toLowerCase().endsWith(".md")).map(({ mode, sha, path }) => {
+    const relPath = path.trim(), where = `${gitRef}:${relPath}`;
+    return { sha, where, refused: refuseEntry(mode, relPath, where) };
+  });
+  const blobs = readBlobs(repoRoot, [...new Set(entries.filter((e) => !e.refused).map((e) => e.sha))]);
+  for (const { sha, where, refused } of entries) {
+    const blob = blobs.get(sha), parsed = !refused && blob?.ok ? parseRubricMarkdown(blob.raw, "repo", where) : null;
+    if (refused) warnings.push(refused);
+    else if (!blob?.ok) warnings.push(`Failed to read ${where}: ${blob?.err ?? "unknown error"}`);
+    else if (!parsed?.ok) warnings.push(parsed!.error);
+    else if (seenIds.has(parsed.doc.id)) warnings.push(`Duplicate rubric id "${parsed.doc.id}" at ${where}; ignored.`);
+    else {
+      seenIds.add(parsed.doc.id);
+      docs.push(parsed.doc);
+    }
   }
   return { docs, warnings };
 }

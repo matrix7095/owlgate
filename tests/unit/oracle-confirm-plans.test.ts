@@ -7,7 +7,7 @@ import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { confirmationState } from "../../src/kernel/plan-confirmation.js";
-import { formatFindingsForDisplay } from "../../src/kernel/roles.js";
+import { formatFindingsForDisplay } from "../../src/kernel/review-spec.js";
 
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { ForgePort } from "../../src/ports/forge.js";

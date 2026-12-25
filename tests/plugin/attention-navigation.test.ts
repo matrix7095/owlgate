@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, hostOptions, pickHostRow, shownHost } from "./helpers/panel-harness.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 
 const fixtures = loadPanelCheckScenarios();
 

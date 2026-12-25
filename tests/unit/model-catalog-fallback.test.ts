@@ -10,7 +10,7 @@ import {
 } from "../../src/adapters/fs/model-catalog-cache.js";
 import { OrcaCliPort, parseAgentModelsOutcome } from "../../src/adapters/orca-cli/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { discoverAvailableModels } from "../../src/apps/cli/commands/review-helpers.js";
+import { discoverAvailableModels } from "../../src/usecases/models.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { readProjectScope, withProjectScope } from "../../src/apps/shared/project-scope.js";
+import { readProjectScope, withProjectScope } from "../../src/usecases/evidence/project-scope.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 
 const cleanup: (() => void)[] = [];

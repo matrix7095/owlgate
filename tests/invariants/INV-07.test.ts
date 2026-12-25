@@ -1,16 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { checkGateInitiationWithDb } from "../../src/apps/cli/commands/guidance-cmd.js";
+import { checkGateInitiationWithDb } from "../../src/usecases/start-guard.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import {
   canInitiateGate,
   DEFAULT_WORKER_LIVENESS_MARGIN_MS,
   isRunningCaseFresh,
 } from "../../src/kernel/review-loop.js";
+import type { OrcaPort } from "../../src/ports/orca.js";
 
 describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live worker terminals", () => {
   it("blocks initiation when OWLGATE_ACTIVE=1", () => {
@@ -213,22 +215,35 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
     }
   });
 
-  it("persists running case state before workerStart in both oracle-cmd and review-cmd", () => {
-    const oracleSrc = readFileSync(join(process.cwd(), "src/apps/cli/commands/oracle-cmd.ts"), "utf8");
-    const reviewSrc = readFileSync(join(process.cwd(), "src/apps/cli/commands/review-cmd.ts"), "utf8");
-
-    const oracleUpsertIdx = oracleSrc.indexOf('status: "running", round,');
-    const oracleStartIdx = oracleSrc.indexOf("await input.orca.workerStart(");
-    expect(oracleUpsertIdx).toBeGreaterThan(-1);
-    expect(oracleStartIdx).toBeGreaterThan(oracleUpsertIdx);
-
-    const reviewUpsertIdx = Math.max(
-      reviewSrc.indexOf("store.beginRunningCase("),
-      reviewSrc.indexOf("store.tryBeginRunningCaseWithSlot("),
-    );
-    const reviewStartIdx = reviewSrc.indexOf("await orca.workerStart(");
-    expect(reviewUpsertIdx).toBeGreaterThan(-1);
-    expect(reviewStartIdx).toBeGreaterThan(reviewUpsertIdx);
+  it("saves the running case before it starts a reviewer or an Oracle", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-inv07-order-"));
+    try {
+      const repo = join(tmp, "repo"), v1DbPath = join(tmp, "state", "v1.sqlite"), planPath = join(tmp, "plan.md");
+      mkdirSync(repo);
+      const commit = (text: string) => { writeFileSync(join(repo, "app.ts"), text, "utf8"); runGit(repo, ["add", "."]); runGit(repo, ["-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "x"]); };
+      runGit(repo, ["init", "-q", "-b", "main"]);
+      commit("export const v = 1;\n");
+      runGit(repo, ["checkout", "-qb", "feat/x"]);
+      commit("export const v = 2;\n");
+      writeFileSync(planPath, "# Plan\n\nProblem, constraints, design and checks.\n", "utf8");
+      const seen: unknown[] = [];
+      const orca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+        listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listAgents: async () => [],
+        workerStart: async () => {
+          const db = new DatabaseSync(v1DbPath, { readOnly: true });
+          try { seen.push(...db.prepare("SELECT kind, status FROM cases WHERE status = 'running'").all().map((row) => ({ ...row }))); } finally { db.close(); }
+          throw new Error("The worker does not start.");
+        },
+      };
+      const ctx = { cwd: repo, v1DbPath, orca: orca as OrcaPort, pollIntervalMs: 1, env: { ...process.env, HOME: tmp, XDG_CONFIG_HOME: tmp, XDG_STATE_HOME: tmp } };
+      await runCli(["review", "--json"], ctx);
+      await runCli(["oracle", "plan", planPath, "--json"], ctx);
+      expect(new Set(seen.map((row) => JSON.stringify(row)))).toEqual(new Set(['{"kind":"review","status":"running"}', '{"kind":"plan","status":"running"}']));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("F2 regression: honors repo review.timeout_minutes (60m -> 65m liveness) across review --skip, oracle, config set/unset/promote, and remind", async () => {

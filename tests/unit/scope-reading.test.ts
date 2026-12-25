@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readProjectScope, scopeProblem } from "../../src/apps/shared/project-scope.js";
+import { readProjectScope, scopeProblem } from "../../src/usecases/evidence/project-scope.js";
 import { planProject, scopeDoc, verdict } from "../helpers/plan-project.js";
 
 const cleanup: (() => void)[] = [];

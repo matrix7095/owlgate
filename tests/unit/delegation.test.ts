@@ -10,9 +10,10 @@ import { clearDelegationProbeCache, resolveProbeScriptPath, runDelegationScriptP
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import { grantBoundedDelegationLease, syncPresenceMirror } from "../../src/apps/shared/delegation-state.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { grantBoundedDelegationLease } from "../../src/usecases/delegation/lease.js";
+import { syncPresenceMirror } from "../../src/usecases/delegation/state.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   evaluateDelegationPep,
@@ -28,6 +29,7 @@ import {
   resolveDelegationRoute,
 } from "../../src/kernel/delegation.js";
 import type { OrcaPort, OrcaSendMessageRequest, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 function initGitRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "owlgate-del-repo-"));
@@ -542,6 +544,13 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
 
       const acceptRes = await runCli(["decide-review", caseId2, "--accept"], { cwd: repoDir, v1DbPath: dbPath });
       expect(acceptRes.exitCode).toBe(0);
+      expect(acceptRes.plainText).toBe(`Accepted decision ${caseId2} (opt_b).\n`);
+      const acceptedRb = await runCli(["decide-review", caseId2, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
+      expect(acceptedRb.exitCode).toBe(3);
+      expect(acceptedRb.output.data).toMatchObject({ reviewStatus: "accepted", manualRequired: true, executed: false });
+      expect(acceptedRb.plainText).toContain("Compensation requires manual execution (None of the 1 commit(s)");
+      expect(acceptedRb.plainText).toContain("Summary: Revert opt_b");
+      expect(acceptedRb.plainText).toContain(`After completing, run: owlgate decide-review ${caseId2} --rollback --confirm-manual`);
 
       const revokeRes = await runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath });
       expect(revokeRes.exitCode).toBe(0);
@@ -856,11 +865,10 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(narrowRes.exitCode).toBe(3);
       expect(narrowRes.output.data?.["blockedBy"]).toBe("l2_risk");
 
-      const bundleSrc = join(process.cwd(), "bin", "owlgate.bundle.mjs");
       const isolatedDir = join(stateDir, "isolated-bin");
       mkdirSync(isolatedDir, { recursive: true });
       const isolatedBundle = join(isolatedDir, "owlgate.bundle.mjs");
-      copyFileSync(bundleSrc, isolatedBundle);
+      copyFileSync(latestBundle("owlgate"), isolatedBundle);
       const storeBeforeBundle = new SqliteV1Store(dbPath);
       const casesBeforeBundle = storeBeforeBundle.listCases({ limit: 100 }).length;
       storeBeforeBundle.close();

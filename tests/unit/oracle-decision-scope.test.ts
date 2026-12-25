@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadBuiltinRubrics } from "../../src/adapters/fs/rubrics.js";
-import { loadPromptTemplate } from "../../src/apps/cli/commands/review-helpers.js";
-import { buildOracleDecideSpec } from "../../src/kernel/oracle-roles.js";
+import { loadPromptTemplate } from "../../src/usecases/prompts.js";
+import { buildOracleDecideSpec } from "../../src/kernel/oracle-specs.js";
 
 describe("delegated engineering choices", () => {
   it("distinguishes proven equivalence from missing evidence throughout the decision request", () => {

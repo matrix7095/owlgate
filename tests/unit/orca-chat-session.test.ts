@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  isWorkerHandleAlive, resolveAuthor, resolveProviderSessionIdForTerminal, teardownWorker, waitForTerminalTurnIdle,
-} from "../../src/apps/cli/commands/review-helpers.js";
+import { isWorkerHandleAlive, resolveProviderSessionIdForTerminal, waitForTerminalTurnIdle } from "../../src/usecases/worker/terminal.js";
+import { resolveAuthor } from "../../src/usecases/author.js";
+import { teardownWorker } from "../../src/usecases/worker/release.js";
 import {
   formatOrcaSessionHandle, isOrcaSessionHandle, listOrcaEnvHandles, matchesOrcaSessionAgent,
   parseOrcaSessionHandle, resolveOrcaCallerHandle,

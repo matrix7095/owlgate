@@ -17,6 +17,11 @@ export function keepsOwnerDecisions(earlier: string, plan: string): boolean {
   return !before || `${ownerDecisions(plan)}\n`.startsWith(`${before}\n`);
 }
 
+/** The last earlier line can have gained trailing space. */
+const startsWithLines = (after: readonly string[], before: readonly string[]): boolean => before.every((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) === line);
+const approves = (record: RegExpExecArray, pending: { readonly caseId: string; readonly round: number }): boolean =>
+  record[1] === pending.caseId && Number(record[2]) === pending.round && record[3]!.toLowerCase() === "approve";
+
 /**
  * Compares a plan file with the exact snapshot that waits for the owner. `changed`: earlier text was edited, or more than
  * one plain answer was added, so the plan needs a full review. `confirmed`: one approval of this case and round was appended, with the
@@ -24,7 +29,7 @@ export function keepsOwnerDecisions(earlier: string, plan: string): boolean {
  */
 export function confirmationState(snapshot: string, plan: string, pending: { readonly caseId: string; readonly round: number }): "confirmed" | "waiting" | "changed" {
   const before = lines(snapshot), after = lines(plan);
-  if (before.some((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) !== line)) return "changed";
+  if (!startsWithLines(after, before)) return "changed";
   const records: RegExpExecArray[] = [];
   let fence: string | null = null, decisionLevel = 0, other = false, words = false;
   for (const [i, line] of after.entries()) {
@@ -48,7 +53,7 @@ export function confirmationState(snapshot: string, plan: string, pending: { rea
     else if (line.replace(/^\s*(?:>\s*)*/, "").trim()) { if (records.length) words = true; else other = true; }
   }
   const [record] = records;
-  if (!record || records.length > 1 || !words || record[1] !== pending.caseId || Number(record[2]) !== pending.round || record[3]!.toLowerCase() !== "approve") return "waiting";
+  if (!record || records.length > 1 || !words || !approves(record, pending)) return "waiting";
   return other ? "changed" : "confirmed";
 }
 

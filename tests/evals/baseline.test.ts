@@ -2,9 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadPromptTemplate, loadReviewerPromptTemplate } from "../../src/apps/cli/commands/review-helpers.js";
-import { buildOraclePlanSpec } from "../../src/kernel/oracle-roles.js";
-import { buildReviewerSpec } from "../../src/kernel/roles.js";
+import { loadPromptTemplate, loadReviewerPromptTemplate } from "../../src/usecases/prompts.js";
+import { buildOraclePlanSpec } from "../../src/kernel/oracle-specs.js";
+import { buildReviewerSpec } from "../../src/kernel/review-spec.js";
 import baselineJson from "./baseline.json" with { type: "json" };
 import { evaluateEvalRun, thresholdsFromBaselinePp, type EvalTrialResult, type SeededBugTask } from "./runner.js";
 

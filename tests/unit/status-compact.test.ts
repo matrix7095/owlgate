@@ -2,15 +2,16 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { runGit, resolveDefaultBranchAndTarget } from "../../src/adapters/git/index.js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { compactWorktreePipelines, type WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
+import { type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const tempDirs: string[] = [];
-const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -271,8 +272,7 @@ describe("owlgate status --compact and stdout pipe drain", () => {
       store.close();
     }
 
-    const bundle = join(REPO_ROOT, "bin", "owlgate.bundle.mjs");
-    const res = spawnSync(process.execPath, [bundle, "status", "--all", "--json"], {
+    const res = spawnSync(process.execPath, [latestBundle("owlgate"), "status", "--all", "--json"], {
       cwd: dir,
       env: { ...process.env, OWLGATE_V1_DB_PATH: dbPath },
       encoding: "utf8",

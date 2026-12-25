@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { discoverOrcaCliHostsAsync, parseOrcaHostListJson } from "../../src/apps/plugin/orca-env/hosts.js";
-import type { CliHostsRes } from "../../src/apps/plugin/orca-env/types.js";
+import { discoverOrcaCliHostsAsync, parseOrcaHostListJson } from "../../src/apps/plugin/hosts/discovery.js";
+import type { CliHostsRes } from "../../src/apps/plugin/hosts/types.js";
 import { pruneSnapshotForPersistence } from "../../src/apps/plugin/snapshot-persist.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import { collectText, findNodes, hostOptions, loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
 

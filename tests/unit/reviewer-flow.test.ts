@@ -4,12 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  buildWorkerStartArgs,
-  classifyReceipt,
-  deriveRetryRequestUUID,
-  isRecoverableStartUnknown,
-} from "../../src/adapters/orca-cli/receipt.js";
+import { buildWorkerStartArgs } from "../../src/adapters/orca-cli/commands.js";
+import { classifyReceipt, deriveRetryRequestUUID, isRecoverableStartUnknown } from "../../src/adapters/orca-cli/receipt.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { ReviewerConclusion } from "../../src/contracts/index.js";
@@ -19,17 +15,11 @@ import {
   type ReviewLoopConfig,
   type ReviewState,
 } from "../../src/kernel/review-loop.js";
-import {
-  buildReviewerSpec,
-  enforceRoundConvergenceFreeze,
-  filterAlreadyOverruledFindings,
-  filterGeneratedUnifiedDiff,
-  formatFindingsForDisplay,
-  hydratePriorBlockerAcceptanceCriteria,
-  parseUnifiedDiffChangedRanges,
-  resolveFindingPathForDiff,
-  validateReviewerConclusionSemantics,
-} from "../../src/kernel/roles.js";
+import { buildReviewerSpec, formatFindingsForDisplay } from "../../src/kernel/review-spec.js";
+import { enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, parseUnifiedDiffChangedRanges, resolveFindingPathForDiff } from "../../src/kernel/review-convergence.js";
+import { filterGeneratedUnifiedDiff } from "../../src/kernel/review-diff.js";
+import { hydrateBlockerAcceptanceCriteria as hydratePriorBlockerAcceptanceCriteria } from "../../src/kernel/findings.js";
+import { validateReviewerConclusionSemantics } from "../../src/kernel/review-check.js";
 import { CLI_VERSION } from "../../src/apps/cli/dispatch.js";
 import { failReview, reviewProgress, waitingProgress } from "../../src/apps/cli/commands/review-output.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";

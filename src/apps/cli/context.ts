@@ -1,11 +1,10 @@
-import type { ForgePort } from "../../ports/forge.js";
-import type { OrcaPort } from "../../ports/orca.js";
+import type { RuntimeContext } from "../../usecases/runtime.js";
 
-export interface CliRuntimeContext {
-  readonly statusTextOnly?: boolean; readonly interactive?: boolean;
-  readonly progress?: (line: string) => void;
-  readonly reviewProgress?: (line: string) => void;
-  readonly cwd: string; readonly cliVersion?: string; readonly v1DbPath?: string; readonly stateDir?: string;
-  readonly pollIntervalMs?: number; readonly stdinText?: string; readonly orca?: Partial<OrcaPort>;
-  readonly forge?: ForgePort; readonly env?: Readonly<Record<string, string | undefined>>;
+/** What a command knows about the process that runs it. */
+export interface CliRuntimeContext extends RuntimeContext {
+  readonly cliVersion?: string; readonly stdinText?: string;
+  /** Nobody asked for the data, so a command can leave out what its text does not show. */
+  readonly statusTextOnly?: boolean;
+  /** A person reads both streams. */
+  readonly interactive?: boolean; readonly progress?: (line: string) => void; readonly reviewProgress?: (line: string) => void;
 }

@@ -1,117 +1,42 @@
-import { isOnlineOverrideLive, onlineOverrideSettingKey, parseOnlineOverrideSetting } from "../../kernel/delegation.js";
-import type { CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, FindingRecord, RoundRecord, RubricStatsRecord } from "../../ports/store.js";
-import { mapCaseRow, mapFindingRow, mapLeaseRow, mapRoundRow, optStr, type RowObj } from "./store.js";
+import type { CaseRecord, FindingRecord, RoundRecord, RubricStatsRecord } from "../../ports/store.js";
+import type { Row, Sql } from "./sql.js";
+import { CASES, FINDINGS, readByCase, ROUNDS } from "./tables.js";
 
-export interface SqlQueryRunner {
-  readonly transaction: <T>(run: () => T, begin?: "BEGIN" | "BEGIN IMMEDIATE") => T;
-  readonly getCached: (sql: string, ...params: (string | number | null)[]) => RowObj | undefined;
-  readonly allCached: (sql: string, ...params: (string | number | null)[]) => RowObj[];
-  readonly runCached: (sql: string, ...params: (string | number | null)[]) => { readonly changes: number | bigint };
-  readonly allDirect: (sql: string, ...params: (string | number | null)[]) => RowObj[];
-}
+const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const oneByCase = <T extends { readonly caseId: string }>(records: readonly T[]): ReadonlyMap<string, T> => new Map(records.map((r) => [r.caseId, r]));
 
-export function queryReportActivity(runner: SqlQueryRunner, sinceIso: string, includeSessionHistory = false) {
+export function reportActivity(sql: Sql, sinceIso: string, includeSessionHistory = false) {
   const history = includeSessionHistory ? " LEFT JOIN (SELECT agent, session_id FROM rounds WHERE agent IS NOT NULL AND session_id IS NOT NULL GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id" : "";
-  return runner.allCached(`SELECT r.*, c.repo, c.role, c.kind, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal, ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model FROM rounds r JOIN cases c ON c.case_id = r.case_id LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1${history} WHERE julianday(r.started_at) >= julianday(?) ORDER BY julianday(r.started_at), r.case_id, r.round`, sinceIso)
-    .map((row) => ({ round: mapRoundRow(row), mixedModel: Boolean(row["mixed_model"]), repo: String(row["repo"]), role: String(row["role"]), kind: String(row["kind"]), status: String(row["status"]), worktreePath: String(row["worktree_path"]), prevSession: optStr(row, "prev_session"), prevTerminal: optStr(row, "prev_terminal") }));
+  return sql.all(`SELECT r.*, c.repo, c.role, c.kind, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal, ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model FROM rounds r JOIN cases c ON c.case_id = r.case_id LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1${history} WHERE julianday(r.started_at) >= julianday(?) ORDER BY julianday(r.started_at), r.case_id, r.round`, sinceIso)
+    .map((row) => ({ round: ROUNDS.read(row), mixedModel: Boolean(row["mixed_model"]), repo: String(row["repo"]), role: String(row["role"]), kind: String(row["kind"]), status: String(row["status"]), worktreePath: String(row["worktree_path"]), prevSession: text(row["prev_session"]), prevTerminal: text(row["prev_terminal"]) }));
 }
 
-export const queryReportPriorVerdicts = (runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, RoundRecord> =>
-  new Map(runner.allCached("WITH evidence AS (SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human') AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')) SELECT * FROM evidence WHERE priority = 1", sinceIso).map((r) => [String(r["case_id"]), mapRoundRow(r)]));
-export const queryReportRounds = (runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, RoundRecord> =>
-  new Map(runner.allCached("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')", sinceIso).map((r) => [String(r["case_id"]), mapRoundRow(r)]));
-export function queryReportCompletedSuccessRounds(runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, readonly RoundRecord[]> {
-  const byCase = new Map<string, RoundRecord[]>();
-  for (const row of runner.allCached(
-    "SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.status IN ('pass', 'approve') AND r.ended_at IS NOT NULL AND r.result IS NOT NULL ORDER BY r.case_id, r.round",
-    sinceIso,
-  )) {
-    const r = mapRoundRow(row), list = byCase.get(r.caseId) ?? [];
-    list.push(r);
-    byCase.set(r.caseId, list);
-  }
-  return byCase;
-}
-export const queryReportDecisionCases = (runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, CaseRecord> =>
-  new Map(runner.allCached("SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id WHERE julianday(d.created_at) >= julianday(?)", sinceIso).map((r) => [String(r["case_id"]), mapCaseRow(r)]));
+export const reportPriorVerdicts = (sql: Sql, sinceIso: string): ReadonlyMap<string, RoundRecord> =>
+  oneByCase(sql.all("WITH evidence AS (SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human') AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')) SELECT * FROM evidence WHERE priority = 1", sinceIso).map(ROUNDS.read));
+export const reportRounds = (sql: Sql, sinceIso: string): ReadonlyMap<string, RoundRecord> =>
+  oneByCase(sql.all("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')", sinceIso).map(ROUNDS.read));
+export const reportCompletedSuccessRounds = (sql: Sql, sinceIso: string): ReadonlyMap<string, readonly RoundRecord[]> =>
+  readByCase(ROUNDS, sql.all("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.status IN ('pass', 'approve') AND r.ended_at IS NOT NULL AND r.result IS NOT NULL ORDER BY r.case_id, r.round", sinceIso));
+export const reportDecisionCases = (sql: Sql, sinceIso: string): ReadonlyMap<string, CaseRecord> =>
+  oneByCase(sql.all("SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id WHERE julianday(d.created_at) >= julianday(?)", sinceIso).map(CASES.read));
+export const reportWatchpoints = (sql: Sql, sinceIso: string): ReadonlyMap<string, readonly FindingRecord[]> =>
+  readByCase(FINDINGS, sql.all("SELECT f.* FROM findings f JOIN cases c ON f.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.kind = 'plan' AND f.status = 'open' AND f.severity = 'blocker' ORDER BY f.finding_id", sinceIso));
 
-export function queryReportWatchpoints(runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, readonly FindingRecord[]> {
-  const byCase = new Map<string, FindingRecord[]>();
-  for (const row of runner.allCached("SELECT f.* FROM findings f JOIN cases c ON f.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.kind = 'plan' AND f.status = 'open' AND f.severity = 'blocker' ORDER BY f.finding_id", sinceIso)) {
-    const f = mapFindingRow(row), list = byCase.get(f.caseId) ?? [];
-    list.push(f); byCase.set(f.caseId, list);
-  }
-  return byCase;
-}
+const COUNTS = ["overruled", "resolved", "open", "upheld"].map((status) => `SUM(CASE WHEN f.status = '${status}' THEN 1 ELSE 0 END) AS ${status}`).join(", ");
+const RUBRIC_STATS = `SELECT f.rubric_id, COUNT(*) AS total, ${COUNTS} FROM findings f`, HAS_RUBRIC = "f.rubric_id IS NOT NULL AND f.rubric_id != ''";
 
-const RUBRIC_AGG_COLS = "COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld";
-export function queryRubricStats(runner: SqlQueryRunner, sinceIso?: string): readonly RubricStatsRecord[] {
-  const sql = sinceIso
-    ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND julianday(c.updated_at) >= julianday(?) GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC"
-    : `SELECT rubric_id, ${RUBRIC_AGG_COLS} FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC`;
-  return (sinceIso ? runner.allCached(sql, sinceIso) : runner.allCached(sql)).map((r) => {
-    const total = Number(r["total"] ?? 0), overruled = Number(r["overruled"] ?? 0);
-    return { rubricId: String(r["rubric_id"]), total, overruled, resolved: Number(r["resolved"] ?? 0), open: Number(r["open_cnt"] ?? 0), upheld: Number(r["upheld"] ?? 0), effectiveFalsePositiveRate: total > 0 ? overruled / total : 0 };
+/** Adds up the rows of each rubric, in the order in which the rubrics first appear. */
+function sumRubrics(rows: readonly Row[]): RubricStatsRecord[] {
+  const byRubric = Map.groupBy(rows, (r) => String(r["rubric_id"])), sum = (own: readonly Row[], column: string) => own.reduce((n, r) => n + Number(r[column] ?? 0), 0);
+  return Array.from(byRubric, ([rubricId, own]) => {
+    const total = sum(own, "total"), overruled = sum(own, "overruled");
+    return { rubricId, total, overruled, resolved: sum(own, "resolved"), open: sum(own, "open"), upheld: sum(own, "upheld"), effectiveFalsePositiveRate: total > 0 ? overruled / total : 0 };
   });
 }
 
-export function queryRubricStatsForCases(runner: SqlQueryRunner, caseIds: readonly string[]): readonly RubricStatsRecord[] {
-  if (caseIds.length === 0) return [];
-  const byRubric = new Map<string, { total: number; overruled: number; resolved: number; open: number; upheld: number }>();
-  for (let i = 0; i < caseIds.length; i += 400) {
-    const chunk = caseIds.slice(i, i + 400);
-    for (const r of runner.allDirect(`SELECT rubric_id, ${RUBRIC_AGG_COLS} FROM findings WHERE case_id IN (${chunk.map(() => "?").join(",")}) AND rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id`, ...chunk)) {
-      const rid = String(r["rubric_id"]), cur = byRubric.get(rid) ?? { total: 0, overruled: 0, resolved: 0, open: 0, upheld: 0 };
-      cur.total += Number(r["total"] ?? 0); cur.overruled += Number(r["overruled"] ?? 0); cur.resolved += Number(r["resolved"] ?? 0);
-      cur.open += Number(r["open_cnt"] ?? 0); cur.upheld += Number(r["upheld"] ?? 0); byRubric.set(rid, cur);
-    }
-  }
-  return [...byRubric.entries()].map(([rubricId, s]) => ({ rubricId, ...s, effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0 })).sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));
-}
-
-export function queryReviewerCasesHistory(runner: SqlQueryRunner, filter: { readonly sinceIso: string; readonly repo?: string | null; readonly limit?: number }) {
-  return runner.transaction(() => {
-    const clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"], params: (string | number)[] = [filter.sinceIso];
-    if (filter.repo) { clauses.push("repo = ?"); params.push(filter.repo); }
-    if (filter.limit) params.push(Math.max(1, Math.floor(filter.limit)));
-    const entries = runner.allCached(`SELECT * FROM cases WHERE ${clauses.join(" AND ")} ORDER BY julianday(updated_at) DESC, rowid DESC${filter.limit ? " LIMIT ?" : ""}`, ...params)
-      .map((r) => ({ c: mapCaseRow(r), rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
-    if (entries.length > 0) {
-      const byId = new Map(entries.map((e) => [e.c.caseId, e])), ids = [...byId.keys()];
-      for (let i = 0; i < ids.length; i += 400) {
-        const chunk = ids.slice(i, i + 400), inSql = `WHERE case_id IN (${chunk.map(() => "?").join(",")})`;
-        for (const row of runner.allDirect(`SELECT * FROM rounds ${inSql} ORDER BY case_id, round`, ...chunk)) { const r = mapRoundRow(row); byId.get(r.caseId)?.rounds.push(r); }
-        for (const row of runner.allDirect(`SELECT * FROM findings ${inSql} ORDER BY case_id, finding_id`, ...chunk)) { const f = mapFindingRow(row); byId.get(f.caseId)?.findings.push(f); }
-      }
-    }
-    return entries;
-  }, "BEGIN");
-}
-
-export function settleDelegatedDecisionTx(
-  runner: SqlQueryRunner,
-  ops: { readonly getSetting: (k: string) => string | null; readonly upsertCase: (r: CaseRecord) => void; readonly upsertDelegationDecision: (r: DelegationDecisionRecord) => void },
-  input: { readonly leaseId: string | null; readonly nowIso: string; readonly caseRecord: CaseRecord; readonly decisionRecord: DelegationDecisionRecord },
-): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string } {
-  const { leaseId, nowIso, caseRecord } = input, nowMs = Date.parse(nowIso);
-  const readLease = () => { const row = leaseId && runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId); return row ? mapLeaseRow(row) : null; };
-  const refusal = (): string | null => {
-    if (ops.getSetting("paused") === "1") return "owlgate dispatches were paused before decision settlement.";
-    if (!leaseId) {
-      const online = [...(caseRecord.repo ? [caseRecord.repo] : []), null]
-        .some((repo) => isOnlineOverrideLive(parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(repo))), nowMs));
-      return online ? "Online override became active before Oracle returned." : null;
-    }
-    const res = runner.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions", leaseId, nowIso);
-    if (Number(res.changes ?? 0) === 1) return null;
-    const cur = readLease();
-    return !cur ? `Delegation lease "${leaseId}" no longer exists.` : cur.revokedAt !== null ? `Delegation lease "${leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= nowIso ? `Delegation lease "${leaseId}" expired before Oracle returned.` : `Delegation lease "${leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
-  };
-  return runner.transaction(() => {
-    const reason = refusal();
-    ops.upsertCase({ ...caseRecord, status: reason ? "human" : "decided", updatedAt: nowIso });
-    if (reason) return { settled: false, reason };
-    ops.upsertDelegationDecision(input.decisionRecord);
-    return { settled: true, lease: readLease() };
-  });
-}
+const MOST_USED_FIRST = "GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC";
+export const rubricStats = (sql: Sql, sinceIso?: string): readonly RubricStatsRecord[] => sumRubrics(sinceIso
+  ? sql.all(`${RUBRIC_STATS} JOIN cases c ON c.case_id = f.case_id WHERE ${HAS_RUBRIC} AND julianday(c.updated_at) >= julianday(?) ${MOST_USED_FIRST}`, sinceIso)
+  : sql.all(`${RUBRIC_STATS} WHERE ${HAS_RUBRIC} ${MOST_USED_FIRST}`));
+export const rubricStatsForCases = (sql: Sql, caseIds: readonly string[]): readonly RubricStatsRecord[] =>
+  sumRubrics(sql.allByIds(`${RUBRIC_STATS} WHERE f.case_id IN ($IDS) AND ${HAS_RUBRIC} GROUP BY f.rubric_id`, caseIds)).sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));

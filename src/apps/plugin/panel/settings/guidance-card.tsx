@@ -1,0 +1,90 @@
+import { read, Row, Skeleton, Stack, Switch, Text } from "orca";
+import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../../../kernel/guidance-types.js";
+import { m, type SupportedLocale } from "../../i18n/index.js";
+import { isHooksOnlyCli } from "../../views/guidance.js";
+import { changeGuidance, setGuidanceEnabled } from "../flow/guidance.js";
+import { loadGuidance } from "../flow/settings-data.js";
+import { formatGuidanceAgentActionHint, formatGuidanceAgentReason } from "../format/agents.js";
+import type { Tone } from "../format/status.js";
+import { guidanceAtom, guidanceBusyAtom } from "../state/atoms.js";
+import { BrandIcon, modelIconPath, SysCard } from "../ui/cards.js";
+import { Btn, GhostIcon, HRow, Muted, SplitRow, StatusPill } from "../ui/layout.js";
+import type { HostView } from "../view/host-view.js";
+
+/** The reminders for the agents on the host. */
+interface Badge { readonly tone: Tone; readonly label: string }
+const STATES: Readonly<Record<GuidanceAgentState, { readonly tone: Tone; readonly label: typeof m.guidance_state_active; /** Something of OwlGate is there. */ readonly isInstalled: boolean }>> = {
+  active: { tone: "success", label: m.guidance_state_active, isInstalled: true }, needs_trust: { tone: "warning", label: m.guidance_state_needs_trust, isInstalled: true },
+  disabled_by_user: { tone: "neutral", label: m.guidance_state_disabled_by_user, isInstalled: true }, paused_by_switch: { tone: "neutral", label: m.guidance_state_paused_by_switch, isInstalled: true },
+  partial: { tone: "warning", label: m.guidance_state_partial, isInstalled: false }, not_installed: { tone: "neutral", label: m.guidance_state_not_installed, isInstalled: false }, unsupported: { tone: "neutral", label: m.guidance_state_unsupported, isInstalled: false },
+};
+const needsSkill = ({ state, skill }: GuidanceAgentStatus): boolean => STATES[state].isInstalled && (skill?.state === "missing" || skill?.state === "outdated");
+const needsSetup = (agent: GuidanceAgentStatus): boolean => agent.supported && (agent.state === "not_installed" || agent.state === "partial" || needsSkill(agent));
+
+function agentBadge(agent: GuidanceAgentStatus, locale: SupportedLocale): Badge {
+  const lo = { locale }, { state, skill } = agent, { tone, label } = STATES[state];
+  if (needsSkill(agent)) return { tone: "warning", label: skill?.state === "missing" ? m.guidance_state_skill_missing({}, lo) : m.guidance_state_skill_outdated({}, lo) };
+  return state === "active" && skill ? { tone: "success", label: m.guidance_state_ready({}, lo) } : { tone, label: label({}, lo) };
+}
+function statusBadge({ enabled, agents }: GuidanceStatusPayload, locale: SupportedLocale): Badge {
+  const lo = { locale }, supported = agents.filter((agent) => agent.supported), ready = agents.filter((agent) => agent.state === "active" && !needsSkill(agent)).length, counts = { active: String(ready), supported: String(supported.length) };
+  if (!enabled) return { tone: "neutral", label: m.guidance_badge_off({}, lo) };
+  const label = agents.some(({ skill }) => skill) ? m.guidance_badge_ready_ratio(counts, lo) : m.guidance_badge_active_ratio(counts, lo);
+  if (supported.length > 0 && ready === supported.length) return { tone: "success", label };
+  return supported.some(({ state }) => state !== "not_installed") ? { tone: "warning", label } : { tone: "neutral", label: m.guidance_badge_not_installed({}, lo) };
+}
+/** What the owner can do or has to know, when the badge does not say it. */
+function agentNote(agent: GuidanceAgentStatus, locale: SupportedLocale): string | null {
+  const { state, skill } = agent;
+  if (state === "active") return skill?.state === "external" ? m.guidance_skill_external({}, { locale }) : null;
+  return needsSetup(agent) && state !== "partial" ? null : (formatGuidanceAgentActionHint(agent, locale) ?? formatGuidanceAgentReason(agent, locale));
+}
+
+function AgentRow({ agent, view: { locale, isDark }, disabled }: { readonly agent: GuidanceAgentStatus; readonly view: HostView; readonly disabled: boolean }) {
+  const lo = { locale }, { id, name, state, supported } = agent, note = agentNote(agent, locale);
+  const change = (action: "install" | "uninstall", label: string) => <Btn disabled={disabled} onPress={() => void changeGuidance(action, id)}>{label}</Btn>;
+  return (
+    <Stack gap="none">
+      <SplitRow>
+        <HRow><BrandIcon src={modelIconPath(id, "", isDark)} /><Text size="sm" weight="medium">{name}</Text></HRow>
+        <HRow>
+          <StatusPill {...agentBadge(agent, locale)} />
+          {needsSetup(agent) ? change("install", state === "not_installed" ? m.common_install({}, lo) : m.common_repair({}, lo)) : supported && STATES[state].isInstalled ? change("uninstall", m.common_remove({}, lo)) : null}
+        </HRow>
+      </SplitRow>
+      {note ? <Muted>{note}</Muted> : null}
+    </Stack>
+  );
+}
+function Agents({ status: { enabled, agents }, view, busy, isLoading }: { readonly status: GuidanceStatusPayload; readonly view: HostView; readonly busy: string | null; readonly isLoading: boolean }) {
+  const { locale, isBusy, isReady } = view, lo = { locale }, disabled = isBusy || busy !== null || isLoading || !isReady, cannotChange = disabled || !agents.some(({ supported }) => supported);
+  return (
+    <Stack gap="xs">
+      <Switch label={m.guidance_enable_switch({}, lo)} checked={enabled} disabled={disabled} onChange={(isOn: boolean) => void setGuidanceEnabled(isOn)} />
+      <Row gap="xs" wrap>
+        <Btn v={agents.some(needsSetup) ? "solid" : "outline"} disabled={cannotChange} onPress={() => void changeGuidance("install")}>{busy === "guidance-install-all" ? m.common_installing({}, lo) : m.guidance_install_all({}, lo)}</Btn>
+        <Btn disabled={cannotChange} onPress={() => void changeGuidance("uninstall")}>{busy === "guidance-uninstall-all" ? m.guidance_removing({}, lo) : m.guidance_remove_all({}, lo)}</Btn>
+      </Row>
+      {agents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : <Stack gap="xs">{agents.map((agent) => <AgentRow key={agent.id} agent={agent} view={view} disabled={disabled} />)}</Stack>}
+    </Stack>
+  );
+}
+export function GuidanceCard({ view }: { readonly view: HostView }) {
+  const { hostId, locale, isReady } = view, lo = { locale }, state = read(guidanceAtom), busy = read(guidanceBusyAtom), { status, loading, error } = state.hostId === hostId ? state : { status: null, loading: false, error: null }, isFirstLoad = loading && !status;
+  const badge = (): Badge => {
+    if (isFirstLoad) return { tone: "neutral", label: m.guidance_badge_loading({}, lo) };
+    if (error) return { tone: "warning", label: m.guidance_badge_unavailable({}, lo) };
+    return status ? statusBadge(status, locale) : { tone: "neutral", label: "—" };
+  };
+  const content = () => {
+    if (error) return <Text size="xs" tone="warning">{error}</Text>;
+    if (isFirstLoad) return <Skeleton shape="text" lines={2} label={m.guidance_loading_skeleton({}, lo)} />;
+    return status ? <Agents status={status} view={view} busy={busy} isLoading={loading} /> : null;
+  };
+  return (
+    <SysCard title={m.guidance_card_title({}, lo)} right={<HRow><StatusPill {...badge()} /><GhostIcon icon="refresh" label={m.guidance_refresh_label({}, lo)} disabled={loading || !isReady} onPress={() => void loadGuidance(true)} /></HRow>}>
+      <Muted>{status && isHooksOnlyCli(status) ? m.guidance_card_desc_hooks_only({}, lo) : m.guidance_card_desc({}, lo)}</Muted>
+      {content()}
+    </SysCard>
+  );
+}

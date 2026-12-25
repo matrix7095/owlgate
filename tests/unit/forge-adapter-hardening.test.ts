@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractOriginBase, type FetchLike } from "../../src/adapters/forge/http.js";
 import { GitHubForgePort, GitLabForgePort } from "../../src/adapters/forge/status-port.js";
-import { parseRepoSlugFromUrl } from "../../src/adapters/git/worktree.js";
+import { parseRepoSlugFromUrl } from "../../src/adapters/git/index.js";
 
 interface Call { readonly url: string; readonly method: string; readonly body?: string }
 type Reply = { readonly status: number; readonly json?: unknown } | Error;

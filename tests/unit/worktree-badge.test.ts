@@ -4,14 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { GitLabForgePort } from "../../src/adapters/forge/status-port.js";
-import { buildWorkerStartArgs } from "../../src/adapters/orca-cli/receipt.js";
+import { buildWorkerStartArgs } from "../../src/adapters/orca-cli/commands.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
-import {
-  acquireWorktreeBadge, leaseKeyForWorktree, loadWorktreeBadgeConfig, reconcileWorktreeBadges,
-  refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge,
-} from "../../src/apps/cli/worktree-badge-service.js";
+import { acquireWorktreeBadge, leaseKeyForWorktree, loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge } from "../../src/usecases/badge.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
   formatDecoratedWorktreeDisplay, formatWorkerTerminalTitle, reviewTabName, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
@@ -323,6 +320,13 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const st1 = await dispatchCli(["badge", "status", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(st1.exitCode).toBe(0);
       expect(st1.output.data).toMatchObject({ enabled: true, style: "minimal", activeLeases: 1 });
+
+      // The setting is saved although Orca does not answer, so the same command must draw the icon when it is repeated.
+      const silent = { ...orca, getWorktreeInfo: async () => { throw new Error("no answer"); } } as OrcaPort, style = (port: OrcaPort) => dispatchCli(["badge", "style", "minimal", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca: port });
+      expect((await style(silent)).output.data).toMatchObject({ style: "minimal", refreshed: 0 });
+      expect(state.get("/repo/wt-a")?.displayName).toBe("[Rev R2] Alpha");
+      expect((await style(orca)).output.data).toMatchObject({ style: "minimal", refreshed: 1 });
+      expect(state.get("/repo/wt-a")?.displayName).toBe("◎ Alpha");
 
       const offRes = await dispatchCli(["badge", "off", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(offRes.exitCode).toBe(0);

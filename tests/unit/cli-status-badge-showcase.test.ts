@@ -8,10 +8,8 @@ import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { CLI_COMMAND_SPECS, getCommandKnownFlags } from "../../src/apps/cli/command-spec.js";
 import { handleBadge } from "../../src/apps/cli/commands/badge-cmd.js";
 import { handleV1Report, handleV1StatusAsync } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { wrapReportLine } from "../../src/apps/cli/commands/status-report-format.js";
-import {
-  leaseKeyForWorktree, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded,
-} from "../../src/apps/cli/worktree-badge-service.js";
+import { wrapReportLine } from "../../src/apps/cli/commands/report-output.js";
+import { leaseKeyForWorktree, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded } from "../../src/usecases/badge.js";
 import type { WorktreeBadgeLease } from "../../src/kernel/worktree-badge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { CaseRecord } from "../../src/ports/store.js";

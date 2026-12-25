@@ -44,7 +44,7 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 ```sh
 pnpm run build && pnpm run parity     # the last compared release against dist/
 pnpm run parity --self-check          # plants one mistake of each past kind and requires that it is seen
-pnpm run parity --new v5.2.7 review   # the release against itself, only the scenarios with "review" in the name
+pnpm run parity --new v5.2.8 review   # the release against itself, only the scenarios with "review" in the name
 ```
 
 The HTTPS status channel (`src/apps/cli/status-forward.ts`) and Windows are not covered. Their own tests are.
@@ -82,7 +82,7 @@ How it works: Node runs `panel.check.ts` with Orca's test runtime (`orca/testing
 ## Key Contributor Rules
 
 1. **Contracts**: Edit `contracts/schemas/*.schema.json` and run `pnpm run contracts:generate`. Never hand-edit `src/contracts/`. Breaking schema changes require a `major` changeset and an ADR.
-2. **Kernel Purity & Layering**: Never import `node:*`, external packages, or adapters inside `src/kernel/`. Inject side effects via `src/ports/`.
+2. **Kernel Purity & Layering**: Never import `node:*`, external packages, or adapters inside `src/kernel/`. Inject side effects via `src/ports/`. A function has at most 25 branches, a file at most 400 lines at a width of 100, and imports form no cycle ([ADR-0025](docs/adr/0025-layers-hosts-and-state-owners.md)).
 3. **Invariants**: `docs/invariants.md` and `tests/invariants/INV-xx.test.ts` must stay in exact 1:1 correspondence. Changing any invariant requires an ADR and 2 maintainer approvals.
 4. **Fix Hierarchy (P13/P14)**: Fix recurring bugs at the highest feasible layer (Architecture -> Types -> Lint/CI -> Tests -> Docs), register the enforcer in `docs/rules.md`, and add a failing negative sample in `tests/meta/` or `tests/policy/l2/`.
 5. **Inline Exceptions**: Use `// owlgate-allow(<rule-id>): <reason>; expires=YYYY-MM-DD; approved-by=<github-id>`. Expired or unapproved exceptions fail CI.

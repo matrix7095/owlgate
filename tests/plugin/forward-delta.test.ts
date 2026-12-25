@@ -1,9 +1,10 @@
-import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { describe, expect, it } from "vitest";
-import { encodeStatus, pipelineBase, restoreStatus } from "../../src/apps/shared/forward-delta.js";
-import { clearOrcaEnvCaches, invalidatePairedEnvRepos, listPairedEnvReposWithMetaAsync } from "../../src/apps/plugin/orca-env.js";
+import { encodeStatus, pipelineBase, restoreStatus } from "../../src/adapters/host-status/delta.js";
+import { clearOrcaEnvCaches, invalidatePairedEnvRepos } from "../../src/apps/plugin/hosts/connections.js";
+import { listPairedEnvReposWithMetaAsync } from "../../src/apps/plugin/hosts/project-lists.js";
 
 describe("incremental panel transport", () => {
   const first = { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: {

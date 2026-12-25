@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildWorktreePipelines, resolveBlockerCounts, type PipelineCaseInput } from "../../src/apps/shared/pipeline-view.js";
+import { buildWorktreePipelines } from "../helpers/pipelines.js";
+import { resolveBlockerCounts } from "../../src/kernel/pipeline/blockers.js";
+import { type PipelineCaseInput } from "../../src/kernel/pipeline/types.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../src/ports/store.js";
 
 const mkCase = (over: Partial<CaseRecord> & Pick<CaseRecord, "caseId" | "role" | "kind" | "status">): CaseRecord => ({

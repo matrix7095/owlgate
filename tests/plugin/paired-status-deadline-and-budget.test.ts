@@ -1,15 +1,17 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodePanelStatusFrame } from "../../src/apps/cli/panel-status.js";
-import {
-  activateSyncTerminals, clearOrcaEnvCaches, clearSyncTerminals, PLUGIN_VERSION, runCliOnPairedEnv,
-  type RemoteExecDiag, type RunOrcaJsonFn,
-} from "../../src/apps/plugin/orca-env.js";
-import { execFileAsync, isExecTimeoutError } from "../../src/apps/plugin/orca-env/local-cli.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG } from "../../src/apps/shared/panel-status.js";
-import { COMPACT_MAX_PIPELINES_BYTES, compactWorktreePipelines } from "../../src/apps/shared/pipeline-compact.js";
-import type { FindingView, PipelineStepView, WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { clearOrcaEnvCaches, clearSyncTerminals } from "../../src/apps/plugin/hosts/connections.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { type RemoteExecDiag, type RunOrcaJsonFn } from "../../src/apps/plugin/hosts/types.js";
+import { runOrca } from "../../src/adapters/orca-cli/async.js";
+import { isExecTimeoutError } from "../../src/adapters/orca-cli/failure.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
+import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG } from "../../src/kernel/panel-status.js";
+import { COMPACT_MAX_PIPELINES_BYTES, compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
+import type { FindingView, PipelineStepView, WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
 
 function makeStep(caseId: string, round: number, findingIds: readonly string[], verdict: PipelineStepView["verdict"] = "pass"): PipelineStepView {
@@ -498,7 +500,7 @@ describe("paired status payload budget, transport deadlines, and cache recovery"
     if (process.platform === "win32") return;
     const started = Date.now();
     await expect(
-      execFileAsync(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { encoding: "utf8", timeout: 150 }),
+      runOrca(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], 150),
     ).rejects.toSatisfy((err: unknown) => isExecTimeoutError(err));
     expect(Date.now() - started).toBeLessThan(4_500);
   });

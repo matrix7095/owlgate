@@ -1,0 +1,88 @@
+import { existsSync, statSync } from "node:fs";
+import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { canonicalProjectPathKey } from "../../adapters/fs/project-path.js";
+import { computeReviewerQualitySummary } from "../../kernel/review-quality.js";
+import { decodeRoundOutcome, isSameFamily } from "../../kernel/round-outcome.js";
+import { isPlainObject } from "../../kernel/utils.js";
+import type { CaseKind, CaseRecord, CaseRole, CaseStatus, DelegationDecisionRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
+import { isRenamedWorktreeLineage } from "../evidence/lineage.js";
+import type { RuntimeContext } from "../runtime.js";
+import { readLedger } from "../status/ledger.js";
+import { locateProject, projectScope, REAL_GIT, type ProjectGit } from "../status/locate.js";
+import { matchesReportProjectScope, type ReportProjectScope } from "../status/same-project.js";
+import { oncePerFolder } from "../status/snapshot.js";
+import { summarizeActivity } from "./activity.js";
+import { partitionReportAttention } from "./attention.js";
+import { computeReportPlanCoverage, type IsRenamedLineage } from "./plan-coverage.js";
+
+/** What happened since a date, in all projects or in one. */
+export interface ReportHost extends ProjectGit {
+  readonly isDirectory: (dir: string) => boolean; readonly pathExists: (dir: string) => boolean; readonly isRenamedWorktreeLineage: IsRenamedLineage;
+}
+export const REAL_HOST: ReportHost = { ...REAL_GIT, isDirectory: (dir) => statSync(dir).isDirectory(), pathExists: existsSync, isRenamedWorktreeLineage };
+export interface ReportProject { readonly scope: ReportProjectScope; readonly primaryRoot: string }
+export interface ReportQuery { readonly sinceMs: number; readonly days: number | null; readonly project: ReportProject | null; readonly includeUsage: boolean }
+export type Report = ReturnType<typeof buildReport>["report"];
+
+/** Null when the folder is not in a repository. */
+export function locateReportProject(dir: string, host: ReportHost): ReportProject | null {
+  try {
+    if (!host.isDirectory(dir)) return null;
+    const project = locateProject(dir, host), primaryRoot = host.resolveEffectivePrimaryRoot(project.repoRoot) ?? project.repoRoot;
+    return { scope: projectScope(project, primaryRoot, host), primaryRoot };
+  } catch { return null; }
+}
+
+export const readReport = (query: ReportQuery, ctx: RuntimeContext, host: ReportHost) => readLedger(ctx, (store) => buildReport(store, query, ctx, host));
+
+function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsage }: ReportQuery, { env }: RuntimeContext, host: ReportHost) {
+  const since = new Date(sinceMs).toISOString(), scope = project?.scope ?? null, excluded = new Set<string>(), isInScope = scopeFilter(scope, host, excluded);
+  const cases = store.listCases({ sinceIso: since }).filter(isInScope), rounds = store.reportRounds(since), reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
+  const planCoverage = computeReportPlanCoverage({
+    reviews, approvedPlans: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(isInScope), rounds, priorVerdicts: store.reportPriorVerdicts(since), scopeRepo: scope?.repo ?? null, isRenamedWorktreeLineage: host.isRenamedWorktreeLineage,
+  });
+  const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
+  const { activity, usage } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
+  const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
+  const report = {
+    since, totalCases: cases.length,
+    scope: project ? { mode: "project", repo: project.scope.repo, repoRoot: project.primaryRoot, days } as const : { mode: "all", days } as const,
+    windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
+    unconfirmed: cases.flatMap((c) => { const last = store.unconfirmedSince(c); return last ? [{ caseId: c.caseId, kind: c.kind, since: last }] : []; }),
+    ...partitionReportAttention(cases, decisions, { rounds, successRounds: store.reportCompletedSuccessRounds(since) }), activity, ...(usage ? { usage } : {}),
+    reviews: {
+      total: reviews.length, passed: countReviews("pass"), blocked: countReviews("block"), skipped: countReviews("skipped"), tampered: countReviews("tampered"), sameFamilyFallbacks: reviews.filter((c) => isSameFamily(rounds.get(c.caseId))).length,
+      withApprovedPlan: planned, withoutApprovedPlan: reviews.length - planned, unconfirmed: planCoverage.filter((r) => r.unconfirmed).length,
+    },
+    quality: computeReviewerQualitySummary(store.readReviewerCasesHistory({ sinceIso: since }).filter(({ c }) => isInScope(c))), planCoverage,
+    oracles: { total: oracles.length, plans: countOracles("plan"), decisions: countOracles("decide"), arbitrations: countOracles("arbitrate") }, delegationDecisions: decisions,
+    rubricStats: scope ? store.listRubricStatsForCases(cases.map((c) => c.caseId)) : store.listRubricStats(since),
+    humanNeeded: cases.filter((c) => c.status === "human").map(({ caseId, role, kind, branch, updatedAt }): { caseId: string; role: CaseRole; kind: CaseKind; branch: string | null; updatedAt: string } => ({ caseId, role, kind, branch, updatedAt })),
+    skips: reviews.filter((c) => c.status === "skipped").map((c) => ({ caseId: c.caseId, branch: c.branch, reason: rounds.get(c.caseId)?.reason ?? "User skipped" })),
+    oracleItems: oracles.map((c) => describeOracleCase(c, rounds.get(c.caseId), watchpoints.get(c.caseId))),
+  };
+  return { report, warnings: excluded.size > 0 && scope ? [`Excluded ${excluded.size} removed worktree path(s) under "${scope.repo}" without verified worktree ancestry.`] : [] };
+}
+
+function scopeFilter(scope: ReportProjectScope | null, host: ReportHost, excluded: Set<string>): (target: { readonly repo: string; readonly worktreePath: string }) => boolean {
+  if (!scope) return () => true;
+  const lookup = { resolveEffectivePrimary: oncePerFolder(host.resolveEffectivePrimaryRoot), pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
+  return (target) => matchesReportProjectScope(target, scope, lookup);
+}
+
+function describeDecision(d: DelegationDecisionRecord, c: CaseRecord | undefined) {
+  const { caseId, route, optionId, confidence, rationale, reviewStatus, reviewedAt, createdAt } = d;
+  return { caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route, optionId, confidence, rationale, compensation: parseObject(d.compensationJson), reviewStatus, reviewedAt, createdAt };
+}
+function parseObject(json: string | null): Record<string, unknown> | null {
+  try { const value: unknown = JSON.parse(json ?? "null"); return isPlainObject(value) ? value : null; } catch { return null; }
+}
+
+function describeOracleCase(c: CaseRecord, last: RoundRecord | undefined, openBlockers: readonly FindingRecord[] = []) {
+  const outcome = decodeRoundOutcome(last?.result), softLanded = outcome?.softLanded === true, points = c.kind === "plan" && softLanded ? openBlockers.map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
+  return {
+    caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds: outcome?.planMaxRounds ?? null, softLanded, advisoryWatchpointIds: points.map((w) => w.id), advisoryWatchpoints: points,
+    target: c.planPath ?? c.branch ?? c.caseId, model: last?.agent && last.model ? `${last.agent}/${last.model}` : null, updatedAt: c.updatedAt,
+    result: outcome?.effectiveResult ?? null, summary: outcome?.summary ?? null, revisitWhen: outcome?.revisitWhen ?? null,
+  };
+}

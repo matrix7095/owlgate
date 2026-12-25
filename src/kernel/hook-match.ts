@@ -2,15 +2,17 @@ import type { PolicyEvent } from "./policy.js";
 
 export interface HookCommandMatch { readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge"; }
 
-// Inside double quotes a backslash only escapes these.
 const DOUBLE_QUOTE_ESCAPES = /["\\$`\n]/;
+
+/** True where a backslash takes the next character with it. */
+const isEscape = (ch: string, next: string, quote: string): boolean => ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next));
 
 function tokenize(input: string): string[] {
   const out: string[] = [];
   let cur = "", quote = "";
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i]!, next = input[i + 1] ?? "";
-    if (ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next))) { if (next !== "\n") cur += next; i += 1; }
+    if (isEscape(ch, next, quote)) { if (next !== "\n") cur += next; i += 1; }
     else if (quote ? ch === quote : ch === "'" || ch === '"') quote = quote ? "" : ch;
     else if (!quote && /\s/.test(ch)) { if (cur) out.push(cur); cur = ""; }
     else cur += ch;
@@ -61,42 +63,61 @@ function closingParen(input: string, open: number): number {
 
 type ShellPart = { readonly kind: "command"; readonly text: string; readonly child: boolean } | { readonly kind: "script"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" };
 
+interface Splitter { readonly input: string; readonly out: ShellPart[]; cur: string; quote: string; unclosed: boolean; piped: boolean; lineStart: number; tags: string[] }
+
+function endCommand(s: Splitter, separator = ""): void {
+  if (s.cur.trim()) s.out.push({ kind: "command", text: s.cur, child: s.piped || separator === "|" || separator === "&" });
+  s.piped = separator === "|";
+  s.cur = "";
+}
+
+/** Takes `$(...)` or backquotes at `at` as a child script. Returns the last index, or -1 when none starts here. */
+function takeSubstitution(s: Splitter, at: number): number {
+  const { input } = s, backquote = input[at] === "`";
+  if (s.quote === "'" || (!backquote && (s.unclosed || !input.startsWith("$(", at)))) return -1;
+  const start = at + (backquote ? 1 : 2), end = backquote ? input.indexOf("`", start) : closingParen(input, at + 1);
+  if (end >= 0) {
+    s.out.push({ kind: "script", text: input.slice(start, end) });
+    s.cur += "$()";
+  } else s.unclosed ||= !backquote;
+  return end;
+}
+
+/** Ends the line at `at` and takes the heredocs that it opened. Returns the last index. */
+function endLine(s: Splitter, at: number): number {
+  endCommand(s);
+  const run = s.tags.length > 0 && HEREDOC_SHELL_RE.test(s.input.slice(s.lineStart, at));
+  let end = at;
+  for (const tag of s.tags) {
+    const body = heredocBody(s.input, end + 1, tag);
+    if (run) s.out.push({ kind: "script", text: body.text });
+    end = body.end;
+  }
+  s.tags = [];
+  s.lineStart = end + 1;
+  return end;
+}
+
+const isSeparator = (input: string, at: number): boolean =>
+  input[at] === ";" || input[at] === "|" || (input[at] === "&" && !/[<>]/.test(input[at - 1] ?? "\n") && input[at + 1] !== ">");
+
 /** `child` marks pipeline members and background commands, which run in a child shell. Splits a script at unquoted separators and subshell parentheses. `$(...)` bodies and heredocs that a shell reads become child scripts. */
 function shellParts(input: string): ShellPart[] {
-  const out: ShellPart[] = [];
-  let cur = "", quote = "", unclosed = false, piped = false, lineStart = 0, tags: string[] = [];
-  const flush = (separator = "") => {
-    if (cur.trim()) out.push({ kind: "command", text: cur, child: piped || separator === "|" || separator === "&" });
-    piped = separator === "|"; cur = "";
-  };
+  const s: Splitter = { input, out: [], cur: "", quote: "", unclosed: false, piped: false, lineStart: 0, tags: [] };
   for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!, prev = input[i - 1] ?? "\n", next = input[i + 1] ?? "", heredoc = quote ? null : heredocTagAt(input, i);
-    if (quote !== "'" && ((ch === "$" && next === "(" && !unclosed) || ch === "`")) {
-      const start = ch === "`" ? i + 1 : i + 2, end = ch === "`" ? input.indexOf("`", start) : closingParen(input, i + 1);
-      if (end >= 0) { out.push({ kind: "script", text: input.slice(start, end) }); cur += "$()"; i = end; continue; }
-      unclosed ||= ch === "$";
-    }
-    if (ch === "\\" && quote !== "'" && (!quote || DOUBLE_QUOTE_ESCAPES.test(next))) { cur += ch + next; i += 1; }
-    else if (quote) { if (ch === quote) quote = ""; cur += ch; }
-    else if (ch === "'" || ch === '"') { quote = ch; cur += ch; }
+    const ch = input[i]!, next = input[i + 1] ?? "", heredoc = s.quote ? null : heredocTagAt(input, i), substituted = takeSubstitution(s, i);
+    if (substituted >= 0) i = substituted;
+    else if (isEscape(ch, next, s.quote)) { s.cur += ch + next; i += 1; }
+    else if (s.quote || ch === "'" || ch === '"') { s.quote = !s.quote ? ch : ch === s.quote ? "" : s.quote; s.cur += ch; }
     else if (startsComment(input, i)) i = lineEndFrom(input, i) - 1;
-    else if (heredoc) { tags.push(heredoc.tag); cur += heredoc.text; i += heredoc.text.length - 1; }
-    else if (ch === "\n") {
-      flush();
-      const run = tags.length > 0 && HEREDOC_SHELL_RE.test(input.slice(lineStart, i));
-      for (const tag of tags) {
-        const body = heredocBody(input, i + 1, tag);
-        if (run) out.push({ kind: "script", text: body.text });
-        i = body.end;
-      }
-      tags = []; lineStart = i + 1;
-    }
-    else if (ch === "(" || ch === ")") { flush(); out.push(ch === "(" ? { kind: "open" } : { kind: "close" }); }
-    else if (ch === ";" || ch === "|" || (ch === "&" && !/[<>]/.test(prev) && next !== ">")) { flush(ch === next ? "" : ch); if (ch === next) i += 1; }
-    else cur += ch;
+    else if (heredoc) { s.tags.push(heredoc.tag); s.cur += heredoc.text; i += heredoc.text.length - 1; }
+    else if (ch === "\n") i = endLine(s, i);
+    else if (ch === "(" || ch === ")") { endCommand(s); s.out.push({ kind: ch === "(" ? "open" : "close" }); }
+    else if (isSeparator(input, i)) { endCommand(s, ch === next ? "" : ch); if (ch === next) i += 1; }
+    else s.cur += ch;
   }
-  flush();
-  return out;
+  endCommand(s);
+  return s.out;
 }
 
 const basenameOf = (token: string): string => { const n = token.replace(/\\/g, "/"); return n.slice(n.lastIndexOf("/") + 1).toLowerCase(); };
@@ -190,13 +211,17 @@ const PUSH_VALUE_FLAGS = new Set(["-o", "--push-option", "--repo", "--receive-pa
 const REDIRECT_RE = /^(?:\d*|&)(?:>>?|<)&?/;
 const DEFAULT_REFS = ["refs/heads/main", "refs/heads/master"];
 
-function forcePushBranch(rawArgs: readonly string[]): ForcePushTarget["branch"] | null {
+function withoutRedirects(rawArgs: readonly string[]): string[] {
   const args: string[] = [];
   for (let i = 0; i < rawArgs.length; i += 1) {
     const redirect = REDIRECT_RE.exec(rawArgs[i]!);
     if (!redirect) args.push(rawArgs[i]!.replace(/[<>].*$/, ""));
     else if (redirect[0] === rawArgs[i]) i += 1;
   }
+  return args;
+}
+
+function readPushArgs(args: readonly string[]): { readonly force: boolean; readonly everyBranch: boolean; readonly refspecs: readonly string[] } {
   let force = false, everyBranch = false, optionsEnded = false;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -208,19 +233,23 @@ function forcePushBranch(rawArgs: readonly string[]): ForcePushTarget["branch"] 
     else if (arg === "--all" || arg === "--branches") everyBranch = true;
     else if (/^(?:--force(?:-with-lease(?:=.*)?)?|-[quvnd46]*f[quvnd46]*)$/.test(arg)) force = true;
   }
+  return { force, everyBranch, refspecs: positionals.slice(1) };
+}
+
+/** `current` when only the shell knows the branch. */
+function refspecTarget(refspec: string): ForcePushTarget["branch"] | null {
+  const [src = "", dst = src] = refspec.replace(/^\+/, "").split(":");
+  if (dst === "HEAD" || dst === "@" || dst.includes("$")) return "current";
+  const ref = dst.startsWith("refs/") ? dst : `refs/heads/${dst.replace(/^heads\//, "")}`, star = ref.indexOf("*");
+  return (src === "" && dst === "") || DEFAULT_REFS.some((r) => (star < 0 ? r === ref : r.startsWith(ref.slice(0, star)))) ? "default" : null;
+}
+
+function forcePushBranch(rawArgs: readonly string[]): ForcePushTarget["branch"] | null {
+  const { force, everyBranch, refspecs } = readPushArgs(withoutRedirects(rawArgs));
   if (force && everyBranch) return "default";
-  const refspecs = positionals.slice(1);
   if (refspecs.length === 0) return force ? "current" : null;
-  let current = false;
-  for (const refspec of refspecs) {
-    if (!force && !refspec.startsWith("+")) continue;
-    const [src = "", dst = src] = refspec.replace(/^\+/, "").split(":");
-    if (dst === "HEAD" || dst === "@" || dst.includes("$")) { current = true; continue; }
-    const ref = dst.startsWith("refs/") ? dst : `refs/heads/${dst.replace(/^heads\//, "")}`;
-    const star = ref.indexOf("*");
-    if ((src === "" && dst === "") || DEFAULT_REFS.some((r) => (star < 0 ? r === ref : r.startsWith(ref.slice(0, star))))) return "default";
-  }
-  return current ? "current" : null;
+  const targets = refspecs.filter((r) => force || r.startsWith("+")).map(refspecTarget);
+  return targets.includes("default") ? "default" : targets.includes("current") ? "current" : null;
 }
 
 /** Finds the pushes in a shell line that would force-update main/master or the branch that is checked out. */

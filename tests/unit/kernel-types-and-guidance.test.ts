@@ -2,22 +2,21 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { formatGuidanceAgentActionHint } from "../../src/apps/plugin/panel/format.js";
+import { formatGuidanceAgentActionHint } from "../../src/apps/plugin/panel/format/agents.js";
 import { extractOracleSummary, extractReviewerSummary } from "../../src/kernel/case-summary.js";
 import { findForbiddenRepoDelegationKeys, isValidDelegationRouteState } from "../../src/kernel/delegation.js";
-import {
-  formatCodexTrustReceipt, formatHookRemindOutput, inspectClaudeSettingsHooks, inspectCodexHooks,
-  mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, parseCodexTrustReceipt,
-  removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, summarizeAgentGuidanceStatus,
-  type GuidanceClient,
-} from "../../src/kernel/guidance.js";
-import {
-  buildOracleArbitrateSpec, hydrateBlockerAcceptanceCriteria,
-  validateOracleConclusionSemantics, type ArbitrationFindingContext,
-} from "../../src/kernel/oracle-roles.js";
+import { formatCodexTrustReceipt, parseCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
+import { formatHookRemindOutput } from "../../src/kernel/guidance-text.js";
+import { inspectClaudeSettingsHooks, mergeAntigravityHooks, mergeClaudeSettingsHooks, removeAntigravityHooks, removeClaudeSettingsHooks } from "../../src/kernel/guidance-hooks.js";
+import { inspectCodexHooks, mergeCodexHooksWithSlots, removeCodexHooks } from "../../src/kernel/codex-hooks.js";
+import { summarizeAgentGuidanceStatus } from "../../src/kernel/guidance-status.js";
+import { type GuidanceClient } from "../../src/kernel/guidance-types.js";
+import { buildOracleArbitrateSpec, type ArbitrationFindingContext } from "../../src/kernel/oracle-specs.js";
+import { hydrateBlockerAcceptanceCriteria } from "../../src/kernel/findings.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 import { parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
 import { resolveModelQuotaFromSnapshots } from "../../src/kernel/quota.js";
-import { enforceRoundConvergenceFreeze } from "../../src/kernel/roles.js";
+import { enforceRoundConvergenceFreeze } from "../../src/kernel/review-convergence.js";
 import { parseRubricPrecheck } from "../../src/kernel/rubric-precheck.js";
 import { isStageCompatibleWithRole, validateRubricDocument } from "../../src/kernel/rubrics.js";
 import {

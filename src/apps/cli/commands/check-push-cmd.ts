@@ -1,216 +1,53 @@
-import { existsSync } from "node:fs";
-import { describeScope, readProjectScope, scopeProblem } from "../../shared/project-scope.js";
-import { join } from "node:path";
-import type { CliOutput } from "../../../contracts/index.js";
-import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
-import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import { resolveV1StateDir } from "../../../adapters/sqlite/store.js";
-import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, runGit } from "../../../adapters/git/index.js";
-import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
-import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
-import { pickModel } from "../../../kernel/policy.js";
-import { resolveQuotaConfig } from "../../../kernel/quota.js";
-import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { resolveHeadSha } from "../../../adapters/git/index.js";
+import { evaluateLocalReviewGate, type ReviewGateResult } from "../../../usecases/push/gate.js";
+import { readPushTargets } from "../../../usecases/push/targets.js";
+import { tryResolveRepoRoot } from "../../../usecases/repo.js";
+import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
-import { detectRedundantRepoKeys, discoverAvailableModelsFromCtx, tryResolveRepoRoot } from "./review-helpers.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
-// Git writes a missing ref as all zeros: 40 in SHA-1 repositories, 64 in SHA-256 ones.
-const isZeroSha = (sha: string): boolean => /^0+$/.test(sha);
-export interface PushRefUpdate { readonly localRef: string; readonly localSha: string; readonly remoteRef: string; readonly remoteSha: string; }
+interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string }
 
-// init and doctor re-probe the forge and refresh the cached detection for later commands.
-const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
-  ctx.forge ? Promise.resolve({ forge: ctx.forge, remoteUrl: null, hasToken: true })
-    : resolveRepoForgePort(repoRoot, undefined, { cacheDir: resolveV1StateDir(ctx), refreshCache: true });
+/** `owlgate check-push`, which the pre-push hook calls. It reminds and never stops the push. */
+export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
+  const root = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!root.ok) return errorOutput("check-push", "NOT_A_GIT_REPO", root.message, 2, "git status");
+  const { repoRoot } = root, targets = readPushTargets(repoRoot, ctx.stdinText, args.positionals[1]?.trim() || undefined);
+  if (typeof targets === "string") return okOutput("check-push", { allowed: true, reason: targets });
 
-interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string; }
-
-function pushReminder(repoRoot: string, gate: ReturnType<typeof evaluateLocalReviewGate>): PushReminder {
-  const head = gate.headSha ? { headSha: gate.headSha } : {};
-  if (gate.reason === "plan_owner") return { code: "SCOPE_OWNER_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate why HEAD" };
-  if (gate.reason === "plan_required") return { code: "PLAN_REVIEW_REQUIRED", message: gate.denyMessage!, ...head, nextCommand: "owlgate review" };
-  if (gate.reason === "policy_config_error") return { code: "POLICY_CONFIG_ERROR", message: gate.denyMessage ?? gate.notifyBody ?? "Invalid review policy.", ...head, nextCommand: "owlgate policy test" };
-  let current: string | null = null;
-  try { current = resolveHeadSha(repoRoot); } catch {}
-  return current && current === gate.headSha
-    ? { code: "UNREVIEWED_HEAD", ...head, nextCommand: "owlgate review",
-      message: `owlgate: HEAD ${current.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.` }
-    : { code: "UNREVIEWED_HEAD", ...head, nextCommand: "git rev-parse HEAD",
-      message: `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${gate.headSha ?? "the pushed commit"} before running \`owlgate review\`.` };
-}
-
-export function handleCheckPush(
-  args: ParsedArgs, ctx: CliRuntimeContext,
-): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
-  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  if (!rootRes.ok) return errorOutput("check-push", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
-  const { repoRoot } = rootRes;
-  const updates: PushRefUpdate[] = !ctx.stdinText ? [] : ctx.stdinText.split(/\r?\n/).map((l) => l.trim().split(/\s+/))
-    .filter((p) => p.length >= 4).map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
-  const nonDel = updates.filter((u) => !isZeroSha(u.localSha));
-  if (updates.length > 0 && nonDel.length === 0) return okOutput("check-push", { allowed: true, reason: "branch_deletion_only" });
-
-  const commits = new Map<string, string>();
-  const peel = (sha: string): string | null => {
-    const cached = commits.get(sha);
-    if (cached) return cached;
-    try {
-      const commit = runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
-      if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) commits.set(sha, commit);
-      return commit;
-    } catch { return null; }
-  };
-  const targetRemote = args.positionals[1]?.trim() || undefined;
-  const targets: Array<{ ref?: string; targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
-  if (nonDel.length > 0) {
-    for (const u of nonDel) {
-      const peeledHead = peel(u.localSha);
-      if (!peeledHead && u.localRef.startsWith("refs/tags/")) continue;
-      const targetBranch = u.localRef.startsWith("refs/heads/") ? u.localRef.slice("refs/heads/".length) : undefined;
-      const isNewRemoteRef = isZeroSha(u.remoteSha);
-      const targetBaseSha = u.remoteSha && !isNewRemoteRef ? (peel(u.remoteSha) ?? u.remoteSha) : undefined;
-      targets.push({
-        ref: u.remoteRef,
-        targetHeadSha: peeledHead ?? u.localSha, ...(targetBaseSha ? { targetBaseSha } : {}),
-        ...(targetBranch ? { targetBranch } : {}), ...(targetRemote ? { targetRemote } : {}), ...(isNewRemoteRef ? { isNewRemoteRef: true } : {}),
-      });
-    }
-    if (targets.length === 0) return okOutput("check-push", { allowed: true, reason: "non_commit_tags_only" });
-  } else targets.push({});
-
-  const warnings: string[] = [];
-  const reminders: PushReminder[] = [];
-  let shown: ReturnType<typeof evaluateLocalReviewGate> | null = null;
-  for (const { ref, ...t } of targets) {
-    const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
-    if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
+  const lines = new Set<string>(), reminders: PushReminder[] = [];
+  let shown: ReviewGateResult | undefined;
+  for (const { ref, ...target } of targets) {
+    const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...target });
+    if (gate.notifyBody) lines.add(gate.notifyBody);
+    // The result is about the first commit that needs a reminder, or else about the last one.
     if (reminders.length === 0) shown = gate;
     if (gate.decision === "allow" && gate.reason !== "policy_config_error") continue;
-    const reminder = pushReminder(repoRoot, gate);
+    const reminder = remind(repoRoot, gate);
     reminders.push({ ...reminder, ...(ref ? { ref } : {}) });
-    const line = ref && reminder.code !== "POLICY_CONFIG_ERROR" ? `${reminder.message} (${ref})` : reminder.message;
-    if (!warnings.includes(line)) warnings.push(line);
+    lines.add(ref && reminder.code !== "POLICY_CONFIG_ERROR" ? `${reminder.message} (${ref})` : reminder.message);
   }
-  const gate = shown!;
+  const warnings = [...lines], { reason, headSha, carriedForwardFrom, carriedForwardFromSha, elapsedMs } = shown!;
   const ok = okOutput("check-push", {
-    allowed: true, reason: gate.reason, ...(gate.headSha ? { headSha: gate.headSha } : {}),
-    ...(gate.carriedForwardFrom ? { carriedForwardFrom: gate.carriedForwardFrom } : {}),
-    ...(gate.carriedForwardFromSha ? { carriedForwardFromSha: gate.carriedForwardFromSha } : {}),
-    ...(reminders.length ? { reminders } : {}), elapsedMs: gate.elapsedMs,
+    allowed: true, reason, ...(headSha ? { headSha } : {}), ...(carriedForwardFrom ? { carriedForwardFrom, carriedForwardFromSha } : {}), ...(reminders.length > 0 ? { reminders } : {}), elapsedMs,
   }, warnings);
   if (warnings.length === 0) return ok;
-  return { ...ok, plainText: `${[...warnings, ...(reminders.length ? ["owlgate: Reminder only. This check does not stop the push."] : [])].join("\n")}\n` };
+  return { ...ok, plainText: `${[...warnings, ...(reminders.length > 0 ? ["owlgate: Reminder only. This check does not stop the push."] : [])].join("\n")}\n` };
 }
 
-const SETUP_GUIDE = "https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#set-up-a-project";
-
-export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  if (!rootRes.ok) return errorOutput("init", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
-  const { repoRoot } = rootRes;
-  const defaultBranch = resolveDefaultBranch(repoRoot), ownPath = join(repoRoot, POLICY_REL_PATH);
-  const primaryRoot = resolvePrimaryRepoRoot(repoRoot), primaryPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
-  let policyPath = ownPath;
-  const warnings: string[] = [];
-
-  if (!existsSync(ownPath) && primaryPath && existsSync(primaryPath)) {
-    policyPath = primaryPath;
-    warnings.push(`Detected primary repo policy ${primaryPath}; current worktree inherits it automatically. To override on this branch, create ${ownPath}.`);
+function remind(repoRoot: string, { reason, headSha, denyMessage, notifyBody }: ReviewGateResult): PushReminder {
+  const head = headSha ? { headSha } : {};
+  if (reason === "plan_owner") return { code: "SCOPE_OWNER_REQUIRED", message: denyMessage!, ...head, nextCommand: "owlgate why HEAD" };
+  if (reason === "plan_required") return { code: "PLAN_REVIEW_REQUIRED", message: denyMessage!, ...head, nextCommand: "owlgate review" };
+  if (reason === "policy_config_error") return { code: "POLICY_CONFIG_ERROR", message: denyMessage ?? notifyBody ?? "Invalid review policy.", ...head, nextCommand: "owlgate policy test" };
+  if (headSha && headSha === readCheckedOutSha(repoRoot)) {
+    const message = `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.`;
+    return { code: "UNREVIEWED_HEAD", ...head, nextCommand: "owlgate review", message };
   }
-
-  const hook = installPrePushHook(repoRoot), forgeRes = await resolveForge(repoRoot, ctx);
-  const scope = describeScope(readProjectScope(repoRoot));
-  if (scope.status === "missing" || scope.status === "invalid") {
-    warnings.push(`No valid Project Scope on the default branch (${scope.sha?.slice(0, 7)}): ${scope.reason}. Ask your agent to draft it with you (${SETUP_GUIDE}) and commit it with an OwlGate-Scope-Approved trailer quoting you.`);
-  } else if (scope.status === "unavailable") {
-    warnings.push(`The Project Scope is unchecked: ${scope.reason}. For a new repository, draft the scope in the root AGENTS.md with your agent and push the default branch.`);
-  }
-  return okOutput("init", {
-    repoRoot, defaultBranch, policyPath, policyCreated: false, prePushHook: hook, forgeKind: forgeRes.forge.kind, scope,
-  }, warnings);
+  const message = `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${headSha ?? "the pushed commit"} before running \`owlgate review\`.`;
+  return { code: "UNREVIEWED_HEAD", ...head, nextCommand: "git rev-parse HEAD", message };
 }
-
-export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  if (!rootRes.ok) return errorOutput("doctor", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
-  const { repoRoot } = rootRes;
-  const warnings: string[] = [], checks: Record<string, unknown> = {};
-
-  const orcaVersion = ctx.orca?.version ? await ctx.orca.version() : getOrcaVersion();
-  const orcaOk = Boolean(orcaVersion && isOrcaVersionSupported(orcaVersion));
-  checks["orca"] = { version: orcaVersion, minimum: MIN_ORCA_VERSION, ok: orcaOk };
-  if (!orcaOk) warnings.push(`Orca CLI >= ${MIN_ORCA_VERSION} is required (detected: ${orcaVersion ?? "none"}).`);
-
-  const callerHandle = resolveOrcaCallerHandle(ctx.env ?? process.env);
-  const inOrcaTerminal = Boolean(callerHandle);
-  checks["orcaTerminal"] = { active: inOrcaTerminal, ...(callerHandle ? { kind: isOrcaSessionHandle(callerHandle) ? "chat" : "terminal" } : {}) };
-  if (!inOrcaTerminal) warnings.push(`Neither ORCA_TERMINAL_HANDLE nor ORCA_AGENT_SESSION_ID is set: ${ORCA_TERMINAL_REQUIRED_MSG}`);
-
-  const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
-  checks["policy"] = loaded.ok
-    ? { ok: true, source: loaded.source, path: loaded.path, layers: loaded.layers }
-    : { ok: false, path: loaded.path, error: loaded.error };
-  if (!loaded.ok) warnings.push(loaded.error);
-  else {
-    warnings.push(...loaded.warnings);
-    const redundant = detectRedundantRepoKeys(repoRoot, loaded.layers, ctx.env);
-    if (redundant.length) warnings.push(`Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`);
-  }
-
-  const discovery = await discoverAvailableModelsFromCtx(ctx);
-  const { available, unavailableAgents, cachedFallbackAgents } = discovery;
-  if (loaded.ok) {
-    const quotaCfg = resolveQuotaConfig(loaded.policy);
-    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh", undefined, quotaCfg, unavailableAgents);
-    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high", undefined, quotaCfg, unavailableAgents);
-    checks["models"] = {
-      availableCount: available.length,
-      oracleAvailable: Boolean(oraclePick),
-      reviewerAvailable: Boolean(reviewerPick),
-      ...(oraclePick?.catalogNote ? { oracleCatalogNote: oraclePick.catalogNote } : {}),
-      ...(reviewerPick?.catalogNote ? { reviewerCatalogNote: reviewerPick.catalogNote } : {}),
-      ...(oraclePick?.quotaNote ? { oracleQuotaNote: oraclePick.quotaNote } : {}),
-      ...(reviewerPick?.quotaNote ? { reviewerQuotaNote: reviewerPick.quotaNote } : {}),
-      ...(Object.keys(cachedFallbackAgents).length ? { cachedFallbackAgents } : {}),
-      ...(Object.keys(unavailableAgents).length ? { unavailableAgents } : {}),
-    };
-    if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
-    if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
-    for (const [ag, reason] of Object.entries(cachedFallbackAgents)) {
-      warnings.push(`Model discovery for ${ag} failed (${reason}); using cached model catalog.`);
-    }
-    for (const [ag, reason] of Object.entries(unavailableAgents)) {
-      warnings.push(`Model discovery for ${ag} failed (${reason}); no cached model catalog available.`);
-    }
-    const primaryEffort = loaded.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
-    const overrides = loaded.policy.rules.map((r, i) => (r.then.action === "review" && r.then.effort && r.then.effort !== primaryEffort ? `#${i}(${r.then.effort})` : null)).filter(Boolean);
-    if (overrides.length) warnings.push(`Policy rules ${overrides.join(", ")} in ${loaded.path} override Reviewer candidate effort (${primaryEffort}); remove rule-level \`effort\` to follow the model effort setting.`);
-  }
-
-  const forgeRes = await resolveForge(repoRoot, ctx);
-  checks["forge"] = { kind: forgeRes.forge.kind, hasToken: forgeRes.hasToken, softOnly: forgeRes.forge.kind === "generic-git" };
-  if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support commit statuses; the local pre-push reminder still works.");
-  else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
-
-  const context = OWLGATE_REVIEW_CONTEXT;
-  const inspection = await forgeRes.forge.inspectRequiredStatus?.(context);
-  checks["reviewProtection"] = { context, ...(inspection ?? { branch: null, state: "unsupported", source: "unknown", appIds: [], complete: false }) };
-  if (inspection) {
-    const branch = inspection.branch ?? "the default branch";
-    if (!inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
-    if (inspection.source === "pinned") warnings.push(`Verify that the ${context} publisher matches the required GitHub App ID(s) on ${branch}: ${inspection.appIds.join(", ")}.`);
-    else if (inspection.state === "required" && inspection.complete && inspection.source === "unknown") warnings.push(`Check the allowed publisher for ${context} on ${branch} in GitHub settings.`);
-  }
-
-  const hook = inspectPrePushHook(repoRoot);
-  checks["prePushHook"] = hook;
-  if (!hook.installed) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
-
-  const scope = readProjectScope(repoRoot), problem = scopeProblem(scope);
-  if (problem) warnings.push(problem);
-
-  return okOutput("doctor", { repoRoot, scope: describeScope(scope), checks, ok: warnings.length === 0 }, warnings);
+function readCheckedOutSha(repoRoot: string): string | null {
+  try { return resolveHeadSha(repoRoot); } catch { return null; }
 }

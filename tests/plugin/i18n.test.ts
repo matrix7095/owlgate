@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { handleDecideReview } from "../../src/apps/cli/commands/delegation-cmd.js";
+import { handleDecideReview } from "../../src/apps/cli/commands/decide-review-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/apps/shared/delegation-state.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/usecases/delegation/state.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import { formatGateNotification } from "../../src/apps/plugin/hook.js";
 import {
   formatLocalHostLabel,
@@ -18,22 +18,16 @@ import {
   resolveLocale,
   shouldUseNativeRelativeTime,
 } from "../../src/apps/plugin/i18n/index.js";
-import { jumpPairedEnvViaCli, PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
-import {
-  formatDelegationReason,
-  formatGuidanceAgentActionHint,
-  formatGuidanceAgentReason,
-} from "../../src/apps/plugin/panel/format.js";
-import {
-  buildPairedEnvSnapshot,
-  formatDecisionReviewOutcome,
-  loadRemoteGuidanceStatus,
-  reviewRemoteDelegationDecision,
-} from "../../src/apps/plugin/remote-host-service.js";
-import type { PolicySummaryView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { jumpPairedEnvViaCli } from "../../src/apps/plugin/hosts/jump.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import { formatDelegationReason, formatGuidanceAgentActionHint, formatGuidanceAgentReason } from "../../src/apps/plugin/panel/format/agents.js";
+import { buildPairedEnvSnapshot, formatDecisionReviewOutcome, loadRemoteGuidanceStatus, reviewRemoteDelegationDecision } from "../helpers/paired-host.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
-import { formatCodexTrustReceipt, summarizeAgentGuidanceStatus } from "../../src/kernel/guidance.js";
+import { formatCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
+import { summarizeAgentGuidanceStatus } from "../../src/kernel/guidance-status.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";
 
 function mountPanelWithEnv(

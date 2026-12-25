@@ -1,5 +1,5 @@
-import { join } from "node:path";
-import { buildSync } from "esbuild";
+import { join, resolve } from "node:path";
+import { build, type BuildOptions, buildSync } from "esbuild";
 import {
   assertDesignSystemInvariants,
   assertValidOrcaTree,
@@ -54,7 +54,6 @@ export interface MountedPanel {
 
 const FRAGMENT_SYMBOL = Symbol.for("orca.declarative.fragment");
 
-let cachedPanelCode: string | null = null;
 let cachedPanelFactory: ((
   req: (id: string) => unknown,
   m: { exports: Record<string, unknown> },
@@ -62,20 +61,26 @@ let cachedPanelFactory: ((
 ) => void) | null = null;
 let cachedCheckBuilder: ((nowMs?: number) => Record<string, PanelCheckScenario>) | null = null;
 
-export function getPanelCode(): string {
-  if (cachedPanelCode !== null) return cachedPanelCode;
-  const out = buildSync({
-    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
+const SOURCE = resolve("src");
+/** The panel of a source tree, or else of this one. */
+export async function buildPanel(options: BuildOptions, source = SOURCE): Promise<string> {
+  const { outputFiles } = await build({
+    ...options,
+    entryPoints: [join(source, "apps/plugin/panel.tsx")],
     bundle: true,
     write: false,
     format: "cjs",
-    platform: "node",
-    jsx: "automatic",
-    external: ["orca", "react/jsx-runtime"],
   });
-  cachedPanelCode = out.outputFiles[0]!.text;
-  return cachedPanelCode;
+  return outputFiles![0]!.text;
 }
+let panelCode = "";
+/** From now on `mountPanel` draws the panel of this source tree. */
+export async function usePanelOf(source: string): Promise<void> {
+  panelCode = await buildPanel({ platform: "node", jsx: "automatic", external: ["orca", "react/jsx-runtime"] }, source);
+  cachedPanelFactory = null;
+}
+await usePanelOf(SOURCE);
+export const getPanelCode = (): string => panelCode;
 
 function getPanelFactory(): (
   req: (id: string) => unknown,

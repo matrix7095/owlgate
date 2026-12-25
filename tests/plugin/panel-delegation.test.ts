@@ -2,13 +2,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  buildDelegationTimezoneOptions,
-  CUSTOM_TIMEZONE_OPTION,
-  DELEGATION_SCRIPT_DEMOS,
-} from "../../src/apps/plugin/panel/delegation.js";
-import { buildPairedEnvSnapshot, reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
-import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/policy/timezones.js";
+import { DELEGATION_SCRIPT_DEMOS } from "../../src/apps/plugin/panel/delegation-demos.js";
+import { buildPairedEnvSnapshot, reviewRemoteDelegationDecision } from "../helpers/paired-host.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1DelegationLeaseActionResult } from "../../src/apps/plugin/views/replies.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";

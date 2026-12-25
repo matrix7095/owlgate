@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { drainOwnedRunInbox, watchCompletion } from "../../src/apps/cli/commands/review-helpers.js";
+import { drainOwnedRunInbox, watchCompletion } from "../../src/usecases/worker/mail.js";
 import type { OrcaCheckMessagesRequest, OrcaInboxMessage, OrcaPort } from "../../src/ports/orca.js";
 
 type Mail = OrcaInboxMessage;
@@ -49,6 +49,13 @@ describe("reviewer mail is collected before Orca sends its reminder", () => {
       expect(await drainOwnedRunInbox(orca, input)).toBe(collected);
       expect(calls.slice(0, 2)).toEqual(["peek", "inbox"]);
       expect(calls.includes("collect")).toBe(collected === 1);
+    });
+
+  it.each<[string, Partial<Mail>]>([["another worker", { dispatchId: "other" }], ["no worker", { dispatchId: undefined }], ["a question", { type: "question" }]] as [string, Partial<Mail>][])(
+    "leaves the mail alone when the history shows it as mail of %s", async (_name, over) => {
+      const { orca, calls } = fakeOrca([own()], [own({ deliveredAt: null, ...over })]);
+      expect(await drainOwnedRunInbox(orca, input)).toBe(0);
+      expect(calls).toEqual(["peek", "inbox"]);
     });
 
   it.each([[1200, 1], [1300, 0]])("collects only while the check stays under the limit: %i ms", async (ms, collected) => {

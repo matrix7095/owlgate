@@ -10,73 +10,35 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { computeMedianMs, HostTimingTracker } from "../../src/apps/plugin/diagnostics.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/host-key.js";
-import {
-  activateSyncTerminals,
-  buildChunkCleanupCommand,
-  buildChunkSliceCommand,
-  buildCliInstallCommand,
-  buildPairedEnvCommand,
-  buildPairedEnvSendCommands,
-  classifyRemoteCommandPriority,
-  clearOrcaEnvCaches,
-  clearSyncTerminals,
-  collapseWorktreesToProjects,
-  decodeEncodedCliJson,
-  DNS_RESULT_ORDER_FLAG,
-  enqueueEnvCommand,
-  ensureLocalCliAutoInstalled,
-  environmentsConfigFingerprint,
-  extractChunkedManifest,
-  extractChunkSlice,
-  extractMarkedCliJson,
-  HAPPY_EYEBALLS_TIMEOUT_FLAG,
-  installCliOnPairedEnv,
-  invalidatePairedEnvRepos,
-  canOverlapPairedStatus,
-  listModelsViaOrca,
-  listPairedEnvReposWithMetaAsync,
-  listPairedEnvWorktreesAsync,
-  mergeOrcaEnvironmentsIntoHosts,
-  packBundledCliPayload,
-  parseOrcaHostListJson,
-  parseOrcaModelList,
-  PLUGIN_VERSION,
-  readOrcaEnvironmentsFile,
-  reconcileActiveRepoIntoProjects,
-  repairStaleManagedLocalCliShim,
-  resolveInstallChunkSize,
-  resolveOrcaExecSpec,
-  resolvePairedEnvViaHostApi,
-  runCliOnPairedEnv,
-  sweepOrphanSyncTerminals,
-  withHappyEyeballsEnv,
-  wrapWindowsHostApiCommand,
-  type HostApiBridge,
-  type RemoteExecDiag,
-  type RunOrcaJsonFn,
-} from "../../src/apps/plugin/orca-env.js";
-import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
-import { envCommandQueues, envSyncTerminals, touchSyncTerminalIdle } from "../../src/apps/plugin/orca-env/state.js";
-import { SYNC_TERMINAL_IDLE_MS } from "../../src/apps/plugin/orca-env/types.js";
-import {
-  loadLocalScopedPolicy,
-  mergeScopedPolicyOverlays,
-  promoteLocalPolicyKeys,
-  saveLocalScopedPolicyPatch,
-  unsetLocalPolicyKeys,
-} from "../../src/apps/plugin/policy-scope-store.js";
+import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { buildChunkCleanupCommand, buildChunkSliceCommand, buildPairedEnvCommand, buildPairedEnvSendCommands, wrapWindowsHostApiCommand } from "../../src/apps/plugin/hosts/scripts/index.js";
+import { buildCliInstallCommand, packBundledCliPayload } from "../../src/apps/plugin/hosts/scripts/install.js";
+import { classifyRemoteCommandPriority, runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { clearOrcaEnvCaches, clearSyncTerminals, enqueueEnvCommand, invalidatePairedEnvRepos } from "../../src/apps/plugin/hosts/connections.js";
+import { collapseWorktreesToProjects, reconcileActiveRepoIntoProjects } from "../../src/apps/plugin/hosts/projects.js";
+import { decodeEncodedCliJson, extractChunkedManifest, extractChunkSlice, extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
+import { DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, resolveOrcaExecSpec, withHappyEyeballsEnv } from "../../src/adapters/orca-cli/program.js";
+import { ensureLocalCliAutoInstalled, repairStaleManagedLocalCliShim } from "../../src/adapters/fs/cli-shim.js";
+import { environmentsConfigFingerprint, readOrcaEnvironmentsFile } from "../../src/adapters/orca-cli/environments.js";
+import { installCliOnPairedEnv, resolveInstallChunkSize } from "../../src/apps/plugin/hosts/install.js";
+import { canOverlapPairedStatus, listPairedEnvReposWithMetaAsync, listPairedEnvWorktreesAsync } from "../../src/apps/plugin/hosts/project-lists.js";
+import { listModelsViaOrca, parseOrcaModelList } from "../../src/apps/plugin/hosts/models.js";
+import { mergeOrcaEnvironmentsIntoHosts, parseOrcaHostListJson } from "../../src/apps/plugin/hosts/discovery.js";
+import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
+import { resolvePairedEnvViaHostApi } from "../../src/apps/plugin/hosts/workspaces.js";
+import { sweepOrphanSyncTerminals } from "../../src/apps/plugin/hosts/sweep.js";
+import { type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn } from "../../src/apps/plugin/hosts/types.js";
+import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli } from "../helpers/paired-host.js";
+import { type RemoteHostOps } from "../../src/apps/plugin/hosts/paired/access.js";
+import { loadLocalScopedPolicy, mergeScopedPolicyOverlays, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys } from "../../src/apps/plugin/policy/scoped.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import {
-  buildV1PanelSnapshot,
-  runV1PolicyTest,
-  type V1ActionResult,
-  type V1ConfigShowResponse,
-  type V1GuidanceStatusResponse,
-  type V1PanelSnapshot,
-} from "../../src/apps/plugin/v1-panel-service.js";
-import { patchedPolicyKeys, subtractPolicySavePatch } from "../../src/apps/plugin/policy-utils.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { testLocalPolicy as runV1PolicyTest } from "../../src/apps/plugin/hosts/local/policy-test.js";
+import { type V1ActionResult, type V1ConfigShowResponse, type V1GuidanceStatusResponse } from "../../src/apps/plugin/views/replies.js";
+import { type V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
+import { patchedPolicyKeys, subtractPolicySavePatch } from "../../src/apps/plugin/policy/patch.js";
 import { createPluginWorker, deactivate, mergeGlobalIntoRepoPolicy, mergeModelCatalogWithCache } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
@@ -7244,9 +7206,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       });
       worker(orca);
-      for (let i = 0; i < 24; i += 1) await Promise.resolve();
-
-      expect(repairCalls).toBe(1);
+      await vi.waitFor(() => expect(repairCalls).toBe(1));
       for (const keep of ["activeHost", "panelTab", "settingsTab", "settingsScope", "followWorkspace", "listScope", "panel.snapshot"]) {
         expect(storage.has(keep)).toBe(true);
       }
@@ -8424,32 +8384,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     }
   });
 
-  it("closes an idle cached sync terminal after SYNC_TERMINAL_IDLE_MS, but not while the env queue is busy", () => {
-    vi.useFakeTimers();
-    const closed: string[] = [];
-    const runJson: RunOrcaJsonFn = async (_bin, args) => {
-      if (args[1] === "close") closed.push(args[args.indexOf("--terminal") + 1] ?? "");
-      return { ok: true };
-    };
-    try {
-      envSyncTerminals.set("IdleBox", { handle: "t-idle", selector: "path:/w", isWindows: false, orcaBin: "orca", runJson, cursor: 3 });
-      envCommandQueues.set("IdleBox", { running: true, high: [], low: [] });
-      touchSyncTerminalIdle("IdleBox");
-      vi.advanceTimersByTime(SYNC_TERMINAL_IDLE_MS);
-      expect(closed).toEqual([]);
-      envCommandQueues.delete("IdleBox");
-      vi.advanceTimersByTime(SYNC_TERMINAL_IDLE_MS - 1);
-      expect(closed).toEqual([]);
-      vi.advanceTimersByTime(1);
-      expect(closed).toEqual(["t-idle"]);
-      expect(envSyncTerminals.has("IdleBox")).toBe(false);
-    } finally {
-      envSyncTerminals.delete("IdleBox");
-      envCommandQueues.delete("IdleBox");
-      vi.useRealTimers();
-    }
-  });
-
   it("rev-a0ba86a0 F2: preserves primary policy when mutating an independent child override and propagates inheriting-child mutations back to primary", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f2-inheritance-"));
     try {
@@ -9405,12 +9339,10 @@ if (args[0] === "worktree" && args[1] === "list") {
     };
     const offenders: string[] = [];
     const cliImportRe = /(?:from|import\s*\(|require\s*\()\s*["'][^"']*(?:\.\.\/cli\/|\/apps\/cli\/)[^"']*["']/g;
-    for (const root of [join(process.cwd(), "src/apps/plugin"), join(process.cwd(), "src/apps/shared")]) {
-      for (const file of collectTs(root)) {
-        const text = readFileSync(file, "utf8");
-        if (cliImportRe.test(text)) offenders.push(file);
-        cliImportRe.lastIndex = 0;
-      }
+    for (const file of collectTs(join(process.cwd(), "src/apps/plugin"))) {
+      const text = readFileSync(file, "utf8");
+      if (cliImportRe.test(text)) offenders.push(file);
+      cliImportRe.lastIndex = 0;
     }
     expect(offenders).toEqual([]);
   });

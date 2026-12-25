@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { computeSchemaUserVersion, SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const tempDirs: string[] = [];
@@ -47,12 +48,12 @@ describe("SQLite expression indexes, statement cache, user_version gate & CLI --
     expect(readRemindDbState(dbPath, { repo: "org/repo", branch: "main", worktreePath: dir, terminalHandle: "t1" })?.latestReviewedStatus).toBe("pass");
   });
   it("fast-paths pure --version/-v/version byte-identically and preserves embedded default policy in worker bundle", () => {
-    const run = (script: string, args: string[]) => spawnSync(process.execPath, [join(ROOT, script), ...args], { cwd: ROOT, encoding: "utf8" });
+    const run = (script: string, args: string[]) => spawnSync(process.execPath, [resolve(ROOT, script), ...args], { cwd: ROOT, encoding: "utf8" });
     const fullText = run("bin/owlgate.bundle.mjs", ["--version"]).stdout, fullJson = run("bin/owlgate.bundle.mjs", ["version", "--json"]).stdout;
     for (const args of [["--version"], ["-v"], ["version"]]) { const r = run("bin/owlgate.mjs", args); expect(r.status).toBe(0); expect(r.stdout).toBe(fullText); }
     for (const args of [["version", "--json"], ["--json", "--version"]]) { const r = run("bin/owlgate.mjs", args); expect(r.status).toBe(0); expect(r.stdout).toBe(fullJson); }
     expect(run("bin/owlgate.mjs", ["version", "--help"]).stdout).toContain("version");
-    const workerSrc = readFileSync(join(ROOT, "bin/owlgate-worker.bundle.mjs"), "utf8"), polDir = mkdtempSync(join(tmpdir(), "og-pol-"));
+    const workerSrc = readFileSync(latestBundle("owlgate-worker"), "utf8"), polDir = mkdtempSync(join(tmpdir(), "og-pol-"));
     tempDirs.push(polDir);
     expect(workerSrc).toContain("policy/default.yaml"); expect(workerSrc).not.toContain("__OWLGATE_EMBEDDED_DEFAULT_POLICY__");
     expect(loadPolicy(polDir, { ignoreGlobal: true }).ok).toBe(true);

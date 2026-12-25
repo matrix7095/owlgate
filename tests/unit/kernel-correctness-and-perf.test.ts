@@ -5,11 +5,12 @@ import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
 import { isValidIanaTimezone, parseUntilMs } from "../../src/kernel/delegation.js";
 import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
-import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-roles.js";
+import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 import { parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
 import { decide, isGeneratedArtifactPath, pickOracleModel } from "../../src/kernel/policy.js";
 import { assessRisk } from "../../src/kernel/risk.js";
-import { filterGeneratedUnifiedDiff, validateReviewerConclusionSemantics } from "../../src/kernel/roles.js";
+import { filterGeneratedUnifiedDiff } from "../../src/kernel/review-diff.js";
+import { validateReviewerConclusionSemantics } from "../../src/kernel/review-check.js";
 import { extractUnifiedDiffPath } from "../../src/kernel/utils.js";
 import { isPrGovernanceGeneratedFile } from "../../tools/check-pr-governance.js";
 

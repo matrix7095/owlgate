@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { OrcaPort } from "../../src/ports/orca.js";
-import { pollWorkerUntilDone } from "../../src/apps/cli/commands/review-helpers.js";
+import { pollWorkerUntilDone } from "../../src/usecases/worker/poll.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 

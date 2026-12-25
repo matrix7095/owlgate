@@ -8,14 +8,11 @@ import {
   runDelegationScriptProbe,
   runDelegationScriptProbeSync,
 } from "../../src/adapters/probe/index.js";
-import {
-  computeNextStatusBarTick,
-  hasConfiguredDelegationScript,
-  isDelegationScriptPollingActive,
-  STATUSBAR_SCRIPT_POLL_MS,
-} from "../../src/apps/plugin/host-capabilities.js";
+import { computeNextStatusBarTick, isDelegationScriptPollingActive, STATUSBAR_SCRIPT_POLL_MS } from "../../src/apps/plugin/status-bar/tick.js";
+import { hasConfiguredDelegationScript } from "../../src/apps/plugin/status-bar/delegation.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import type { PolicySummaryView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import {
   collectText,

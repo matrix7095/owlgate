@@ -10,6 +10,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Report, type ReportGitDeps } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { CLI_ARGS } from "../helpers/bundles.js";
 
 describe("CLI unknown commands, status/report/config", () => {
   it("separates current attention from past blocks and deduplicates opt-in session estimates", async () => {
@@ -383,10 +384,9 @@ describe("CLI unknown commands, status/report/config", () => {
   });
 
   it.each(["version", "why", "check-push", "remind"])("does not wait for an open pipe on %s version/help", async (cmd) => {
-    const cliEntry = join(process.cwd(), "src", "apps", "cli", "index.ts");
     const result = await new Promise<{ readonly code: number | null; readonly stdout: string; readonly timedOut: boolean }>(
       (resolvePromise) => {
-        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, cmd, ...(cmd === "version" ? [] : ["--help"]), "--json"], {
+        const child = spawn(process.execPath, [...CLI_ARGS, cmd, ...(cmd === "version" ? [] : ["--help"]), "--json"], {
           cwd: process.cwd(),
           stdio: ["pipe", "pipe", "pipe"],
         });

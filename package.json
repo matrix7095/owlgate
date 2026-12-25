@@ -39,7 +39,6 @@
     "assets/",
     "bin/",
     "src/apps/plugin/",
-    "src/apps/shared/",
     "src/kernel/",
     "src/ports/",
     "src/contracts/",

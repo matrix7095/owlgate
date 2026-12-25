@@ -18,15 +18,12 @@ import {
 } from "../../src/adapters/fs/codex-hook-trust.js";
 import { trustInstalledCodexHooks } from "../../src/adapters/fs/client-hooks.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
-import { runRemoteGuidanceAction } from "../../src/apps/plugin/remote-host-service.js";
-import {
-  buildGuidanceHookCommand,
-  formatCodexTrustReceipt,
-  inspectCodexHooks,
-  isActiveOwlgateHookCommand,
-  mergeCodexHooksWithSlots,
-  type CodexHookSlot,
-} from "../../src/kernel/guidance.js";
+import { runRemoteGuidanceAction } from "../helpers/paired-host.js";
+import { buildGuidanceHookCommand, isActiveOwlgateHookCommand } from "../../src/kernel/guidance-hooks.js";
+import { formatCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
+import { inspectCodexHooks, mergeCodexHooksWithSlots } from "../../src/kernel/codex-hooks.js";
+import { type CodexHookSlot } from "../../src/kernel/guidance-types.js";
+import { latestBundle } from "../helpers/bundles.js";
 
 const posix = process.platform !== "win32";
 
@@ -427,8 +424,6 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
   });
 });
 
-const repoRoot = join(__dirname, "..", "..");
-const realBundle = join(repoRoot, "bin", "owlgate.bundle.mjs");
 function systemGit(homeDir = tmpdir()): string | null {
   for (const d of filterTrustedPath(process.env["PATH"], defaultTrustedGitRoots(homeDir))) {
     try {
@@ -464,7 +459,7 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     if (!resolved.ok) return;
     expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit(join(root, "home"))!, ".."));
 
-    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
+    const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: latestBundle("owlgate") });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
       cwd: work,
       input: "{}",

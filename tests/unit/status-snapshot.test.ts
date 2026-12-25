@@ -7,7 +7,7 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import { buildV1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { buildV1PanelSnapshot } from "../helpers/local-host.js";
 
 const sha = "a".repeat(40), at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const finding = { id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "c", evidence: "e", repro: null, prior_id: null };

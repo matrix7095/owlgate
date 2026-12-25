@@ -1,5 +1,10 @@
-import { errorOutput } from "../args.js";
+import { errorOutput } from "../output.js";
 import { sanitizeTerminalLine } from "../text-format.js";
+import { whyCommand } from "../../../usecases/desk.js";
+import type { ReviewRefusal } from "../../../usecases/review/refusal.js";
+
+export { trackingLine, whyCommand } from "../../../usecases/desk.js";
+export { waitingProgress } from "../../../usecases/worker/run.js";
 
 export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<reason>"';
 export const FIX_BLOCKERS = "Fix the blocking findings, commit the fixes, then run `owlgate review` again.";
@@ -63,13 +68,17 @@ export function arbitrationPublishNote(arb: { readonly outcome: string; readonly
     : "\nCommit status not published. Push the commit, check access with `owlgate doctor`, then run `owlgate review` without --base. It publishes this PASS and starts no new review.";
 }
 
-export function whyCommand(caseId: unknown): string | undefined {
-  return typeof caseId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(caseId) ? `owlgate why ${caseId}` : undefined;
-}
+/** Refusals that name one next command and need no advice on skipping. */
+const NEXT_COMMANDS: Readonly<Record<string, string>> = {
+  PLAN_POLICY_UNAVAILABLE: "owlgate doctor", SCOPE_OWNER_REQUIRED: "owlgate why HEAD", PLAN_REVIEW_REQUIRED: "owlgate review", PLAN_BASE_MISMATCH: "owlgate review", PLAN_REQUIRED: "owlgate oracle plan <file>",
+  SYNC_UNAVAILABLE: "owlgate why HEAD", SYNC_OWNER_REQUIRED: "owlgate policy test --explain", SYNC_PUBLISH_FAILED: "owlgate doctor", INVALID_ARGUMENT: "owlgate review --help",
+  SCOPE_CHANGED: "owlgate review", PLAN_EVIDENCE_CHANGED: "owlgate review",
+};
+const ABOUT_ONE_CASE = new Set(["REVIEW_CHANGED", "REVIEW_IN_PROGRESS"]);
 
-export function trackingLine(caseId: string): string {
-  const command = whyCommand(caseId);
-  return command ? `Inspect this case with ${command}` : "Inspect active cases with owlgate status --short";
+export function showReviewRefusal({ code, message, exitCode, details, isArbitrated }: ReviewRefusal) {
+  const next = isArbitrated ? "owlgate review" : ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
+  return next ? errorOutput("review", code, message, exitCode, next, details) : failReview(code, message, exitCode, details);
 }
 
 export function failReview(code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = []) {
@@ -91,14 +100,5 @@ export function reviewProgress(write: ((line: string) => void) | undefined) {
   return (line: string) => {
     try { write?.(sanitizeTerminalLine(line)); }
     catch { /* A detached terminal must not change the review result. */ }
-  };
-}
-
-export function waitingProgress(write: (line: string) => void, workerLabel = "reviewer") {
-  let lastUpdate = 0;
-  return (elapsedMs: number, remainingMs: number, hint?: string) => {
-    if (elapsedMs - lastUpdate < 30_000) return;
-    lastUpdate = elapsedMs;
-    write(`Waiting for ${workerLabel}${hint ? " · " + hint : ""} · ${Math.floor(elapsedMs / 1000)}s elapsed · ${Math.ceil(remainingMs / 1000)}s until timeout`);
   };
 }

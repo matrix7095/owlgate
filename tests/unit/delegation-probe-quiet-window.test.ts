@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +10,11 @@ import {
 } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import {
-  returnOnlineDelegation,
-  syncAndResolveDelegation,
-  syncAndResolveDelegationSync,
-} from "../../src/apps/shared/delegation-state.js";
+import { returnOnlineDelegation } from "../../src/usecases/delegation/lease.js";
+import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/usecases/delegation/state.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { parseQuietWindowRange } from "../../src/kernel/delegation.js";
+import { CLI_ARGS } from "../helpers/bundles.js";
 
 const tmpDirs: string[] = [];
 
@@ -233,5 +232,24 @@ describe("Delegation probe quiet-window env passthrough, cache invalidation, and
     const invalid = await runCli(["presence", "test-script", "--quiet-window", "09:00-09:00", "--json"], { cwd: dir, env });
     expect(invalid.exitCode).toBe(2);
     expect(invalid.output.error?.code).toBe("INVALID_QUIET_WINDOW");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a probe script that starts a slower program", () => {
+  it("fails at its deadline and lets the command end, while that program still holds the output", async () => {
+    const dir = makeTempDir("owlgate-probe-held-"), script = join(dir, "probe.sh"), pidFile = join(dir, "pid");
+    writeFileSync(script, `#!/bin/sh\nsleep 60 &\necho $! >> "${pidFile}"\nwait\necho online\n`, { mode: 0o755 });
+    try {
+      const startedAt = Date.now(), probe = await runDelegationScriptProbe({ script, timeoutMs: 300, bypassCache: true });
+      expect(probe).toMatchObject({ ok: false, error: "Script timed out after 300ms" });
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
+      const cli = spawnSync(process.execPath, [...CLI_ARGS, "presence", "test-script", "--script", script, "--repo-root", dir, "--json"], {
+        cwd: dir, encoding: "utf8", timeout: 12_000, env: { ...process.env, OWLGATE_STATE_DIR: dir },
+      });
+      expect(cli.error).toBeUndefined();
+      expect(cli.stdout).toContain("Script timed out after 2000ms");
+    } finally {
+      for (const pid of readFileSync(pidFile, "utf8").split("\n").filter(Boolean)) try { process.kill(Number(pid), "SIGKILL"); } catch {}
+    }
   });
 });

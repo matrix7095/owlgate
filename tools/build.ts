@@ -18,6 +18,8 @@ const WORKER_BANNER = [
 
 async function main(): Promise<void> {
   const buildShipped = process.argv.includes("--shipped");
+  // For the host of one person. `--shipped --preview` writes bundles that Orca can load, but they must not be committed.
+  const isPreview = process.argv.includes("--preview");
   const outDir = join(ROOT, "dist");
   mkdirSync(outDir, { recursive: true });
   const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
@@ -42,6 +44,7 @@ async function main(): Promise<void> {
   };
   const define = {
     __OWLGATE_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets),
+    __OWLGATE_PREVIEW__: String(isPreview),
   };
 
   const common: esbuild.BuildOptions = {

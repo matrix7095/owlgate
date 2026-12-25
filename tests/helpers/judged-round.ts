@@ -1,6 +1,6 @@
 import { readProjectSource } from "../../src/adapters/git/index.js";
 import type { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { readProjectScope, scopeBasis } from "../../src/apps/shared/project-scope.js";
+import { readProjectScope, scopeBasis } from "../../src/usecases/evidence/project-scope.js";
 import { encodeRoundResult } from "../../src/kernel/round-outcome.js";
 
 /** Stores round 1 of a seeded case as OwlGate would: with the scope and the project it was judged for. Without it, no verdict can be reused. */

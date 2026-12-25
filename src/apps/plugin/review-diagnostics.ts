@@ -1,4 +1,4 @@
-import type { PipelineStepView } from "../shared/pipeline-view.js";
+import type { PipelineStepView } from "../../kernel/pipeline/types.js";
 import { computeMedianMs } from "./diagnostics.js";
 
 export type Period = "today" | "day" | "week";

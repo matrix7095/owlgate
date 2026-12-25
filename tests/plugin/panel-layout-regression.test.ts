@@ -3,9 +3,11 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import { CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/delegation.js";
-import { formatCompactStepPill, formatTotalsInline, shortBranchLabel } from "../../src/apps/plugin/panel/format.js";
-import type { PipelineStepView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/policy/timezones.js";
+import { formatCompactStepPill, formatTotalsInline } from "../../src/apps/plugin/panel/format/status.js";
+import { shortBranchLabel } from "../../src/apps/plugin/panel/format/values.js";
+import type { PipelineStepView } from "../../src/kernel/pipeline/types.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { assertDesignSystemInvariants, serializePanelStructure } from "./helpers/orca-layout-validator.js";
 import {
   collectText,

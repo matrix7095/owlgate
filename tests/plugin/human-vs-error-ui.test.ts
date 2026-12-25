@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { deriveStatusBarUpdate } from "../../src/apps/plugin/host-capabilities.js";
-import { formatWorktreeBriefSummary, pipelineStateLabel } from "../../src/apps/plugin/panel/format.js";
-import type { PipelineStepView, V1PanelSnapshot, WorktreePipelineView } from "../../src/apps/plugin/v1-panel-service.js";
+import { deriveStatusBarUpdate } from "../helpers/status-bar.js";
+import { formatWorktreeBriefSummary, pipelineStateLabel } from "../../src/apps/plugin/panel/format/status.js";
+import type { PipelineStepView, WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { assertDesignSystemInvariants } from "./helpers/orca-layout-validator.js";
 import { collectText, loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
 

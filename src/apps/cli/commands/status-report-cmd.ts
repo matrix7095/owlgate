@@ -1,360 +1,78 @@
-import { existsSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
-import { getSharedTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import {
-  getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
-  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
-} from "../../../adapters/git/index.js";
-import type { CaseRecord } from "../../../ports/store.js";
-import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
-import { COMPACT_MAX_PIPELINES, normalizeWorktreePathKey, selectCompactPipelines } from "../../shared/pipeline-compact.js";
-import {
-  canonicalProjectPathKey, computeReviewerQualitySummary,
-  isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
-} from "../../shared/project-report.js";
-import { buildStatusSnapshot } from "../../shared/status-snapshot.js";
-import { handleBriefStatus } from "./status-brief.js";
-import { buildReportOracleSummary, computeReportPlanCoverage, partitionReportAttention, summarizeActivity } from "./report-activity.js";
-import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
-import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
-import { readForwardedDelegation, syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
-import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { resolve } from "node:path";
+import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { locateReportProject, readReport, REAL_HOST, type ReportHost } from "../../../usecases/report/report.js";
+import { readBriefStatus } from "../../../usecases/status/brief.js";
+import { readLedger } from "../../../usecases/status/ledger.js";
+import { readStatus, type StatusReport } from "../../../usecases/status/status.js";
+import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import type { CliExecutionResult } from "../dispatch.js";
-import { isPlainRecord } from "../text-format.js";
-import { countFileLines, parseNumstatZ } from "./review-helpers.js";
+import { errorOutput, okOutput, type CommandResult } from "../output.js";
+import { formatReport } from "./report-output.js";
+import { formatBriefStatus, formatStatus } from "./status-output.js";
 
-const tryRunGitRaw = (cwd: string, args: readonly string[]): string | null => { try { return runGitRaw(cwd, args); } catch { return null; } };
+/** `owlgate status` and `owlgate report`. */
 
-function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDiffSummaryView | null {
-  if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
-  const porcelain = tryRunGitRaw(worktreePath, ["status", "--porcelain"]);
-  if (porcelain === null) return null;
-  const sum = (xs: Iterable<{ added: number; deleted: number }>) => { let added = 0, deleted = 0; for (const v of xs) { added += v.added; deleted += v.deleted; } return { added, deleted }; };
-  if (porcelain.trim().length > 0) {
-    const byPath = new Map<string, { added: number; deleted: number }>();
-    const hasHead = tryRunGitRaw(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"]) !== null;
-    const diff = tryRunGitRaw(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
-    const other = tryRunGitRaw(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]);
-    if (diff === null || other === null) return null;
-    for (const s of parseNumstatZ(diff)) {
-      const prev = byPath.get(s.path);
-      byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
-    }
-    for (const rel of other.split("\0").filter(Boolean)) {
-      if (!byPath.has(rel)) byPath.set(rel, { added: countFileLines(join(worktreePath, rel)), deleted: 0 });
-    }
-    return { worktreePath, scope: "working", files: byPath.size, ...sum(byPath.values()) };
-  }
-  const target = resolveDefaultBranchAndTarget(worktreePath);
-  if (target.fallback) return null;
-  let baseSha: string;
-  const branchRef = target.targetRef === target.defaultBranch
-    ? `refs/heads/${target.defaultBranch}` : `refs/remotes/${target.targetRef}`;
-  try { baseSha = getMergeBase(worktreePath, branchRef); } catch { return null; }
-  const diff = tryRunGitRaw(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
-  if (diff === null) return null;
-  const stats = parseNumstatZ(diff);
-  return stats.length === 0 ? { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 } : { worktreePath, scope: "branch", files: stats.length, ...sum(stats) };
-}
+/** Replaces what the report asks the system, so that a test can stand for another one. */
+export type ReportGitDeps = Partial<ReportHost>;
 
-function buildGlobalPolicyPayload(globalPath: string, targetRoot: string | null): Record<string, unknown> {
-  const repoHash = computePolicyFileHash(targetRoot ? resolveEffectiveRepoPolicyPath(targetRoot) : null), base = { scope: "global", path: globalPath };
-  if (!existsSync(globalPath)) return { ok: true, ...base, exists: false, hash: null, hashes: { global: null, repo: repoHash }, layer: {} };
-  const p = parsePolicyOverlayFile(globalPath, "global");
-  return p.ok
-    ? { ok: true, ...base, exists: true, hash: p.sha256, hashes: { global: p.sha256, repo: repoHash }, layer: p.overlay }
-    : { ok: false, ...base, exists: true, hashes: { global: computePolicyFileHash(globalPath), repo: repoHash }, error: p.err.error };
-}
+const STATUS_HELP = "owlgate status --help", DAY_MS = 86_400_000, MAX_DAYS = 3650;
 
-function readLedger<T>(ctx: CliRuntimeContext, query: (store: SqliteV1Store) => T): T {
-  const file = ctx.v1DbPath ?? defaultV1DbPath(ctx.env);
-  const store = existsSync(file) ? new SqliteV1Store(file, { readOnly: true }) : new SqliteV1Store(":memory:");
-  try { return query(store); } finally { store.close(); }
-}
-
-export function handleV1Status(
-  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store, forwarded = false,
-): CliExecutionResult {
-  const run = (store: SqliteV1Store): CliExecutionResult => {
-    const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
-    const pathArg = stringFlag(args.flags, "repo-root");
-    const requestedRepoRoot = pathArg?.trim() ? resolve(ctx.cwd, pathArg) : undefined;
-    const warnings: string[] = [];
-    if (args.flags.has("repo-root") && !requestedRepoRoot?.trim()) {
-      return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
-    }
-    let resolvedRepoRoot: string | null = null, resolvedRepoSlug: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
-    try {
-      if (requestedRepoRoot && !statSync(requestedRepoRoot).isDirectory()) throw new Error("Expected a directory");
-      resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
-      const originUrl = resolveOriginUrl(resolvedRepoRoot);
-      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRepoRoot));
-      resolvedRepoSlug = slug;
-      if (!includeAll) repoFilter = slug;
-      if (originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) {
-        verifiedOriginRepo = slug;
-      }
-    } catch {
-      resolvedRepoRoot = null; resolvedRepoSlug = null; repoFilter = null; verifiedOriginRepo = null;
-      if (requestedRepoRoot) {
-        const msg = `Cannot resolve repository at "${requestedRepoRoot}".`;
-        if (!includeAll) return errorOutput("status", "INVALID_REPO_ROOT", msg, 2);
-        warnings.push(msg + " Showing all repositories without a selected repository.");
-      }
-    }
-
-    const textOnly = ctx.statusTextOnly && !args.json && !forwarded && !includePolicy;
-    const history = store.readStatusHistory(repoFilter);
-    const tokenResolver = getSharedTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined, ctx.env);
-    const checkoutRootsCache = new Map<string, ReturnType<typeof inspectCheckoutRoots>>();
-    const cachedCheckoutRoots = (wt: string) => {
-      let hit = checkoutRootsCache.get(wt);
-      if (!hit) {
-        hit = inspectCheckoutRoots(wt);
-        checkoutRootsCache.set(wt, hit);
-      }
-      return hit;
-    };
-    const preselect = compact && !textOnly && new Set(history.map(({ c }) => normalizeWorktreePathKey(c.worktreePath))).size > COMPACT_MAX_PIPELINES;
-    const { pipelineInputs, reviewers, oracles } = buildStatusRows(
-      history, tokenResolver, (wt) => textOnly ? null : cachedCheckoutRoots(wt).linkedPrimary, preselect || textOnly ? { skipTokens: true } : undefined,
-    );
-
-    const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
-    const loadedForDelegation = targetRootForPolicy
-      ? loadPolicy(targetRootForPolicy, ctx.env ? { env: ctx.env } : undefined)
-      : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
-    const delegation = forwarded
-      ? readForwardedDelegation(store, loadedForDelegation.ok ? loadedForDelegation.policy : null, resolvedRepoSlug)
-      : syncAndResolveDelegationSync({
-        store,
-        policy: loadedForDelegation.ok ? loadedForDelegation.policy : null,
-        repo: resolvedRepoSlug,
-        ...(ctx.env ? { env: ctx.env } : {}),
-      });
-    let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
-    if (includePolicy) {
-      policyPayload = loadedForDelegation.ok
-        ? { ok: true, source: loadedForDelegation.source, path: loadedForDelegation.path, layers: loadedForDelegation.layers, fieldSources: loadedForDelegation.fieldSources, hashes: loadedForDelegation.hashes, ...(loadedForDelegation.warnings.length ? { warnings: loadedForDelegation.warnings } : {}), policy: loadedForDelegation.policy }
-        : { ok: false, source: loadedForDelegation.source, path: loadedForDelegation.path, error: loadedForDelegation.error };
-      const gp = resolveGlobalPolicyPath(ctx.env);
-      if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRootForPolicy);
-    }
-
-    const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
-    if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
-    let shownInputs = textOnly ? [] : pipelineInputs;
-    if (preselect) {
-      const skeleton = selectCompactPipelines(buildWorktreePipelines(pipelineInputs), { activeRepoRoot: resolvedRepoRoot });
-      const keptWtKeys = new Set(skeleton.map((p) => normalizeWorktreePathKey(p.worktreePath)));
-      const keptHistory = history.filter(({ c }) => keptWtKeys.has(normalizeWorktreePathKey(c.worktreePath)));
-      shownInputs = buildStatusRows(keptHistory, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary).pipelineInputs;
-    }
-    const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
-    const snapshot = buildStatusSnapshot(store, {
-      pipelineInputs: shownInputs, delegation, liveCheckouts: resolvedRepoRoot ? [resolvedRepoRoot] : [], resolveEffectivePrimary: cachedEffectivePrimary,
-      ...(includePolicy ? { rubrics: { repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) } } : {}),
-    });
-    const { snapshotVersion, presence, paused, worktreeBadge, rubricsCatalog, rubricsWarnings } = snapshot;
-    const pipelines = compact ? compactWorktreePipelines(snapshot.pipelines, { activeRepoRoot: resolvedRepoRoot }) : snapshot.pipelines;
-    const statusPrimaryRoot = resolvedRepoRoot ? (cachedEffectivePrimary(resolvedRepoRoot) ?? resolvedRepoRoot) : null;
-    const statusScope: ReportProjectScope | null = !includeAll && repoFilter && resolvedRepoRoot && statusPrimaryRoot
-      ? {
-          repo: repoFilter,
-          verifiedOrigin: Boolean(verifiedOriginRepo),
-          repoRoot: canonicalProjectPathKey(resolvedRepoRoot),
-          primaryRoot: canonicalProjectPathKey(statusPrimaryRoot),
-          registeredWorktreeKeys: new Set(readRegisteredLinkedWorktreePaths(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
-        }
-      : null;
-    const projectReports = statusScope
-      ? snapshot.projectReports.filter((r) => matchesReportProjectScope({ repo: r.repo, worktreePath: r.worktreePath }, statusScope, { resolveEffectivePrimary: cachedEffectivePrimary, pathExists: existsSync }))
-      : snapshot.projectReports;
-    return {
-      ...okOutput("status", {
-        ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
-        ...(cliVersion ? { cliVersion } : {}), snapshotVersion, repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
-        reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
-        ...(projectReports.length > 0 ? { projectReports } : {}),
-        ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
-        ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
-        ...(rubricsCatalog ? { rubricsCatalog } : {}),
-        ...(rubricsWarnings ? { rubricsWarnings } : {}),
-      }, warnings),
-      plainText: formatStatusPlainText({ repoFilter, presence, delegation, paused, reviewers, oracles, worktreeDiff, projectReports, warnings }),
-    };
-  };
-  return existingStore ? run(existingStore) : readLedger(ctx, run);
-}
-
-export async function handleV1StatusAsync(
-  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
-): Promise<CliExecutionResult> {
-  if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return handleBriefStatus(args, ctx);
-  if (args.flags.has("limit")) return errorOutput("status", "INVALID_ARGUMENT", "Use --limit with --short or --attention.", 2, "owlgate status --help");
+export async function handleV1StatusAsync(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string): Promise<CommandResult> {
+  if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return showBriefStatus(args, ctx);
+  if (args.flags.has("limit")) return errorOutput("status", "INVALID_ARGUMENT", "Use --limit with --short or --attention.", 2, STATUS_HELP);
   return handleV1Status(args, ctx, cliVersion);
 }
 
-export interface ReportGitDeps {
-  readonly isDirectory?: (dir: string) => boolean;
-  readonly pathExists?: (dir: string) => boolean;
-  readonly resolveRepoRoot?: (dir: string) => string;
-  readonly resolveOriginUrl?: (repoRoot: string) => string | null;
-  readonly resolvePrimaryRepoName?: (repoRoot: string) => string;
-  readonly resolveEffectivePrimaryRoot?: (checkoutPath: string) => string | null;
-  readonly readRegisteredLinkedWorktreePaths?: (primaryRoot: string) => readonly string[];
-  readonly isRenamedWorktreeLineage?: (repoRoot: string, c: Pick<CaseRecord, "branch" | "lastReviewedSha">, headSha: string | null) => boolean;
+/** `isForwarded`: another host reads the status from `existingStore`. */
+export function handleV1Status(args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store, isForwarded = false): CommandResult {
+  const { flags } = args, dir = stringFlag(flags, "repo-root"), [includeAll, includePolicy, compact] = [boolFlag(flags, "all"), boolFlag(flags, "include-policy"), boolFlag(flags, "compact")];
+  if (flags.has("repo-root") && !dir?.trim()) return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
+  const query = { dir: dir === undefined ? undefined : resolve(ctx.cwd, dir), includeAll, includePolicy, compact, isForwarded, isTextOnly: Boolean(ctx.statusTextOnly && !args.json && !isForwarded && !includePolicy) };
+  const run = (store: SqliteV1Store) => readStatus(store, query, ctx), status = existingStore ? run(existingStore) : readLedger(ctx, run);
+  if (status.kind === "refused") return errorOutput("status", "INVALID_REPO_ROOT", status.message, 2);
+  // Tells a panel on another host that it can keep one connection open for the status.
+  const session = compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {};
+  return { ...okOutput("status", { ...session, ...(cliVersion ? { cliVersion } : {}), ...statusData(status, compact) }, status.warnings), plainText: formatStatus(status) };
 }
 
-export function handleV1Report(
-  args: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {},
-): CliExecutionResult {
-  const sinceRaw = stringFlag(args.flags, "since"), daysRaw = stringFlag(args.flags, "days");
-  const projectFlag = boolFlag(args.flags, "project"), repoRootFlag = stringFlag(args.flags, "repo-root");
-  if (sinceRaw && daysRaw) return errorOutput("report", "INVALID_ARGUMENT", "Cannot combine --since and --days.", 2);
-  let daysWindow: number | null = null;
-  if (daysRaw !== undefined) {
-    if (!/^[1-9]\d*$/.test(daysRaw.trim()) || Number(daysRaw.trim()) > 3650) {
-      return errorOutput("report", "INVALID_DAYS", `Invalid --days "${daysRaw}" (expected integer 1..3650).`, 2);
-    }
-    daysWindow = Number(daysRaw.trim());
-  }
-  const isDirFn = deps.isDirectory ?? ((d: string) => statSync(d).isDirectory());
-  const pathExistsFn = deps.pathExists ?? existsSync;
-  const resolveRootFn = deps.resolveRepoRoot ?? resolveRepoRoot;
-  const resolveOriginFn = deps.resolveOriginUrl ?? resolveOriginUrl;
-  const resolveNameFn = deps.resolvePrimaryRepoName ?? resolvePrimaryRepoName;
-  const resolveEffPrimFn = deps.resolveEffectivePrimaryRoot ?? resolveEffectivePrimaryRoot;
-  const readRegWorktreesFn = deps.readRegisteredLinkedWorktreePaths ?? readRegisteredLinkedWorktreePaths;
-  const renamedLineageFn = deps.isRenamedWorktreeLineage ?? isRenamedWorktreeLineage;
-
-  const wantProject = projectFlag || args.flags.has("repo-root");
-  let projectScope: ReportProjectScope | null = null;
-  let displayPrimaryRoot: string | null = null;
-  if (wantProject) {
-    if (args.flags.has("repo-root") && !repoRootFlag?.trim()) {
-      return errorOutput("report", "INVALID_REPO_ROOT", "Expected a directory path after --repo-root.", 2);
-    }
-    const rawTarget = repoRootFlag?.trim() ?? "";
-    const targetDir = rawTarget
-      ? (/^[A-Za-z]:[\\/]/.test(rawTarget) || rawTarget.startsWith("//") || rawTarget.startsWith("\\\\") ? rawTarget : resolve(ctx.cwd, rawTarget))
-      : ctx.cwd;
-    try {
-      if (!isDirFn(targetDir)) throw new Error("Not a directory");
-      const resolvedRoot = resolveRootFn(targetDir);
-      const originUrl = resolveOriginFn(resolvedRoot);
-      const slug = parseRepoSlugFromUrl(originUrl, resolveNameFn(resolvedRoot));
-      const verifiedOrigin = Boolean(originUrl && isVerifiedRepoSlug(slug));
-      const primary = resolveEffPrimFn(resolvedRoot) ?? resolvedRoot;
-      displayPrimaryRoot = primary;
-      const registeredWorktreeKeys = new Set(
-        readRegWorktreesFn(primary).map(canonicalProjectPathKey).filter(Boolean),
-      );
-      projectScope = {
-        repo: slug,
-        verifiedOrigin,
-        repoRoot: canonicalProjectPathKey(resolvedRoot),
-        primaryRoot: canonicalProjectPathKey(primary),
-        registeredWorktreeKeys,
-      };
-    } catch {
-      return errorOutput("report", "INVALID_REPO_ROOT", `Cannot resolve Git repository at "${targetDir}".`, 2);
-    }
-  }
-  const defaultWindowDays = wantProject && !sinceRaw ? 30 : null;
-  const effectiveDays = daysWindow ?? defaultWindowDays;
-  const sinceMs = sinceRaw
-    ? Date.parse(sinceRaw)
-    : Date.now() - (effectiveDays !== null ? effectiveDays * 86_400_000 : 24 * 60 * 60 * 1000);
-  if (sinceRaw && Number.isNaN(sinceMs)) return errorOutput("report", "INVALID_SINCE", `Invalid --since ISO timestamp: "${sinceRaw}".`, 2);
-  const sinceIso = new Date(sinceMs).toISOString();
-
-  return readLedger(ctx, (store) => {
-    const effectivePrimaryCache = new Map<string, string | null>();
-    const cachedEffectivePrimary = (wt: string): string | null => {
-      const k = canonicalProjectPathKey(wt);
-      if (!effectivePrimaryCache.has(k)) effectivePrimaryCache.set(k, resolveEffPrimFn(wt));
-      return effectivePrimaryCache.get(k) ?? null;
-    };
-    const unprovenRemovedPaths = new Set<string>();
-    const inScope = (target: { readonly repo: string; readonly worktreePath: string }): boolean =>
-      !projectScope || matchesReportProjectScope(target, projectScope, {
-        resolveEffectivePrimary: cachedEffectivePrimary,
-        pathExists: pathExistsFn,
-        onUnprovenRemovedWorktree: (wt) => { unprovenRemovedPaths.add(canonicalProjectPathKey(wt) || wt); },
-      });
-
-    const cases = store.listCases({ sinceIso }).filter(inScope);
-    const rounds = store.reportRounds(sinceIso);
-    const successRounds = store.reportCompletedSuccessRounds(sinceIso);
-    const priorVerdicts = store.reportPriorVerdicts(sinceIso);
-    const watchpoints = store.reportWatchpoints(sinceIso);
-    const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
-    const passed = reviews.filter((c) => c.status === "pass"), blocked = reviews.filter((c) => c.status === "block");
-    const skipped = reviews.filter((c) => c.status === "skipped"), tampered = reviews.filter((c) => c.status === "tampered");
-    const humanNeeded = cases.filter((c) => c.status === "human");
-
-    const { reviewPlanCoverage, sameFamilyCases, skipDetails } = computeReportPlanCoverage({
-      reviews, approvedPlanCases: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(inScope),
-      rounds, priorVerdicts, scopeRepo: projectScope ? projectScope.repo : null, isRenamedWorktreeLineage: renamedLineageFn,
-    });
-    const plannedCount = reviewPlanCoverage.filter((r) => r.planCaseId !== null).length;
-    const unconfirmed = reviewPlanCoverage.filter((r) => r.unconfirmed).length;
-    const oracleSummary = buildReportOracleSummary(oracles, rounds, watchpoints);
-
-    const decisionCases = store.reportDecisionCases(sinceIso);
-    const delegationDecisions = store.listDelegationDecisions({ sinceIso })
-      .filter((d) => {
-        const c = decisionCases.get(d.caseId);
-        return !projectScope || (c !== undefined && inScope(c));
-      })
-      .map((d) => {
-        const c = decisionCases.get(d.caseId);
-        let compensation: Record<string, unknown> | null = null;
-        if (d.compensationJson) try { const p: unknown = JSON.parse(d.compensationJson); if (isPlainRecord(p)) compensation = p; } catch {}
-        return {
-          caseId: d.caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route: d.route, optionId: d.optionId,
-          confidence: d.confidence, rationale: d.rationale, compensation, reviewStatus: d.reviewStatus,
-          reviewedAt: d.reviewedAt, createdAt: d.createdAt,
-        };
-      });
-
-    const rubricStats = projectScope
-      ? store.listRubricStatsForCases(cases.map((c) => c.caseId))
-      : store.listRubricStats(sinceIso);
-    const { attention, supersededErrors, errorSummary } = partitionReportAttention(cases, delegationDecisions, { rounds, successRounds });
-    const includeUsage = boolFlag(args.flags, "usage");
-    const activityRows = store.reportActivity(sinceIso, includeUsage).filter((row) => inScope({ repo: row.repo, worktreePath: row.worktreePath }));
-    const { activity, usage } = summarizeActivity(activityRows, includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
-    const reviewerHistory = store.readReviewerCasesHistory({ sinceIso }).filter(({ c }) => inScope(c));
-    const quality = computeReviewerQualitySummary(reviewerHistory);
-    const warnings = unprovenRemovedPaths.size > 0 && projectScope
-      ? [`Excluded ${unprovenRemovedPaths.size} removed worktree path(s) under "${projectScope.repo}" without verified worktree ancestry.`]
-      : [];
-
-    const summary: ReportSummaryData = {
-      since: sinceIso, totalCases: cases.length,
-      scope: projectScope
-        ? { mode: "project" as const, repo: projectScope.repo, repoRoot: displayPrimaryRoot ?? projectScope.primaryRoot, days: effectiveDays }
-        : { mode: "all" as const, days: effectiveDays },
-      windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
-      unconfirmed: cases.flatMap(c => {
-        const since = store.unconfirmedSince(c);
-        return since ? [{ caseId: c.caseId, kind: c.kind, since }] : [];
-      }),
-      attention, supersededErrors, errorSummary, activity, ...(usage ? { usage } : {}),
-      reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
-      quality,
-      planCoverage: reviewPlanCoverage,
-      oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
-      delegationDecisions,
-      rubricStats,
-      humanNeeded: humanNeeded.map((c) => ({ caseId: c.caseId, role: c.role, kind: c.kind, branch: c.branch, updatedAt: c.updatedAt })),
-      skips: skipDetails, oracleItems: oracleSummary,
-    };
-    return { ...okOutput("report", { ...summary }, warnings), plainText: formatReportPlainText(summary, warnings) };
-  });
+function statusData({ repo, repoRoot, verifiedOriginRepo, reviewers, oracles, worktreeDiff, snapshot, policies }: StatusReport, compact: boolean): Record<string, unknown> {
+  const { snapshotVersion, presence, paused, delegation, worktreeBadge, pipelines, projectReports, rubricsCatalog, rubricsWarnings } = snapshot;
+  return {
+    snapshotVersion, repo, verifiedOriginRepo, repoRoot, presence, paused, delegation, worktreeBadge, reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
+    ...(projectReports.length > 0 ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}), ...(policies ? { policy: policies.effective } : {}), ...(policies?.global ? { globalPolicy: policies.global } : {}),
+    ...(rubricsCatalog ? { rubricsCatalog } : {}), ...(rubricsWarnings ? { rubricsWarnings } : {}),
+  };
 }
+
+function showBriefStatus({ flags, positionals, json }: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
+  const refuse = (code: string, message: string) => errorOutput("status", code, message, 2, STATUS_HELP), includeAll = boolFlag(flags, "all"), onlyAttention = boolFlag(flags, "attention");
+  if (boolFlag(flags, "compact") || boolFlag(flags, "include-policy") || positionals.length > 1) return refuse("INVALID_ARGUMENT", "Use --short or --attention with only --limit, --all, --repo-root and --json.");
+  const limit = readLimit(flags.has("limit") ? stringFlag(flags, "limit") : "100");
+  if (limit === null) return refuse("INVALID_ARGUMENT", "Expected a positive integer or all after --limit.");
+  const dir = stringFlag(flags, "repo-root")?.trim(), status = flags.has("repo-root") && !dir ? null : readBriefStatus({ dir, includeAll, onlyAttention, limit }, ctx);
+  if (!status) return refuse("INVALID_REPO_ROOT", "Select a Git checkout with --repo-root, or use --all for host history.");
+  const { repo, casesRead, hasMore, totalWorktrees, attentionCount, worktrees } = status, result = okOutput("status", { repo, view: onlyAttention ? "attention" : "short", casesRead, limit, hasMore, totalWorktrees, attentionCount, worktrees });
+  return json ? result : { ...result, plainText: formatBriefStatus(status, includeAll, Date.now()) };
+}
+
+/** The ledger reads one case more than the limit, so the limit must leave room for it. */
+function readLimit(raw = ""): number | "all" | null {
+  const text = raw.trim();
+  return text === "all" ? "all" : /^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text) + 1) ? Number(text) : null;
+}
+
+export function handleV1Report({ flags }: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {}): CommandResult {
+  const refuse = (code: string, message: string) => errorOutput("report", code, message, 2), since = stringFlag(flags, "since"), rawDays = stringFlag(flags, "days"), dir = stringFlag(flags, "repo-root")?.trim();
+  if (since && rawDays) return refuse("INVALID_ARGUMENT", "Cannot combine --since and --days.");
+  if (rawDays !== undefined && !(/^[1-9]\d*$/.test(rawDays.trim()) && Number(rawDays) <= MAX_DAYS)) return refuse("INVALID_DAYS", `Invalid --days "${rawDays}" (expected integer 1..${MAX_DAYS}).`);
+  if (flags.has("repo-root") && !dir) return refuse("INVALID_REPO_ROOT", "Expected a directory path after --repo-root.");
+  const isForProject = Boolean(dir) || boolFlag(flags, "project"), target = resolveTarget(ctx.cwd, dir), host = { ...REAL_HOST, ...deps }, project = isForProject ? locateReportProject(target, host) : null;
+  if (isForProject && !project) return refuse("INVALID_REPO_ROOT", `Cannot resolve Git repository at "${target}".`);
+  const days = rawDays !== undefined ? Number(rawDays) : isForProject && !since ? 30 : null, sinceMs = since ? Date.parse(since) : Date.now() - (days ?? 1) * DAY_MS;
+  if (Number.isNaN(sinceMs)) return refuse("INVALID_SINCE", `Invalid --since ISO timestamp: "${since}".`);
+  const { report, warnings } = readReport({ sinceMs, days, project, includeUsage: boolFlag(flags, "usage") }, ctx, host);
+  return { ...okOutput("report", { ...report }, warnings), plainText: formatReport(report, warnings) };
+}
+
+/** A path of Windows is complete as it is, also when this runs on another system. */
+const resolveTarget = (cwd: string, dir: string | undefined): string => (!dir ? cwd : /^[A-Za-z]:[\\/]|^\/\/|^\\\\/.test(dir) ? dir : resolve(cwd, dir));

@@ -20,9 +20,9 @@ import {
 } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import { resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
+import { resolveRepoContext } from "../../src/usecases/repo.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
-import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
 import {
   cloneGitRepoTemplate,
   createGitRepoTemplate,
