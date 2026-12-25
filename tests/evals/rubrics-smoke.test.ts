@@ -85,6 +85,8 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
     }
     const unchangedComments = builtin.docs.find((d) => d.id === "owlgate/reviewer-new-comments");
     expect(unchangedComments?.estimatedTokens).toBeLessThanOrEqual(225);
+    expect(unchangedComments?.body).toMatch(/`decision`:.*keep it and report nothing/);
+    expect(unchangedComments?.body).not.toContain("docs/adr/");
 
     const full = loadRubricCatalog({ repoRoot: process.cwd(), repoMode: "worktree", ignoreGlobal: true });
     expect(full.warnings).toEqual([]);
