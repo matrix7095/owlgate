@@ -105,6 +105,9 @@ describe("a PASS reached by Oracle arbitration reports its commit status", () =>
     expect(refused).toContain(NOT_PUBLISHED);
     expect(refused).toContain("For another base it starts a new review.");
     expect(refused).not.toContain("--sync-only");
+    const { summary } = (await runCli(["review", "--json"], ctx)).output.data as { readonly summary: string };
+    expect(summary).toContain("For another base it starts a new review.");
+    expect(summary).not.toContain("--sync-only");
 
     forge.pushed = true;
     const again = await runCli(["review", "--json"], ctx);

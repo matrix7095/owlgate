@@ -54,9 +54,10 @@ function describeWarnings({ risk, scope }: ReviewBasis) {
 const evidenceOf = ({ proof }: ReviewBasis) => (proof ? { planEvidence: proof.receipt } : {});
 
 function showAlreadyPassed({ isArbitrated, basis, passed: { caseId, round }, scope, forgeStatus }: AlreadyPassed): CommandResult {
-  const { headSha } = basis, sha = shortSha(headSha), risk = describeWarnings(basis), summary = `Commit ${sha} already passed review (${caseId}).${forgeStatus.written ? " Synced forge status." : ` ${publishNote(forgeStatus).trim()}`}`;
+  const { headSha } = basis, sha = shortSha(headSha), risk = describeWarnings(basis), note = isArbitrated ? arbitrationPublishNote({ outcome: "pass_by_arbitration", forgeStatus }) : publishNote(forgeStatus);
+  const summary = `Commit ${sha} already passed review (${caseId}).${forgeStatus.written ? " Synced forge status." : ` ${note.trim()}`}`;
   return ok({ caseId, round, verdict: "PASS", headSha, scope, alreadyPassed: true, ...evidenceOf(basis), ...risk.data, summary, findings: [], resolvedPriorIds: [], forgeStatus },
-    `owlgate review: PASS (${caseId}, already reviewed ${sha})${risk.text}${isArbitrated ? arbitrationPublishNote({ outcome: "pass_by_arbitration", forgeStatus }) : publishNote(forgeStatus)}\n`, risk.warnings);
+    `owlgate review: PASS (${caseId}, already reviewed ${sha})${risk.text}${note}\n`, risk.warnings);
 }
 
 function showCarried({ caseId, round, headSha, fromSha, match, scope, forgeStatus }: CarriedForward): CommandResult {

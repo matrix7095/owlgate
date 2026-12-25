@@ -121,7 +121,7 @@ describe("clients for paired hosts", () => {
     });
 
     it.each(["status", "paths", "models"] as const)("does not send %s through the command line before a limit of 90 seconds ends", async (kind) => {
-      const name = `limit-cli-${kind}`, startMs = Date.now(), waits = [50, 50, 90_000], linesAt: number[] = [], createdAt: number[] = [];
+      const name = `limit-cli-${kind}`, startMs = Date.now(), waits = [50, 50, 90_000], linesAt: number[] = [], sentAt: number[] = [];
       const hostApi: HostApiBridge = { has: (method) => method !== "project.list", call: async (method) => {
         if (method === "workspace.list") return { workspaces: [{ id: "w1", repoId: "r1", name: "r", isMainWorktree: true, path: "/r", hostId: "id-1", platform: "linux" }] };
         if (method === "terminal.create") return { terminalId: `t${linesAt.length}` };
@@ -130,7 +130,7 @@ describe("clients for paired hosts", () => {
         throw Object.assign(new Error("rate_limited"), { code: "rate_limited", retryAfterMs: waits.shift() ?? 50 });
       } };
       const runJson = async (_bin: string, args: readonly string[]) => {
-        if (args[0] === "terminal" && args[1] === "create") createdAt.push(Date.now() - startMs);
+        if (args[0] !== "worktree") sentAt.push(Date.now() - startMs);
         return args[0] === "worktree" ? { ok: true, result: { worktrees: [{ id: "w1", path: "/r", repoId: "r1", isMainWorktree: true, platform: "linux" }] } } : { ok: false, error: "no" };
       };
       pairedHost(name).workspace = { selector: "id:w1", isWindows: false, repos: [], worktrees: [], stamp: null };
@@ -138,17 +138,19 @@ describe("clients for paired hosts", () => {
       const ask = () => (kind === "status" ? runCliOnPairedEnv(name, ["status", "--json"], options) : kind === "paths" ? runBatchConfigPathOnPairedEnv(name, ["/r"], options) : listModelsViaOrca(name, "orca", runJson, { hostApi, envId: "id-1" }));
       const first = ask();
       await vi.advanceTimersByTimeAsync(55_000);
-      await first;
-      expect([linesAt.length, createdAt.length]).toEqual([3, 0]);
+      const refused = await first;
+      if (kind === "models") expect(refused).toMatchObject({ models: [], error: expect.stringContaining("Try again later") });
+      expect([linesAt.length, sentAt.length]).toEqual([3, 0]);
       const second = ask();
       await vi.advanceTimersByTimeAsync(30_000);
       await second;
-      expect([linesAt.length, createdAt.length]).toEqual([3, 0]);
+      expect([linesAt.length, sentAt.length]).toEqual([3, 0]);
       await vi.advanceTimersByTimeAsync(6_000);
       const third = ask();
       await vi.advanceTimersByTimeAsync(60_000);
       await third;
-      expect(Math.min(...linesAt.slice(3), ...createdAt)).toBeGreaterThanOrEqual(90_000);
+      expect(Math.min(...linesAt.slice(3), ...sentAt)).toBeGreaterThanOrEqual(90_000);
+      expect(sentAt.length).toBeGreaterThan(0);
     });
 
     it.each([["terminal_read_failed", 1], ["terminal_handle_stale", 0]])("closes an open tab that cannot be read (%s)", async (error, closes) => {

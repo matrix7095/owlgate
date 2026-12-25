@@ -51,6 +51,7 @@ export class PairedHost {
   }
 
   limitFor(waitMs: number): void { this.limitedUntilMs = Date.now() + Math.min(waitMs, MAX_LIMIT_MS); }
+  get isLimited(): boolean { return Date.now() < this.limitedUntilMs; }
   /** The limit counts for the host, so another terminal or another way to ask does not get around it. False when it ends too late. */
   async waitForLimit(deadline: number): Promise<boolean> {
     const waitMs = this.limitedUntilMs - Date.now();
