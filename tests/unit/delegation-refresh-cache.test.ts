@@ -365,7 +365,7 @@ describe("Gap 1: delegation script tick planning and shared polling predicate", 
       // Cross T1 while idle: script_resting -> script_online
       h.posted.length = 0;
       await vi.advanceTimersByTimeAsync(60_100);
-      expect(h.statusBars.at(-1)).toMatchObject({ text: "OwlGate · Online", tone: "neutral" });
+      expect(h.statusBars.at(-1)).toMatchObject({ text: "OwlGate · Not delegated", tone: "neutral" });
       expect(String(h.statusBars.at(-1)?.["tooltip"] ?? "")).toContain("custom script");
       const snap1 = h.posted.filter((p) => p.event === "v1.snapshot.updated").at(-1)?.payload as V1PanelSnapshot | undefined;
       expect(snap1?.delegation?.route).toBe("script_online");
@@ -658,7 +658,7 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
       runRemoteOverride.mockClear();
       h2.posted.length = 0;
 
-      expect(h2.statusBars.at(-1)).toMatchObject({ text: "OwlGate · Online", tone: "neutral" });
+      expect(h2.statusBars.at(-1)).toMatchObject({ text: "OwlGate · Not delegated", tone: "neutral" });
       overridePhase = "script_resting";
       await vi.advanceTimersByTimeAsync(120_100);
       expect(runRemoteOverride).toHaveBeenCalledTimes(1);

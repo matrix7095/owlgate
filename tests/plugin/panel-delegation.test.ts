@@ -272,14 +272,14 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     (openBtn.props["onPress"] as () => void)();
     const drawerTree = h.Panel();
     const drawerText = collectText(drawerTree);
-    expect(drawerText).toContain("签发托管租约");
+    expect(drawerText).toContain("开始托管");
     expect(drawerText).toContain("至 09:00");
     expect(drawerText).not.toContain("远端主机");
     expect(findNodes(drawerTree, (n) => n.type === "Switch" && String(n.props["label"]).includes("远端主机"))).toHaveLength(0);
 
     const untilBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "至 09:00")[0]!;
     (untilBtn.props["onPress"] as () => void)();
-    const submitBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!;
+    const submitBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!;
     (submitBtn.props["onPress"] as () => void)();
     await flush();
 
@@ -298,11 +298,11 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     await flush();
     expect(reviewCalls[0]).toEqual(expect.objectContaining({ caseId: "dec-ui-1", action: "accept" }));
 
-    const revokeBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销租约")[0]!;
+    const revokeBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "结束托管")[0]!;
     (revokeBtn.props["onPress"] as () => void)();
     await flush();
     expect(revokeCalls).toHaveLength(1);
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("正常");
   });
 
   it("drops legacy v1.presence.set RPC and surfaces remote lease errors without calling bare presence", async () => {
@@ -983,9 +983,9 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         expect(txt).toContain("CLI 需要升级");
         expect(txt).not.toContain("连接异常");
         expect(findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("升级")).length).toBeGreaterThanOrEqual(2);
-        expect(findNodes(tree, (n) => n.type === "Button" && ["托管", "切回在线", "撤销租约"].includes(collectText(n)))).toHaveLength(0);
+        expect(findNodes(tree, (n) => n.type === "Button" && ["托管", "结束托管"].includes(collectText(n)))).toHaveLength(0);
         expect(findNodes(tree, (n) => n.type === "Button" && (collectText(n) === "接受" || collectText(n) === "回滚"))).toHaveLength(0);
-        expect(txt).not.toContain("签发托管租约");
+        expect(txt).not.toContain("开始托管");
       }
 
       const completeSnap = await mkSnapFrom(completeData);
@@ -1003,7 +1003,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       const delegateBtn = findNodes(hGood.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0];
       expect(delegateBtn).toBeDefined();
       (delegateBtn!.props["onPress"] as () => void)();
-      expect(collectText(hGood.Panel())).toContain("签发托管租约");
+      expect(collectText(hGood.Panel())).toContain("开始托管");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

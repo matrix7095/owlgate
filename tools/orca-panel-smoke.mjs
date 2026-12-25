@@ -228,7 +228,7 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
       "v1.config.promote": { ok: true, message: "已设为全局默认并清理仓库覆盖", policy: snap.policy, snapshot: snap },
       "v1.ping": { ok: true, roundTripMs: 42 },
       "v1.presence.set": { ok: true, message: "已切换托管模式", snapshot: snap },
-      "v1.delegation.grantLease": { ok: true, message: "已签发托管租约", snapshot: snap },
+      "v1.delegation.grantLease": { ok: true, message: "已开始托管", snapshot: snap },
       "v1.delegation.revokeLease": { ok: true, message: "已撤销托管租约", snapshot: snap },
       "v1.delegation.testScript": { ok: true, script: "~/.config/owlgate/probes/holiday-cn.mjs", state: "default", reason: "normal workday", durationMs: 25 },
       "v1.delegation.reviewDecision": { ok: true, message: "已确认采纳", snapshot: snap },
@@ -302,7 +302,7 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
     await settle(p);
     assertClean(p, "timeline project");
 
-    const hostBtn = p.find({ type: "Button", text: /^机器$/ });
+    const hostBtn = p.find({ type: "Button", text: /^主机$/ });
     assert.ok(hostBtn, "timeline host scope button should exist");
     await p.press(hostBtn);
     await settle(p);

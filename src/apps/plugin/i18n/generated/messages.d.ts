@@ -60,7 +60,7 @@ export declare const m: {
   readonly delegation_demo_weekend_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_demo_weekend_summary: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_close: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_drawer_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_drawer_hint: (params: { readonly max: string | number }, opts?: I18nOptions) => string;
   readonly delegation_drawer_repo_disabled_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_err_invalid_tz: (params: { readonly tz: string | number }, opts?: I18nOptions) => string;
@@ -71,8 +71,6 @@ export declare const m: {
   readonly delegation_footer_btn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_btn_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_disabled_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_footer_go_online: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_footer_go_online_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_revoke: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_revoke_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_revoking: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -283,6 +281,7 @@ export declare const m: {
   readonly notice_plugin_update_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_plugin_updating_reloading: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_policy_error_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_save_failed_kept: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved_overwrite: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved_quiet_window_overridden_online: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -485,6 +484,7 @@ export declare const m: {
   readonly settings_cand_unavail_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_cand_unavail_renewal: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_cand_unavail_signed_out: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_clear_lost: (params: { readonly keys: string | number }, opts?: I18nOptions) => string;
   readonly settings_clear_overrides: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_confirm_plans_cli_old: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly settings_confirm_plans_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -535,6 +535,8 @@ export declare const m: {
   readonly settings_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_title_dirty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_unset_ok: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_unset_undo: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_unset_undone: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_approve: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_block: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_decided: (params?: Record<string, never>, opts?: I18nOptions) => string;

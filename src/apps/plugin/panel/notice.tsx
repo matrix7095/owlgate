@@ -1,9 +1,9 @@
 import { Box, Callout, read, set, Text } from "orca";
 import { m } from "../i18n/index.js";
 import { readEditedPolicy } from "./flow/draft.js";
-import { saveOverConflict } from "./flow/save-policy.js";
+import { isUndoOpen, saveOverConflict, undoUnset } from "./flow/save-policy.js";
 import type { NoticeView } from "./format/status.js";
-import { conflictAtom, noticeAtom } from "./state/atoms.js";
+import { conflictAtom, noticeAtom, savesInFlightAtom } from "./state/atoms.js";
 import { Btn, Grow, HRow, NoShrink, SplitRow } from "./ui/layout.js";
 import type { HostView } from "./view/host-view.js";
 import type { HostNotice } from "./view/notice.js";
@@ -26,15 +26,20 @@ function dismiss(): void {
   set(noticeAtom, null);
   set(conflictAtom, null);
 }
+/** Takes back the click that this receipt is about. Unsaved edits come first. */
+function UndoButton({ notice, view }: { readonly notice: NoticeView; readonly view: HostView }) {
+  const lo = { locale: view.locale };
+  return <Btn v="outline" disabled={view.isLocked || readEditedPolicy().isDirty || read(savesInFlightAtom) > 0} onPress={() => undoUnset(notice)}>{m.settings_unset_undo({}, lo)}</Btn>;
+}
 /** What came of the last action. */
-function Receipt({ notice: { tone, title, text }, view, hasDanger }: { readonly notice: NoticeView; readonly view: HostView; readonly hasDanger: boolean }) {
+function Receipt({ notice, notice: { tone, title, text }, view, hasDanger }: { readonly notice: NoticeView; readonly view: HostView; readonly hasDanger: boolean }) {
   const lo = { locale: view.locale }, canSaveAgain = canOverwrite(view), close = <Btn onPress={dismiss}>{m.common_close({}, lo)}</Btn>;
   if (!canSaveAgain && !title && (tone === "success" || tone === "neutral")) {
     return (
       <Box paddingX="sm" paddingY="xs" radius="sm" background="muted">
         <SplitRow>
           <Grow><Text size="xs" {...(tone === "success" ? { tone } : { muted: true })} truncate>{text}</Text></Grow>
-          <NoShrink>{close}</NoShrink>
+          <NoShrink><HRow>{isUndoOpen(notice) ? <UndoButton notice={notice} view={view} /> : null}{close}</HRow></NoShrink>
         </SplitRow>
       </Box>
     );

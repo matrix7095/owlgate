@@ -36,7 +36,7 @@ describe("review diagnostics", () => {
       h.press(button(h, /^Machine$|^Host$/));
       expect(collectText(h.render())).toContain("Rounds 2");
       expect(h.requestsSent.some((r) => r.method === "diagnostics.copy")).toBe(false);
-      h.press(button(h, /^Copy machine summary$/)); await h.flush();
+      h.press(button(h, /^Copy host summary$/)); await h.flush();
       const payload = h.requestsSent.find((r) => r.method === "diagnostics.copy")?.payload as { text: string };
       expect(JSON.parse(payload.text)).toMatchObject({ scope: "host", rounds: 2, medianMs: 5000 });
       expect(payload.text).not.toMatch(/private|ratfish|codex|another/);

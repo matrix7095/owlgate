@@ -80,7 +80,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
 
     const at0030 = Date.parse("2026-12-14T16:30:00.000Z"); // 1h30m left on override
     const barZh = deriveStatusBarUpdate(snap, null, "zh-CN", at0030);
-    expect(barZh.text).toBe("OwlGate · 在线");
+    expect(barZh.text).toBe("OwlGate · 未托管");
     expect(barZh.tone).toBe("neutral");
     expect(barZh.tooltip).toContain("1h30m");
 
@@ -168,7 +168,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
       expect(collectText(drawer)).toContain(m.delegation_drawer_repo_disabled_hint({}, { locale: "zh-CN" }));
       const repoScopeBtn = findNodes(drawer, (n) => n.type === "Button" && collectText(n) === "仅当前仓库")[0]!;
       expect(repoScopeBtn.props["disabled"]).toBe(true);
-      const submitBtn = findNodes(drawer, (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!;
+      const submitBtn = findNodes(drawer, (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!;
       (submitBtn.props["onPress"] as () => void)();
       await flush();
       expect(grantCalls[0]).toEqual(expect.objectContaining({ scopeType: "global" }));

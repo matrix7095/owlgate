@@ -1,6 +1,7 @@
 import { plugin, read, set } from "orca";
 import { m } from "../../i18n/index.js";
 import { mergePolicySavePatch, subtractPolicySavePatch } from "../../policy/patch.js";
+import { patchToRestore } from "../../policy/restore.js";
 import type { PolicySavePatch, PolicySummaryView } from "../../views/policy.js";
 import type { V1ActionResult } from "../../views/replies.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
@@ -8,6 +9,7 @@ import { resolveDelegationSaveNotice } from "../policy/delegation-hints.js";
 import { buildDraftFromPolicy, canonicalizeScopeKey, expectHash, expectRepoPath, GLOBAL_SCOPE, layerOf, rebaseDirtyDraftOntoPolicy, sameScopePath } from "../policy/draft.js";
 import { applyPatchOptimistically } from "../policy/optimistic.js";
 import { validateConfigDraft } from "../policy/validate.js";
+import type { NoticeView } from "../format/status.js";
 import { conflictAtom, draftAtom, fetchErrorAtom, IDLE_SCRIPT_TEST, liveSnapshotAtom, noticeAtom, overlaySnapshotAtom, pendingHostAtom, pendingScopeAtom, pickerAtom, savesInFlightAtom, scopedPolicyAtom, scriptTestAtom, settingsScopeAtom, staleSnapshotAtom } from "../state/atoms.js";
 import { forgetRepoPolicies, patchSnapshots, rememberPolicy, snapshotCache, writeSnapshot } from "../state/caches.js";
 import { type Lane, laneOf, outdatedRepoPolicies, type PolicySave } from "../state/pending-writes.js";
@@ -85,7 +87,7 @@ function settle(target: Target, lane: Lane): void {
   if (target.scopeKey === GLOBAL_SCOPE) outdatedRepoPolicies.delete(target.hostId);
   if (conflict) settleConflict(target, saves, conflict.answer, saved?.answer.snapshot);
   else if (saved) settleSaved(target, saves, saved);
-  else if (before) settleFailed(target, before, saves.at(-1)?.answer.error);
+  else if (before) settleFailed(target, before, saves);
 }
 /** The project list of the answer can name the project differently. */
 function place({ hostId, scopeKey }: Target, snap: V1PanelSnapshot | null | undefined) {
@@ -168,17 +170,18 @@ function showSaved({ hostId, scopeKey }: Target, policy: PolicySummaryView, hasF
   else resetDraft(policy, scopeKey, hostId);
 }
 
-function settleFailed(target: Target, before: PolicySummaryView, error: string | undefined): void {
-  const { hostId, scopeKey } = target, scope = curScope(), isShown = curHost() === hostId;
+/** Nothing was saved. The changes stay in the draft, so the owner can save them again. */
+function settleFailed(target: Target, before: PolicySummaryView, saves: readonly Answered[]): void {
+  const { hostId, scopeKey } = target, scope = curScope(), isShown = curHost() === hostId, isOpen = sameScopePath(scope, scopeKey), text = saves.at(-1)?.answer.error ?? failedText();
   rememberPolicy(hostId, scopeKey, before);
   patchSnapshots(hostId, putPolicy(target, before));
   if (!isShown) return;
-  if (sameScopePath(scope, scopeKey)) {
+  if (isOpen) {
+    const lost = saves.reduce<PolicySavePatch>((all, { patch }) => mergePolicySavePatch(all, patch), {}), draft = hasChanges(scope) ? read(draftAtom) : buildDraftFromPolicy(applyPatchOptimistically(before, lost, layerOf(scopeKey)), scope, hostId);
     set(scopedPolicyAtom, { hostId, scopeKey, policy: before });
-    if (hasChanges(scope)) set(draftAtom, { ...read(draftAtom), baseline: { hostId, scopeKey: scope, policy: before } });
-    else resetDraft(before, scopeKey, hostId);
+    set(draftAtom, { ...draft, dirty: true, baseline: { hostId, scopeKey: scope, policy: before } });
   }
-  set(noticeAtom, { tone: "danger", text: error ?? failedText() });
+  set(noticeAtom, { tone: "danger", text, ...(isOpen ? { title: m.notice_save_failed_kept({}, { locale: curLocale() }) } : {}) });
 }
 
 export function saveDraft(): void {
@@ -220,14 +223,14 @@ export async function unsetKeys(keys: readonly string[]): Promise<void> {
   set(noticeAtom, null);
   try {
     const request = { hostId, locale, scope: "repo", repoRoot: scopeKey, keys, ...(expected !== undefined ? { expectHash: expected } : {}), ...(expectPath ? { expectPath } : {}) };
-    showUnset({ hostId, scopeKey }, (await plugin.request<V1ActionResult | null>("v1.config.unset", request, { timeoutMs: TIMEOUT_MS })) ?? { ok: false });
+    showUnset({ hostId, scopeKey }, policy, keys, (await plugin.request<V1ActionResult | null>("v1.config.unset", request, { timeoutMs: TIMEOUT_MS })) ?? { ok: false });
   } catch (err) {
     if (curHost() === hostId) set(noticeAtom, { tone: "danger", text: messageOf(err, failedText()) });
   } finally {
     countRunning(lane, -1);
   }
 }
-function showUnset({ hostId, scopeKey }: Target, reply: V1ActionResult): void {
+function showUnset({ hostId, scopeKey }: Target, before: PolicySummaryView | null, keys: readonly string[], reply: V1ActionResult): void {
   const { ok, conflict, snapshot: snap, message, error } = reply, locale = curLocale(), isExact = reply.policy !== undefined || snap?.repoRoot === scopeKey, policy = isExact ? policyIn(reply, scopeKey) : undefined, scope = curScope();
   if (ok) rememberPolicy(hostId, scopeKey, policy);
   if (curHost() !== hostId) {
@@ -243,7 +246,18 @@ function showUnset({ hostId, scopeKey }: Target, reply: V1ActionResult): void {
   }
   if (ok) set(conflictAtom, null);
   if (ok && isOpen) showUnsetDone({ hostId, scopeKey }, policy);
-  set(noticeAtom, ok ? { tone: "success", text: message ?? m.settings_unset_ok({}, { locale }) } : { tone: "danger", text: error ?? message ?? failedText() });
+  set(noticeAtom, ok ? unsetReceipt({ hostId, scopeKey: listed }, message, isOpen && before ? patchToRestore(before, policy, keys) : null) : { tone: "danger", text: error ?? message ?? failedText() });
+}
+const unsetReceipt = (target: Target, message: string | undefined, patch: PolicySavePatch | null): NoticeView => ({ tone: "success", text: message ?? m.settings_unset_ok({}, { locale: curLocale() }), ...(patch ? { undo: { ...target, patch } } : {}) });
+/** True while the settings that lost their own values are on the screen. */
+export function isUndoOpen({ undo }: NoticeView): boolean {
+  const { hostId, scopeKey } = readEditedPolicy();
+  return undo?.hostId === hostId && undo.scopeKey === scopeKey;
+}
+/** Writes the values back that `unsetKeys` dropped. */
+export function undoUnset({ undo }: NoticeView): void {
+  const { policy, isDirty, isLoading } = readEditedPolicy();
+  if (undo && policy && !isDirty && !isLoading) savePolicy(undo.patch, policy, m.settings_unset_undone({}, { locale: curLocale() }));
 }
 function showUnsetDone(target: Target, policy: PolicySummaryView | undefined): void {
   const isEdited = hasChanges(curScope());

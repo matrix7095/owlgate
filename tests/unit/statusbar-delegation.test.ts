@@ -175,7 +175,7 @@ describe("status bar delegation display & live expiry resolution", () => {
     expect(zhLease).toMatchObject({
       text: "OwlGate · 托管中 · 剩 1h15m",
       tone: "success",
-      tooltip: "OwlGate（本地）：托管中（剩 1h15m，租约剩余 3/5 次） — 点击切换侧边栏",
+      tooltip: "OwlGate（本地）：托管中（剩 1h15m，还能替你定 3/5 件） — 点击切换侧边栏",
     });
 
     const enLease = deriveStatusBarUpdate(leaseSnap, null, "en", at2215);
@@ -200,9 +200,9 @@ describe("status bar delegation display & live expiry resolution", () => {
       delegation: { ...leaseSnap.delegation!, quietWindow: null },
     });
     expect(deriveStatusBarUpdate(noWindowLease, null, "zh-CN", at2330)).toMatchObject({
-      text: "OwlGate · 在线",
+      text: "OwlGate · 未托管",
       tone: "neutral",
-      tooltip: "OwlGate（本地）：在线 — 点击切换侧边栏",
+      tooltip: "OwlGate（本地）：未托管 — 点击切换侧边栏",
     });
   });
 
@@ -230,7 +230,7 @@ describe("status bar delegation display & live expiry resolution", () => {
     expect(deriveStatusBarUpdate(exhausted, null, "zh-CN")).toMatchObject({
       text: "OwlGate · 托管中 · 剩 1h",
       tone: "success",
-      tooltip: expect.stringContaining("租约次数已用尽"),
+      tooltip: expect.stringContaining("能定的件数已用完"),
     });
     expect(deriveStatusBarUpdate(exhausted, null, "en")).toMatchObject({
       text: "OwlGate · Delegated · 1h",
@@ -243,14 +243,14 @@ describe("status bar delegation display & live expiry resolution", () => {
       delegation: { presence: "online", route: "default_online", enabled: true, quietWindow: qw },
     });
     expect(deriveStatusBarUpdate(onlineScheduled, null, "zh-CN")).toMatchObject({
-      text: "OwlGate · 在线 · 23:00 托管",
+      text: "OwlGate · 未托管 · 23:00 开始",
       tone: "neutral",
-      tooltip: "OwlGate（本地）：在线（默认托管时段 23:00-08:30） — 点击切换侧边栏",
+      tooltip: "OwlGate（本地）：未托管（默认托管时段 23:00-08:30） — 点击切换侧边栏",
     });
     expect(deriveStatusBarUpdate(onlineScheduled, null, "en")).toMatchObject({
-      text: "OwlGate · Online · next 23:00",
+      text: "OwlGate · Not delegated · from 23:00",
       tone: "neutral",
-      tooltip: "OwlGate (Local): Online (quiet window 23:00-08:30) — click to toggle sidebar",
+      tooltip: "OwlGate (Local): Not delegated (quiet window 23:00-08:30) — click to toggle sidebar",
     });
 
     // Custom script online overrides quiet window (does not show next 23:00)
@@ -258,9 +258,9 @@ describe("status bar delegation display & live expiry resolution", () => {
       delegation: { presence: "online", route: "script_online", enabled: true, quietWindow: qw },
     });
     expect(deriveStatusBarUpdate(scriptOnline, null, "zh-CN")).toMatchObject({
-      text: "OwlGate · 在线",
+      text: "OwlGate · 未托管",
       tone: "neutral",
-      tooltip: "OwlGate（本地）：在线（自定义脚本） — 点击切换侧边栏",
+      tooltip: "OwlGate（本地）：未托管（自定义脚本） — 点击切换侧边栏",
     });
 
     // Custom script resting (no end time)
@@ -346,7 +346,7 @@ describe("status bar delegation display & live expiry resolution", () => {
     });
     expect(snap.delegation?.quietWindow).toEqual(qw);
     const bar = deriveStatusBarUpdate(snap, null, "zh-CN", Date.parse("2026-12-14T06:00:00.000Z"));
-    expect(bar).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(bar).toMatchObject({ text: "OwlGate · 未托管 · 23:00 开始", tone: "neutral" });
   });
 });
 
@@ -404,7 +404,7 @@ describe("worker live countdown and quiet-window boundary timer", () => {
 
       // Advance another 60.1s -> expires, flips to Online, and syncs local SQLite presence mirror
       await vi.advanceTimersByTimeAsync(60_100);
-      expect(statusBars.at(-1)).toMatchObject({ text: "OwlGate · Online", tone: "neutral" });
+      expect(statusBars.at(-1)).toMatchObject({ text: "OwlGate · Not delegated", tone: "neutral" });
       expect(posted.filter((p) => p.event === "v1.snapshot.updated").length).toBeGreaterThanOrEqual(1);
       const store = new SqliteV1Store(dbPath);
       try {
@@ -495,7 +495,7 @@ describe("worker live countdown and quiet-window boundary timer", () => {
       await handlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true });
       runRemote.mockClear();
 
-      expect(statusBars.at(-1)).toMatchObject({ text: "OwlGate · Online · next 23:00", tone: "neutral" });
+      expect(statusBars.at(-1)).toMatchObject({ text: "OwlGate · Not delegated · from 23:00", tone: "neutral" });
       const callsAtStart = statusBars.length;
 
       // Advance 300.1s (to 22:57:00) — status bar key unchanged, timer MUST still re-arm

@@ -9,7 +9,7 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "Active"
+            Text[tone="success" weight="medium"] "Ready"
       Box
         Row
           Box
@@ -163,5 +163,5 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
-          IconButton[tone="neutral" variant="ghost" label="Pause dispatch"]"
+          IconButton[tone="neutral" variant="ghost" label="Pause reviews"]"
 `;

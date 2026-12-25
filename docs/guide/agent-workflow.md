@@ -228,7 +228,7 @@ Preview reads the working copy. Review reads the trusted base commit. Adding, ch
 
 ## 3. Overnight delegation when a choice comes up
 
-A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Grant lease**. Confirm the effective state with `owlgate presence status`. Delegation does not start a background coding job.
+A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Start delegation**. Confirm the effective state with `owlgate presence status`. Delegation does not start a background coding job.
 
 ![Orca delegation settings with eight hours and the current repository selected.](../media/lease.png)
 

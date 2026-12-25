@@ -228,7 +228,7 @@ owlgate policy test --paths web/editor/save.ts --json
 
 ## 3. 夜间智能托管
 
-仓库负责人在侧栏依次选择「托管」「8 小时」「仅当前仓库」「签发租约」。用 `owlgate presence status` 核对实际生效的状态。开启托管本身不会启动后台开发任务。
+仓库负责人在侧栏依次选择「托管」「8 小时」「仅当前仓库」「开始托管」。用 `owlgate presence status` 核对实际生效的状态。开启托管本身不会启动后台开发任务。
 
 ![托管设置示例，选择 8 小时和仅当前仓库。](../media/lease-zh.png)
 
@@ -248,7 +248,7 @@ owlgate oracle decide skills/owlgate/examples/options.yaml --json
 
 ![策略页示例。Reviewer 首选 Codex 的 GPT-6.3-Astra，Oracle 首选 Claude 的 Fable 5.2。](../media/policy-zh.png)
 
-早上用 `owlgate report` 看晨报，或在「机器」页选择「未通过」。对比[全部工作区](../media/host-zh.png)和[筛选后的列表](../media/attention-zh.png)。顶部合计仍覆盖整台主机。同一快照后续重试真实通过的历史报错会从「Needs attention」移至「Superseded retry errors」（JSON 中为 `supersededErrors` 与 `errorSummary`），且每条记录仍可用 `owlgate why` 追查。
+早上用 `owlgate report` 看晨报，或在「主机」页选择「未通过」。对比[全部工作区](../media/host-zh.png)和[筛选后的列表](../media/attention-zh.png)。顶部合计仍覆盖整台主机。同一快照后续重试真实通过的历史报错会从「Needs attention」移至「Superseded retry errors」（JSON 中为 `supersededErrors` 与 `errorSummary`），且每条记录仍可用 `owlgate why` 追查。
 
 截图由 Orca 用隔离的演示数据渲染。名称、时间、用量和结果仅用于演示。场景回放中模型图标显示为占位。各图展示独立示例，与 PR #236 的实测数据无关。
 
