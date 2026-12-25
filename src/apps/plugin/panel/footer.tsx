@@ -1,6 +1,7 @@
 import { Box, IconButton, read, Separator, Text } from "orca";
 import { m } from "../i18n/index.js";
 import { grantLease, installCli, isRepoDelegationOff, patchLeaseDrawer, revokeLease, updatePlugin } from "./flow/host-actions.js";
+import { copyText } from "./flow/navigation.js";
 import { drawerHost, closeReviewDrawer, toggleReviewDrawer } from "./flow/review-drawer.js";
 import { discardDraft, saveDraft } from "./flow/save-policy.js";
 import { setPaused } from "./flow/switches.js";
@@ -69,8 +70,9 @@ function Versions({ view: { snap, locale, hostId, cli, isBusy, pending }, diagno
   if (snap?.cliMissing) return version;
   if (cli.isOld) return <HRow>{version}{cliText}<Btn {...accentIf(canAccent)} icon="upload" tip={m.system_footer_upgrade_tip({ version: cli.wanted ?? "" }, lo)} disabled={cli.isLocked} onPress={() => void installCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn></HRow>;
   if (pluginUpdate?.updateAvailable && !pluginUpdate.isDevInstall) {
-    const { latestVersion } = pluginUpdate;
-    return <HRow>{version}<Muted truncate>{`v${latestVersion}`}</Muted><Btn v="outline" icon="upload" tip={m.system_plugin_update_tip({ version: latestVersion }, lo)} disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({}, lo)}</Btn></HRow>;
+    const { latestVersion, approvalCommand } = pluginUpdate;
+    if (approvalCommand) return <HRow>{version}<Btn v="outline" icon="copy" tip={m.system_plugin_approval_hint({}, lo)} onPress={() => void copyText(approvalCommand, m.system_plugin_approval_copied({}, lo))}>{m.system_plugin_approval_copy_btn({}, lo)}</Btn></HRow>;
+    return <HRow>{version}<Btn v="outline" icon="upload" tip={m.system_plugin_update_tip({ version: latestVersion }, lo)} disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({ version: latestVersion }, lo)}</Btn></HRow>;
   }
   return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}</HRow>;
 }

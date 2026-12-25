@@ -1,4 +1,4 @@
-import { Box, Collapsible, Field, Input, Row, Stack } from "orca";
+import { Box, Collapsible, Field, Input, Stack } from "orca";
 import { m } from "../../i18n/index.js";
 import { patchDraft } from "../flow/draft.js";
 import { formatTokensCompact } from "../format/values.js";
@@ -17,7 +17,7 @@ const SOURCES = new Map([["repo", m.settings_override_repo], ["global", m.settin
 function LimitField({ view, limit: { key, field, label: labelOf, usual } }: { readonly view: SettingsView; readonly limit: Limit }) {
   const { host: { locale, isLocked }, edited: { isGlobal, policy }, draft, check: { fieldErrors } } = view, label = labelOf({}, { locale }), error = fieldErrors[key], source = isGlobal || !policy?.fieldSources ? undefined : SOURCES.get(policy.fieldSources[key] ?? "") ?? m.settings_inherit_global;
   return (
-    <Box grow minWidth={0}>
+    <Box minWidth={0}>
       <Field label={label} {...(source ? { description: source({}, { locale }) } : {})} {...(error ? { error } : {})}>
         <Input label={label} labelHidden value={draft[field]} placeholder={usual} {...(error ? { invalid: true } : {})} disabled={isLocked} onChange={(value: string) => patchDraft({ [field]: value })} />
       </Field>
@@ -33,7 +33,7 @@ export function LoopSection({ view }: { readonly view: SettingsView }) {
           <Grow><Muted>{m.settings_loop_desc({ arb, max, rotRounds: valueOf(ROTATE_ROUNDS), rotTokens: tokens ? formatTokensCompact(tokens) : draft.rotateTokens }, lo)}</Muted></Grow>
           <SourceReset view={view} keys={KEYS} />
         </SplitRow>
-        {ROWS.map((limits, index) => <Row key={index} gap="xs" align="start">{limits.map((limit) => <LimitField key={limit.key} view={view} limit={limit} />)}</Row>)}
+        {ROWS.map((limits, index) => <Box key={index} columns={2} gap="xs">{limits.map((limit) => <LimitField key={limit.key} view={view} limit={limit} />)}</Box>)}
       </Stack>
     </Collapsible>
   );

@@ -30,7 +30,8 @@ function CandidateRow(props: CandidateProps) {
         <Text size="xs" muted weight={isFirst ? "semibold" : "regular"}>{index + 1}</Text>
         <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
           <List label={m.settings_cand_list_aria({ role: title, index: String(index + 1) }, lo)}>
-            <ListItem current={isOpen} disabled={isLocked} onPress={() => togglePicker(role, index, candidate.agent)}>
+            {/* A row that is only read is not pale. */}
+            <ListItem current={isOpen} {...(isLocked ? {} : { onPress: () => togglePicker(role, index, candidate.agent) })}>
               <IconTitleRow
                 icon={modelIconPath(candidate.agent, candidate.model, isDark) ?? OWLGATE_ICON_PATH} title={name} {...(isFirst ? { badge: m.settings_cand_primary({}, lo), badgeTone: isOpen ? "accent" : "neutral" } : {})}
                 meta={meta} warnMeta={warning} right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null}

@@ -97,9 +97,10 @@ describe("the settings form", () => {
   });
 
   it.each(["settings_policy_dirty", "settings_policy_dirty_en"])("%s keeps two fields side by side level when one shows an error", async (name) => {
-    const rows = findNodes((await show(scenarios[name]!)).render(name), (n) => n.type === "Row" && findNodes(n.props["children"], (c) => c.type === "Field").length === 2);
+    const rows = findNodes((await show(scenarios[name]!)).render(name), (n) => (n.type === "Row" || n.props["columns"] === 2) && findNodes(n.props["children"], (c) => c.type === "Field").length === 2);
     expect(rows.length).toBeGreaterThan(0);
-    expect(rows.map((n) => n.props["align"])).toEqual(rows.map(() => "start"));
+    // Two columns of a grid are level by themselves. A row centers its parts, unless it is told not to.
+    expect(rows.filter((n) => n.type === "Row").every((n) => n.props["align"] === "start")).toBe(true);
     // A line above only one of the two inputs would push that input down.
     for (const row of rows) expect(new Set(findNodes(row.props["children"], (n) => n.type === "Field").map((n) => Boolean(n.props["description"]))).size).toBe(1);
   });

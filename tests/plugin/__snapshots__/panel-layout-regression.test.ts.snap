@@ -287,14 +287,14 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Box
                 Text[muted] "连续拦截 3 轮后交 Oracle 仲裁，最多 6 轮；每 3 轮或 400.0K Token 轮换会话。"
               Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
-            Row
+            Box[columns=2]
               Box
                 Field[label="自动仲裁（轮）"]
                   Input[label="自动仲裁（轮）"]
               Box
                 Field[label="轮数上限（轮）"]
                   Input[label="轮数上限（轮）"]
-            Row
+            Box[columns=2]
               Box
                 Field[label="轮换间隔（轮）"]
                   Input[label="轮换间隔（轮）"]

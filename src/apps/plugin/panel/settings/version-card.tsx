@@ -14,7 +14,7 @@ const Command = ({ command, label, copied }: { readonly command: string; readonl
 );
 function PluginCommand({ update: { approvalCommand, command, isDevInstall }, view: { locale } }: { readonly update: PluginUpdateView; readonly view: HostView }) {
   const lo = { locale };
-  if (approvalCommand) return <Stack gap="none"><Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text><Command command={approvalCommand} label={m.system_plugin_approval_copy_aria({}, lo)} copied={m.system_plugin_approval_copied({}, lo)} /></Stack>;
+  if (approvalCommand) return <Stack gap="none"><Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text><Muted>{approvalCommand}</Muted></Stack>;
   return isDevInstall ? <Muted>{m.system_plugin_dev_hint({}, lo)}</Muted> : <Command command={command} label={m.system_plugin_cmd_copy_aria({}, lo)} copied={m.system_plugin_cmd_copied({}, lo)} />;
 }
 function AutoUpdateState({ auto, view: { locale } }: { readonly auto: VersionView["auto"]; readonly view: HostView }) {
@@ -46,10 +46,12 @@ function AutoUpdate({ versions: { auto, update }, view }: { readonly versions: V
 /** Only one of the buttons can have the accent color, and the plugin comes first. */
 function Buttons({ versions: { update, auto }, view: { snap, cli, locale, isBusy, pending }, canAccent }: { readonly versions: VersionView; readonly view: HostView; readonly canAccent: boolean }) {
   const lo = { locale }, isChecking = read(checkingUpdateAtom), canUpdatePlugin = update !== null && !update.isDevInstall, accent = (isFree: boolean) => (isFree ? ({ v: "solid", tone: "accent" } as const) : ({ v: "outline" } as const)), cliAccent = accent(canAccent && !canUpdatePlugin);
-  const isMissing = Boolean(snap?.cliMissing), isInstalling = pending === "install-cli", canUpgrade = cli.isOld && cli.wanted !== null && auto?.status !== "syncing";
+  const approval = canUpdatePlugin ? update.approvalCommand : undefined, isMissing = Boolean(snap?.cliMissing), isInstalling = pending === "install-cli", canUpgrade = cli.isOld && cli.wanted !== null && auto?.status !== "syncing";
   return (
     <Row gap="xs" wrap>
-      {canUpdatePlugin ? <Btn {...accent(canAccent)} icon="upload" disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_btn({ version: update.latestVersion }, lo)}</Btn> : null}
+      {/* Without the approval, pressing "update" again would only fail again. */}
+      {approval ? <Btn {...accent(canAccent)} icon="copy" onPress={() => void copyText(approval, m.system_plugin_approval_copied({}, lo))}>{m.system_plugin_approval_copy_btn({}, lo)}</Btn> : null}
+      {canUpdatePlugin && !approval ? <Btn {...accent(canAccent)} icon="upload" disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_btn({ version: update.latestVersion }, lo)}</Btn> : null}
       {isMissing ? <Btn {...cliAccent} icon="download" disabled={cli.isLocked} onPress={() => void installCli()}>{isInstalling ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}</Btn> : null}
       {!isMissing && canUpgrade ? <Btn {...cliAccent} icon="upload" disabled={cli.isLocked} onPress={() => void installCli()}>{isInstalling ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: cli.wanted ?? "" }, lo)}</Btn> : null}
       <Btn v="outline" disabled={isBusy || isChecking} onPress={() => void checkUpdate()}>{isChecking ? m.system_checking_update({}, lo) : m.system_check_update({}, lo)}</Btn>

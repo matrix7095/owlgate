@@ -5,7 +5,7 @@ import { previewKey, shownWorktreePath } from "../flow/empty-preview.js";
 import { reviewDecision } from "../flow/host-actions.js";
 import { changeTimelineScope, copyText, filterAttention, jumpTo, openFile, openWorktree, returnToScope, toggleStep } from "../flow/navigation.js";
 import { openTab } from "../flow/tabs.js";
-import { formatClockTime } from "../format/values.js";
+import { formatSyncTime } from "../format/values.js";
 import { activeWorktreeAtom, attentionFilterAtom, emptyPreviewAtom, expandedStepAtom, jumpingStepAtom, modelsAtom, previewAtom, returnScopeAtom, reviewingCaseAtom, selectedWorktreeAtom, settingsTabAtom } from "../state/atoms.js";
 import { curRepo, curTimelineScope } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
@@ -20,7 +20,7 @@ export function readActiveWorktree(): ActiveWorktreeSummary | null {
 /** The time of the last good answer, for a panel that shows old data. */
 export function lastSyncClock({ snap, locale }: HostView): string | null {
   const { timelineSyncedAt, lastSuccessAt } = snap ?? {}, at = timelineSyncedAt && Number.isFinite(Date.parse(timelineSyncedAt)) ? timelineSyncedAt : lastSuccessAt;
-  return at ? formatClockTime(at, locale) : null;
+  return at ? formatSyncTime(at, locale) : null;
 }
 /** The worker can send the rows of one worktree before it has the rest. It is only of use for the worktree in front. */
 function readEarlySnapshot({ snap, hostId, isRefreshing }: HostView): V1PanelSnapshot | null {

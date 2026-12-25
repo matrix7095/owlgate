@@ -93,9 +93,10 @@ export function removeCandidate(role: RoleKey, index: number): void {
   else if (open !== null && open > index) patchPicker({ open: { role, index: open - 1 } });
   setList(role, listOf(role).filter((_, at) => at !== index));
 }
-/** Another agent than the last one, so the list does not depend on one provider. */
+/** A model that is not in the list yet, from another agent than the last one, so the list does not depend on one provider. */
 export function addCandidate(role: RoleKey): void {
-  const { models } = read(modelsAtom), found = agentsOf(models), pool = found.length > 0 ? found : ["claude", "codex"], list = listOf(role), last = list.at(-1), agent = pool[last ? (pool.indexOf(last.agent) + 1) % pool.length : 0]!;
-  setList(role, [...list, { agent, model: findModels(models, agent, "")[0]?.model ?? "", effort: DEFAULT_EFFORT[role] }]);
+  const { models } = read(modelsAtom), found = agentsOf(models), pool = found.length > 0 ? found : ["claude", "codex"], list = listOf(role), first = pool.indexOf(list.at(-1)?.agent ?? "") + 1, agents = [...pool.slice(first), ...pool.slice(0, first)];
+  const unused = agents.flatMap((agent) => findModels(models, agent, "").find((option) => !list.some((candidate) => isSameModel(option, candidate))) ?? [])[0], agent = unused?.agent ?? agents[0]!;
+  setList(role, [...list, { agent, model: unused?.model ?? "", effort: DEFAULT_EFFORT[role] }]);
   set(pickerAtom, { open: { role, index: list.length }, agent, query: "" });
 }

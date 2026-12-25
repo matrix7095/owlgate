@@ -14,19 +14,30 @@ interface Parts { readonly orca: OrcaWorkerApi; readonly session: WorkerSession;
 export class StatusBar {
   private shown = "";
   private timer: NodeJS.Timeout | undefined;
+  /** The hosts for which the panel waits now, one entry for each request. */
+  private readonly waiting: string[] = [];
   constructor(private readonly parts: Parts) {}
 
   draw(snap: V1PanelSnapshot | null = this.known(this.parts.session.activeHost)): void {
     const { orca, session, now } = this.parts, nowMs = now();
     this.stop();
     if (!orca.host.has?.("statusBar.update")) return;
-    const entry = describeStatusBar(snap, session.locale, nowMs), key = JSON.stringify(entry);
+    const entry = describeStatusBar(snap, session.locale, nowMs, snap !== null && this.waiting.includes(snap.hostId)), key = JSON.stringify(entry);
     if (key !== this.shown) void callHost(orca.host, "statusBar.update", entry).catch(() => {});
     this.shown = key;
     const { delayMs, kind, refreshScript } = computeNextStatusBarTick(snap, nowMs);
     if (delayMs !== null && !session.isDisposed) this.timer = setTimeout(() => this.tick({ hostId: snap?.hostId ?? session.activeHost, kind, asksScript: refreshScript === true, atMs: nowMs }), delayMs).unref();
   }
   stop(): void { clearTimeout(this.timer); }
+  /** The header of the panel says that it syncs until this answer arrives. */
+  async during<T>(hostId: string, answer: Promise<T>): Promise<T> {
+    this.waiting.push(hostId);
+    this.draw();
+    try { return await answer; } finally {
+      this.waiting.splice(this.waiting.indexOf(hostId), 1);
+      this.draw();
+    }
+  }
 
   private known(hostId: string): V1PanelSnapshot | null { return this.parts.snapshots.current(hostId) ?? null; }
   private tick({ hostId, kind, asksScript, atMs }: { readonly hostId: string; readonly kind: StatusBarDelegationKind | null; readonly asksScript: boolean; readonly atMs: number }): void {

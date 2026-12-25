@@ -13,15 +13,15 @@ interface Entry { readonly text: string; readonly tone: Tone; readonly tip: stri
 
 const show = ({ text, tone, tip }: Entry): OrcaStatusBarUpdateParams => ({ id: "owlgate", icon: "gauge", text, tone, tooltip: tip });
 
-/** `nowMs` counts the time that has passed since the snapshot. */
-export function describeStatusBar(snap: V1PanelSnapshot | null, locale: SupportedLocale = DEFAULT_LOCALE, nowMs?: number): OrcaStatusBarUpdateParams {
+/** `nowMs` counts the time that has passed since the snapshot. While the panel syncs, old data says so in both places. */
+export function describeStatusBar(snap: V1PanelSnapshot | null, locale: SupportedLocale = DEFAULT_LOCALE, nowMs?: number, isSyncing = false): OrcaStatusBarUpdateParams {
   const o = { locale };
   if (!snap) return show({ text: "OwlGate", tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   const current = snap.hosts.find(({ hostId }) => hostId === snap.hostId), host = formatLocalHostLabel(snap.hostId, current?.label, locale);
   if (snap.cliMissing) return show({ text: m.statusbar_disconnected({}, o), tone: "danger", tip: m.statusbar_tip_cli_missing({ host }, o) });
   if (snap.dataStale || current?.stale || snap.persistPruned) {
-    if (isDisconnected(current, snap.hostError)) return show({ text: m.statusbar_offline({}, o), tone: "warning", tip: m.statusbar_tip_offline({ host }, o) });
-    const badge = syncBadge(locale, current, snap.hostError, false);
+    if (!isSyncing && isDisconnected(current, snap.hostError)) return show({ text: m.statusbar_offline({}, o), tone: "warning", tip: m.statusbar_tip_offline({ host }, o) });
+    const badge = syncBadge(locale, current, snap.hostError, isSyncing);
     return show({ text: `OwlGate · ${badge.text}`, tone: badge.tone, tip: `${host} · ${badge.text}` });
   }
   const entry: Entry = snap.paused ? { text: m.statusbar_paused({}, o), tone: "warning", tip: m.statusbar_tip_paused({ host }, o) } : describeDelegation(readDelegation(snap, nowMs), host, o), gates = countGates(snap, o);
