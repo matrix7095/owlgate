@@ -25,6 +25,8 @@ export class PairedHost {
   session: { readonly scope: string; readonly expiry: NodeJS.Timeout } | null = null;
   /** Set when the CLI there can keep a status process open. `identity` is the host that said so. */
   sessionSupport: { readonly identity: string; retryAt: number } | null = null;
+  /** Orca takes no more lines for this host before this time. */
+  limitedUntilMs = 0;
   /** The epoch in which tabs of an earlier run were last looked for. */
   sweptEpoch: number | null = null;
   workspace: PersistedEnvWorktree | null = null;

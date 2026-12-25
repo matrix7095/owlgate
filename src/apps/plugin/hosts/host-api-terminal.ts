@@ -9,7 +9,7 @@ import type { HostApiBridge } from "./types.js";
 import { computePollSleepMs, sleep, withCallTimeout } from "./wait.js";
 
 /** Runs a command on another host through Orca's plugin interface, without starting a program here. */
-const STEP_MS = 12_000, MIN_STEP_MS = 50, MIN_READ_MS = 1_000, MAX_LINES = 2_000, MAX_SENDS = 3, MAX_TIMEOUTS_IN_A_ROW = 2;
+const STEP_MS = 12_000, MIN_STEP_MS = 50, MIN_READ_MS = 1_000, MAX_LINES = 2_000, MAX_SENDS = 3, MAX_TIMEOUTS_IN_A_ROW = 2, MAX_LIMIT_MS = 60_000;
 /** With less time than this left, a new terminal would not answer any more. */
 const MIN_RECREATE_MS = 4_000;
 /** The interface returns only the last lines of a terminal, so one with many lines is replaced before its output would be cut off. */
@@ -55,7 +55,7 @@ export class HostApiTerminalDriver implements TerminalDriver {
       const accepted = await this.trySend(id, wasOpen && this.command.statusToken ? this.command.statusToken : this.command.create);
       if (accepted === true) return "sent";
       this.giveUp(id);
-      if (accepted === "late") return failure("Host API terminal.sendText timed out while Orca limited the calls.", { timedOut: true });
+      if (accepted === "late") return this.limited();
       return accepted === false || isReadOnly ? "retry" : failure("Host API terminal.sendText returned an unexpected state; aborted to avoid duplicating write operations.");
     } catch (err) {
       if (isConfirmedHostApiHandleGoneError(err) && wasOpen) {
@@ -77,20 +77,28 @@ export class HostApiTerminalDriver implements TerminalDriver {
 
   /** True or false as Orca answers, null for another answer. "late" when Orca limits the calls for longer than there is time: a line sent later would run with nobody waiting for it. */
   private async trySend(terminalId: string, text: string): Promise<boolean | "late" | null> {
-    const { hostApi, startEpoch } = this.route, deadline = Date.now() + this.stepMs();
+    const { host, hostApi, startEpoch } = this.route, deadline = Date.now() + this.stepMs();
     for (let attempt = 1; ; attempt += 1) {
+      if (!await this.waitForLimit(deadline)) return "late";
       try {
         const reply = await withCallTimeout(callHost(hostApi, "terminal.sendText", { terminalId, text, enter: true }), deadline - Date.now(), "terminal.sendText"), accepted = reply?.accepted;
         return typeof accepted === "boolean" ? accepted : null;
       } catch (err) {
         const waitMs = extractRateLimitRetryAfterMs(err);
+        if (waitMs !== null) host.limitedUntilMs = Date.now() + Math.min(waitMs, MAX_LIMIT_MS);
         if (waitMs === null || attempt >= MAX_SENDS || isOver(startEpoch)) throw err;
-        if (waitMs >= deadline - Date.now()) return "late";
-        await sleep(waitMs);
-        if (Date.now() >= deadline || isOver(startEpoch)) return "late";
       }
     }
   }
+  /** The limit counts for the host, so another terminal or another way to ask does not get around it. False when it ends too late. */
+  private async waitForLimit(deadline: number): Promise<boolean> {
+    const waitMs = this.route.host.limitedUntilMs - Date.now();
+    if (waitMs <= 0) return true;
+    if (waitMs >= deadline - Date.now()) return false;
+    await sleep(waitMs);
+    return Date.now() < deadline && !isOver(this.route.startEpoch);
+  }
+  private limited(): Failure { return failure("Host API terminal.sendText timed out while Orca limited the calls.", { timedOut: true }); }
 
   async create(): ReturnType<TerminalDriver["create"]> {
     const { command: { title, create: command }, route: { hostApi, startEpoch } } = this;
@@ -112,6 +120,7 @@ export class HostApiTerminalDriver implements TerminalDriver {
   private async open(params: { readonly title: string; readonly command?: string }): Promise<{ readonly ok: true; readonly id: string } | Failure> {
     const { host, hostApi, workspaceId, isWindows, isReadOnly } = this.route, startedMs = Date.now();
     if (this.isLate()) return failure(`Host API terminal.create timed out on ${host.name}.`, { timedOut: true });
+    if (!await this.waitForLimit(Date.now() + this.stepMs())) return this.limited();
     const toTerminal = (reply: { readonly terminalId?: string } | null) => {
       const id = typeof reply?.terminalId === "string" ? reply.terminalId.trim() : "";
       return id ? hostApiTerminal(hostApi, id, workspaceId, isWindows) : null;

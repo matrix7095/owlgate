@@ -7,7 +7,9 @@ import { readPairedSnapshot } from "../../src/apps/plugin/hosts/paired/snapshot.
 import { pairedHost, SYNC_TERMINAL_IDLE_MS } from "../../src/apps/plugin/hosts/paired-host.js";
 import { RunMeter, runInTerminal } from "../../src/apps/plugin/hosts/terminal-run.js";
 import type { HostApiBridge } from "../../src/apps/plugin/hosts/types.js";
+import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
 import { resolvePairedEnvViaHostApi } from "../../src/apps/plugin/hosts/workspaces.js";
+import { PANEL_STATUS_ARGS } from "../../src/kernel/panel-status.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 
 describe("clients for paired hosts", () => {
@@ -86,6 +88,34 @@ describe("clients for paired hosts", () => {
       await vi.advanceTimersByTimeAsync(400);
       expect(await running).toMatchObject({ ok: false, timedOut: true, fallback: false });
       expect([creates(), sends()]).toEqual([1, 1]);
+    });
+
+    it.each([
+      ["a status process that is started", [15_000], false],
+      ["an open terminal that is replaced", [50, 50, 15_000], true],
+    ])("keeps to a long wait for the whole host, after %s", async (_, waits, isOpen) => {
+      const name = `limit-host-${isOpen}`, host = pairedHost(name), startMs = Date.now(), linesAt: number[] = [], runJson = vi.fn();
+      const hostApi: HostApiBridge = { has: (method) => method !== "project.list", call: async (method, params) => {
+        if (method === "workspace.list") return { workspaces: [{ id: "w1", repoId: "r1", name: "r", isMainWorktree: true, path: "/r", hostId: "id-1", platform: "linux" }] };
+        if (method === "terminal.sendText" || params?.["command"]) linesAt.push(Date.now() - startMs);
+        if (method === "terminal.create") return { terminalId: `t${linesAt.length}` };
+        const retryAfterMs = method === "terminal.sendText" ? waits.shift() : undefined;
+        if (retryAfterMs !== undefined) throw Object.assign(new Error("rate_limited"), { code: "rate_limited", retryAfterMs });
+        return method === "terminal.sendText" ? { accepted: true } : { lines: [] };
+      } };
+      const options = { hostApi, envId: "id-1", runJson, timeoutMs: 12_000 }, args = isOpen ? ["status", "--json"] : [...PANEL_STATUS_ARGS, "--repo-root", "/r"], count = waits.length;
+      if (isOpen) host.sync.hostApi = hostApiTerminal(hostApi, "t-open", "w1", false);
+      else host.sessionSupport = { identity: JSON.stringify(["id-1", null]), retryAt: 0 };
+      const first = runCliOnPairedEnv(name, args, options);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(linesAt).toHaveLength(count);
+      expect(await first).toMatchObject({ ok: false });
+      void runCliOnPairedEnv(name, ["status", "--json"], options);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(linesAt).toHaveLength(count + 1);
+      expect(linesAt.at(-1)).toBeGreaterThanOrEqual(15_000);
+      expect(runJson).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
     });
 
     it("is closed after a time without use, but not under a running command", async () => {
