@@ -57,8 +57,8 @@ export function withSkipFooter(lines: readonly string[], recovery: string): stri
 export function publishNote(status: { readonly written: boolean; readonly kind: string }, carried = false): string {
   if (status.written) return "\nCommit status published.";
   return status.kind === "generic-git" ? "\nCommit status unavailable for this remote."
-    : carried ? "\nCommit status not published. Check platform access with `owlgate doctor`. A carried result cannot use --sync-only."
-    : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
+    : carried ? "\nCommit status not published. Push the commit, then run `owlgate review` again without --base: it publishes this result without a new review. If that fails, check access with `owlgate doctor`."
+    : "\nCommit status not published. If the commit is not on the remote yet, push it: with the pre-push hook from `owlgate init`, OwlGate publishes the status within a minute. If it is still missing, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
 /** `--sync-only` needs a PASS from a reviewer. An arbitrated PASS is published again by a plain `owlgate review`, but only when the reviewed base is the default one. */
@@ -76,8 +76,8 @@ const NEXT_COMMANDS: Readonly<Record<string, string>> = {
 };
 const ABOUT_ONE_CASE = new Set(["REVIEW_CHANGED", "REVIEW_IN_PROGRESS"]);
 
-export function showReviewRefusal({ code, message, exitCode, details, isArbitrated }: ReviewRefusal) {
-  const next = isArbitrated ? "owlgate review" : ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
+export function showReviewRefusal({ code, message, exitCode, details, needsPlainReview }: ReviewRefusal) {
+  const next = needsPlainReview ? "owlgate review" : ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
   return next ? errorOutput("review", code, message, exitCode, next, details) : failReview(code, message, exitCode, details);
 }
 

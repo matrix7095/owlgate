@@ -26,10 +26,18 @@ function fakeOrca(batch: Mail[], history: Mail[] = [], ms = 0) {
 describe("reviewer mail is collected before Orca sends its reminder", () => {
   afterEach(() => { vi.useRealTimers(); });
 
-  it("takes the delivery time from the peek and looks at the history only after collecting", async () => {
+  it("collects a batch of its own right after the wait, without a second look", async () => {
     const { orca, calls } = fakeOrca([own({ deliveredAt: null })], [own({ deliveredAt: null })]);
     await watchCompletion(orca, "r", "t", input.ownedDispatchIds, new AbortController().signal, 1000);
-    expect(calls).toEqual(["wait", "peek", "collect", "inbox", "peek"]);
+    expect(calls).toEqual(["wait", "collect", "inbox", "peek"]);
+  });
+
+  it("waits on for its own worker when other mail ends the first wait, and leaves that mail alone", async () => {
+    const waits: unknown[] = [], batch = [own({ deliveredAt: null }), own({ id: "q", type: "question", deliveredAt: null })], { orca, calls } = fakeOrca(batch), check = orca.checkMessages!.bind(orca);
+    orca.checkMessages = async (req) => { const res = await check(req); if (!req.waitForDone) return res; waits.push(req.waitForDone.anyType); return req.waitForDone.anyType ? res : { ...res, messages: [batch[0]!] }; };
+    await watchCompletion(orca, "r", "t", input.ownedDispatchIds, new AbortController().signal, 1000);
+    expect(waits).toEqual([true, undefined]);
+    expect(calls).toEqual(["wait", "wait", "peek"]);
   });
 
   it.each<[string, Mail[]]>([

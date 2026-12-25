@@ -13,7 +13,7 @@ import { loadReviewerPromptTemplate } from "../prompts.js";
 import { writeCommitStatusSafe, type ForgeStatusWriteSummary } from "../publish.js";
 import type { ReviewBasis, ReviewDesk, ReviewRequest } from "./basis.js";
 import { recordInstantRound } from "./instant.js";
-import { arbitratedMiss, refuseReview, reviewChanged, syncMiss, type ReviewRefusal } from "./refusal.js";
+import { plainReviewMiss, refuseReview, reviewChanged, syncMiss, type ReviewRefusal } from "./refusal.js";
 import { withRiskPrefix } from "./risk.js";
 
 /** An earlier PASS that still counts: the same commit, or the same change after the branch took in its base. */
@@ -77,9 +77,9 @@ function findDoubt(desk: Desk, basis: ReviewBasis, c: CaseRecord): ReviewRefusal
   const { headSha, baseSha } = basis;
   const round = desk.ledger.open().getRound(c.caseId, c.round), outcome = decodeRoundOutcome(round?.result);
   const isJudged = round?.endedAt && round.agent && round.headSha === headSha && outcome?.baseSha === baseSha && !outcome.skipped && !outcome.carriedForwardFrom && outcome.verdict === "PASS";
-  if (!isJudged || !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok) return (outcome?.verdict === "BLOCK" ? arbitratedMiss : syncMiss)("unverified_round");
+  if (!isJudged || !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok) return (outcome?.verdict === "BLOCK" || outcome?.carriedForwardFrom ? plainReviewMiss : syncMiss)("unverified_round");
   const isSame = basis.trustedPolicy && outcome.syncFingerprint === syncFingerprint(desk, basis, loadReviewerPromptTemplate(desk.repoRoot, basis.scope), loadTrustedRubrics(desk, baseSha).docs);
-  return isSame ? null : syncMiss("policy_or_evidence_changed");
+  return isSame ? null : plainReviewMiss("policy_or_evidence_changed");
 }
 
 const CARRY_TEXTS: Readonly<Record<string, (files: number) => readonly [summary: string, reason: string]>> = {
