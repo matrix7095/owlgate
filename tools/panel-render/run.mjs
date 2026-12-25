@@ -230,9 +230,9 @@ async function shoot(shots, trees) {
           root.style.fontSize = "18px";
           await document.fonts.ready;
           const important = /^(ratfish|amphipod|owlgate|Local|.*blockers left.*|GPT-6\.2-Astra|Claude Opus 5\.5|\d+ fixed|已修复 \d+|\d+ left ·|剩 \d+ ·)$/;
-          return [...document.querySelectorAll("#root [data-size]")].filter((node) =>
-            important.test(node.textContent.trim()) && node.scrollWidth > node.clientWidth + 1
-          ).map((node) => node.textContent);
+          const labels = [...document.querySelectorAll("#root [data-size]")].filter((node) => important.test(node.textContent.trim()));
+          if (!labels.length) throw new Error("No narrow layout labels matched. Check the scenario and text selectors.");
+          return labels.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent);
         });
         if (clipped.length) throw new Error(`${shot.file}: clipped at 360px with larger monospace text: ${clipped.join(", ")}`);
       }
