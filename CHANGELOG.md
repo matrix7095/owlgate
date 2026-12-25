@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.2.11
+
+### Patch Changes
+
+- 5c142f5: The built-in comment rubric no longer advises removing comments that give a reason or constraint which the code cannot show. The reviewer leaves them alone and still points out redundant, obsolete and excuse comments.
+
 ## 5.2.10
 
 ### Patch Changes
