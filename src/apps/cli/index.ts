@@ -37,8 +37,7 @@ async function readStdin(argv: readonly string[]): Promise<string | undefined> {
 const print = (text: string): Promise<void> => new Promise((done) => { process.stdout.write(text, () => done()); });
 
 /** A background process has no terminal, so Git and SSH must fail where they would ask for a password. */
-const NO_PROMPTS = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" } as const;
-// It works outside the worktree, which can then be removed at once.
+const NO_PROMPTS = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "" } as const;
 const startAfterPush = (pushed: PushedReview): void =>
   startDetached(process.execPath, [...process.execArgv, resolve(process.argv[1]!), AFTER_PUSH_FLAG, JSON.stringify(pushed)], { cwd: tmpdir(), env: { ...process.env, ...NO_PROMPTS } });
 async function runAfterPush(pushed: string): Promise<never> {

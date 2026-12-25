@@ -1,4 +1,5 @@
-import { remoteIdentity, resolveHeadSha, resolveOriginUrl, tryRunGit } from "../../adapters/git/index.js";
+import { createHash } from "node:crypto";
+import { remoteIdentity, resolveHeadSha, resolveOriginUrl, runGit } from "../../adapters/git/index.js";
 import type { ForgePort } from "../../ports/forge.js";
 import { openDesk } from "../desk.js";
 import { resolveForgeSafe } from "../publish.js";
@@ -14,28 +15,30 @@ const POLL_MS = 2_000;
 /** More than the forge adapter needs for one publication with its own retries, so that the end of the process never cuts one off. */
 const SEND_ROOM_MS = 20_000;
 
-/** What is being pushed, fixed before the push runs. `origin` names host and repository and holds no password. */
+/** What is being pushed, fixed before the push runs. `origin` is a hash of the URL, which can hold a password. */
 export interface PushedReview { readonly repoRoot: string; readonly ref: string; readonly headSha: string; readonly origin: string }
 
 /** Null unless this push brings the checked-out commit, with its reviewer PASS, to a branch of the repository that gets the status. Git passes `remote` and `url` to the hook; Lefthook does not. */
 export function findPushedReview(repoRoot: string, { ref, targetHeadSha }: PushTarget, { isReviewerPass }: ReviewGateResult, remote: string | undefined, url: string | undefined): PushedReview | null {
   if (!isReviewerPass || remote !== "origin" || !url || !targetHeadSha || !ref?.startsWith("refs/heads/")) return null;
-  const origin = remoteIdentity(url);
-  return origin && origin === readOrigin(repoRoot) && resolveHeadSha(repoRoot) === targetHeadSha ? { repoRoot, ref, headSha: targetHeadSha, origin } : null;
+  const origin = resolveOriginUrl(repoRoot), pushedTo = remoteIdentity(url);
+  return pushedTo && pushedTo === remoteIdentity(origin) && resolveHeadSha(repoRoot) === targetHeadSha ? { repoRoot, ref, headSha: targetHeadSha, origin: hashUrl(origin) } : null;
 }
 
-const readOrigin = (repoRoot: string): string | null => remoteIdentity(resolveOriginUrl(repoRoot));
-const readRemoteRef = (repoRoot: string, ref: string): string | null =>
-  tryRunGit(repoRoot, ["ls-remote", "origin", ref])?.split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? null;
+const hashUrl = (url: string | null): string => createHash("sha256").update(url ?? "").digest("hex");
+function readRemoteRef(repoRoot: string, ref: string, timeoutMs: number): string | null {
+  try { return runGit(repoRoot, ["ls-remote", "origin", ref], undefined, timeoutMs).split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? null; } catch { return null; }
+}
 
 /** Waits until the remote branch is at the pushed commit, then publishes its PASS once, as `owlgate review --sync-only` does. A push that failed never gets there. */
 export async function publishAfterPush(ctx: RuntimeContext, pushed: PushedReview, { pause = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); }), readRef = readRemoteRef } = {}): Promise<void> {
   const { repoRoot, ref, headSha, origin } = pushed, lastSendAt = Date.now() + AFTER_PUSH_LIMIT_MS - SEND_ROOM_MS;
-  const mayGoOn = (): boolean => Date.now() < lastSendAt && readOrigin(repoRoot) === origin;
+  const mayGoOn = (): boolean => Date.now() < lastSendAt && hashUrl(resolveOriginUrl(repoRoot)) === origin;
   do {
     await pause(POLL_MS);
     if (!mayGoOn()) return;
-  } while (readRef(repoRoot, ref) !== headSha);
+  } while (readRef(repoRoot, ref, Math.max(1, lastSendAt - Date.now())) !== headSha);
+  if (!mayGoOn()) return;
 
   const place = tryResolveRepoContext(repoRoot);
   if (!place.ok) return;

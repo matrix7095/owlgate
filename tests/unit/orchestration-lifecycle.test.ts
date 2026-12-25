@@ -88,6 +88,7 @@ describe("orchestration lifecycle & prompt loading", () => {
   });
 
   it("watches completion read-only and rechecks the unfiltered batch before collecting", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const controller = new AbortController();
     const calls: OrcaCheckMessagesRequest[] = [];
     const own = { type: "worker_done", id: "m", dispatchId: "d", body: "" };
@@ -103,6 +104,7 @@ describe("orchestration lifecycle & prompt loading", () => {
     controller.abort();
     await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
     expect(calls).toHaveLength(3);
+    vi.restoreAllMocks();
   });
 
   it("preserves a completion once Orca has sent its pointer, including on a late drain", async () => {

@@ -1,13 +1,21 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitHubForgePort } from "../../src/adapters/forge/status-port.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import { publishAfterPush, type PushedReview } from "../../src/usecases/push/after-push.js";
+import { CLI_ARGS } from "../helpers/bundles.js";
 import { planProject } from "../helpers/plan-project.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { vi.useRealTimers(); while (cleanup.length) cleanup.pop()!(); });
 const HTTPS = "https://github.com/acme/app.git", SSH = "git@github.com:acme/app.git", FORK = "https://github.com/someone/app.git";
+const ORIGIN = createHash("sha256").update(HTTPS).digest("hex");
 
 async function reviewed() {
   const p = planProject(cleanup);
@@ -31,7 +39,7 @@ describe("which push gets its status by itself", () => {
   it("is a reviewed HEAD that goes to a branch of origin, also over another protocol", async () => {
     const { p, headSha } = await reviewed();
     for (const url of [HTTPS, SSH, "https://user:secret@github.com/acme/app.git"]) {
-      expect(await push(p, ["origin", url])).toEqual([{ repoRoot: p.root, ref: "refs/heads/feature", headSha, origin: "github.com/acme/app" }]);
+      expect(await push(p, ["origin", url])).toEqual([{ repoRoot: p.root, ref: "refs/heads/feature", headSha, origin: ORIGIN }]);
     }
   });
 
@@ -59,12 +67,12 @@ describe("which push gets its status by itself", () => {
 
 describe("the publication after the push", () => {
   /** Runs it on a fake clock. `seen` is what the remote branch shows at each look; the last value stays. */
-  async function publish(p: Project, headSha: string, seen: readonly (string | null)[], { onPause, forge }: { onPause?: () => void; forge?: ForgePort } = {}) {
+  async function publish(p: Project, headSha: string, seen: readonly (string | null)[], { onPause, onRead, forge }: { onPause?: () => void; onRead?: (timeoutMs: number) => void; forge?: ForgePort } = {}) {
     vi.useFakeTimers({ toFake: ["Date"] });
     let looks = 0;
-    await publishAfterPush({ ...p.ctx, ...(forge ? { forge } : {}), cliVersion: (await import("../../src/apps/cli/index.js")).CLI_VERSION }, { repoRoot: p.root, ref: "refs/heads/feature", headSha, origin: "github.com/acme/app" }, {
+    await publishAfterPush({ ...p.ctx, ...(forge ? { forge } : {}), cliVersion: (await import("../../src/apps/cli/index.js")).CLI_VERSION }, { repoRoot: p.root, ref: "refs/heads/feature", headSha, origin: ORIGIN }, {
       pause: async (ms) => { vi.setSystemTime(Date.now() + ms); onPause?.(); },
-      readRef: () => seen[Math.min(looks++, seen.length - 1)]!,
+      readRef: (_root, _ref, timeoutMs) => { onRead?.(timeoutMs); return seen[Math.min(looks++, seen.length - 1)]!; },
     });
     return looks;
   }
@@ -83,6 +91,7 @@ describe("the publication after the push", () => {
 
   it.each<[string, (p: Project) => void]>([
     ["origin points to another repository", (p) => { p.git("remote", "set-url", "origin", FORK); }],
+    ["origin uses another protocol now", (p) => { p.git("remote", "set-url", "origin", SSH); }],
     ["the checkout moved to another commit", (p) => { p.commit({ "src/a.ts": `later ${Date.now()}\n` }); }],
     ["the computer slept past the limit", () => { vi.setSystemTime(Date.now() + 3_600_000); }],
     ["OwlGate was paused", (p) => { p.store((s) => s.setSetting("paused", "1")); }],
@@ -101,6 +110,33 @@ describe("the publication after the push", () => {
     await publish(p, headSha, [headSha]);
     expect(p.statuses).toEqual([]);
   });
+
+  it("gives each look at the remote only the time that is left, and starts nothing after a late answer", async () => {
+    const { p, headSha } = await reviewed(), limits: number[] = [], kind = vi.fn(() => "github" as const);
+    const forge: ForgePort = { get kind() { return kind(); }, setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
+    await publish(p, headSha, [null, headSha], { forge, onRead: (ms) => { limits.push(ms); vi.setSystemTime(Date.now() + 25_000); } });
+    expect(limits).toEqual([38_000, 11_000]);
+    expect(kind).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("runs in the background and asks nobody for a password", async () => {
+    const { p, headSha } = await reviewed(), asked = join(p.box, "asked"), helper = join(p.box, "askpass.sh");
+    writeFileSync(helper, `#!/bin/sh\ntouch "${asked}"\necho x\n`, { mode: 0o755 });
+    let requests = 0;
+    const server = createServer((_req, res) => { requests += 1; res.writeHead(401, { "www-authenticate": 'Basic realm="x"' }).end(); });
+    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done); });
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/acme/app.git`;
+    cleanup.push(() => { server.close(); });
+    p.git("remote", "set-url", "origin", url);
+    const env = { ...process.env, ...p.ctx.env, OWLGATE_V1_DB_PATH: p.ctx.v1DbPath, OWLGATE_STATE_DIR: p.box, OWLGATE_ACTIVE: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: helper, SSH_ASKPASS: helper };
+    const hook = spawn(process.execPath, [...CLI_ARGS, "check-push", "--stdin", "origin", url], { cwd: p.root, env, stdio: ["pipe", "ignore", "ignore"] });
+    hook.stdin.end(`refs/heads/feature ${headSha} refs/heads/feature ${"0".repeat(40)}\n`);
+    expect(await new Promise((done) => { hook.once("close", done); })).toBe(0);
+    // The second look shows that the first one ended without an answer.
+    await vi.waitFor(() => { expect(requests).toBeGreaterThanOrEqual(2); }, { timeout: 25_000, interval: 100 });
+    p.git("remote", "remove", "origin"); // Ends the background process.
+    expect(existsSync(asked)).toBe(false);
+  }, 40_000);
 
   it("writes nothing when the checks before the request used up the time", async () => {
     const { p, headSha } = await reviewed(), sent: string[] = [];
