@@ -61,7 +61,7 @@ Give the agent the [project-improve directory](https://github.com/matrix7095/owl
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
-Explore <repository URL>. Check history now and again before posting. File Issues only with approval and write access. Otherwise return drafts. Stop there.
+Explore <repository URL>. Check history now and again before posting. If the evidence qualifies and you can post, file the Issue or comment directly. Otherwise skip it. Stop there.
 ```
 
 Discovery works without OwlGate installed. [Install the skill and hand off the findings](./docs/guide/agent-workflow.md#improve-a-project)

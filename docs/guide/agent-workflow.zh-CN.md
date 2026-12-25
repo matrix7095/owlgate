@@ -59,7 +59,7 @@
 
 ### 让外部 Agent 探索
 
-把 [project-improve 原文](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md)和目标仓库地址交给外部 Agent 即可。它从默认分支了解项目定位，研究真实使用和外部变化。一次可以发现多个独立机会，也可以没有发现。形成想法时和发布前都要查开放与已关闭的 Issue、评论、PR 和最新代码。已有讨论只补关键新证据。查不全、未获授权或没有写权限时只留草稿。提交后回读并结束。
+把 [project-improve 原文](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md)和目标仓库地址交给外部 Agent 即可。它从默认分支了解项目定位，研究真实使用和外部变化。一次可以发现多个独立机会，也可以没有发现。形成想法时和发布前都要查开放与已关闭的 Issue、评论、PR 和最新代码。已有讨论只补关键新证据。符合条件且账号有相应权限就直接提交，无需再问。历史查不全、限制发帖或证据不能安全公开时跳过。不写草稿。提交后回读并结束。
 
 需要长期使用时，把 [技能目录](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve)导入 Agent 的技能库。支持 `gh skill` 的 GitHub CLI 也可用下面的命令。把 `<agent>` 换成目标 Agent 的标识，`<sha>` 换成已审阅的完整提交号。已有同名技能时保留原件，直接读上面的原文。不要覆盖。操作技能由 `owlgate guidance install` 单独管理。
 
