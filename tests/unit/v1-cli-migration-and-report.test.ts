@@ -175,6 +175,11 @@ describe("CLI unknown commands, status/report/config", () => {
         ["report", "--repo-root"], ["report", "--repo-root="], ["report", "--repo-root=a", "--repo-root=b"], ["report", "--project"]]) {
         expect((await runCli(args, ctx)).exitCode, args.join(" ")).toBe(2);
       }
+      for (const value of ["2026-02-30", "2025-02-29T03:00:00Z", "2026-04-31T23:00:00-04:00", "04/05/2026", "2026-01-01T12:60Z"]) {
+        const result = await runCli(["report", "--since", value], ctx);
+        expect(result.exitCode, value).toBe(2);
+        expect(result.output.error?.code, value).toBe("INVALID_SINCE");
+      }
       expect(existsSync(ctx.v1DbPath)).toBe(false);
       const gitDir = join(cwd, "valid-git");
       mkdirSync(gitDir, { recursive: true });
@@ -193,6 +198,8 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(parseCliArgs(["review", "--reason=-h"]).flags.get("reason")).toBe("-h");
       expect((await runCli(["--version"], ctx)).output).toEqual((await runCli(["version"], ctx)).output);
       expect((await runCli(["report", "--since=2026-10-01"], ctx)).exitCode).toBe(0);
+      const leap = await runCli(["report", "--since", "2024-02-29T00:30:00.123+01:00"], ctx);
+      expect(leap.output.data?.["since"]).toBe("2024-02-28T23:30:00.123Z");
       await runCli(["pause"], ctx);
       await runCli(["resume", "--help"], ctx);
       const store = new SqliteV1Store(ctx.v1DbPath);
