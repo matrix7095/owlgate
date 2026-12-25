@@ -28,6 +28,8 @@ export interface ReviewGateResult extends Verdict { readonly elapsedMs: number }
 interface Verdict {
   readonly decision: "allow" | "deny";
   readonly reason: "head_reviewed" | "clean_sync_carry_forward" | "policy_skip" | "policy_config_error" | "error_pass_through" | "unreviewed_head" | "plan_required" | "plan_owner";
+  /** The commit has a PASS of its own from a reviewer, which `--sync-only` can publish. */
+  readonly isReviewerPass?: boolean;
   readonly headSha?: string; readonly carriedForwardFrom?: string; readonly carriedForwardFromSha?: string;
   readonly denyMessage?: string; readonly notifyTitle?: string; readonly notifyBody?: string;
   readonly notifyItems?: readonly GateNoticeItem[];
@@ -65,7 +67,8 @@ function judgePush(input: ReviewGateInput, history: History): Verdict {
 function judgeCommit(push: Push): Verdict {
   const { input, repoRoot, headSha, plan } = push, rules = readGatePolicy(repoRoot, input.targetHeadSha ?? null, input.env, plan.kind === "required");
   if (rules.kind !== "policy") return judgeBrokenPolicy(headSha, rules);
-  if (isHeadReviewed(push)) return { decision: "allow", reason: "head_reviewed", headSha, ...notify(rules.notices) };
+  const reviewed = findHeadReview(push);
+  if (reviewed) return { decision: "allow", reason: "head_reviewed", headSha, isReviewerPass: isReviewerPass(push.history.open()!, reviewed), ...notify(rules.notices) };
   if (plan.kind === "required") {
     return { decision: "deny", reason: "plan_required", headSha, denyMessage: `Missing a plan-backed review for ${short(headSha)}. Run owlgate review to verify existing evidence. ${PLAN_RECOVERY}` };
   }
@@ -88,12 +91,16 @@ function judgeBrokenPolicy(headSha: string, { kind, error, notice }: BrokenPolic
 }
 
 /** The newest review is about this very commit, and it passed or the owner skipped it. */
-function isHeadReviewed({ history, identity, worktreePath, headSha, plan }: Push): boolean {
+function findHeadReview({ history, identity, worktreePath, headSha, plan }: Push): CaseRecord | null {
   const store = history.open(), reviews = { role: "reviewer", kind: "review" } as const;
   const latest = store && (store.findLatestCase({ ...reviews, repo: identity.repo, branch: identity.branch }) ?? store.findLatestCase({ ...reviews, worktreePath }));
-  if (!store || latest?.lastReviewedSha !== headSha) return false;
+  if (!store || latest?.lastReviewedSha !== headSha) return null;
   const isGood = latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass" && isStillInScope(store, identity, latest);
-  return isGood && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest));
+  return isGood && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest)) ? latest : null;
+}
+function isReviewerPass(store: SqliteV1Store, c: CaseRecord): boolean {
+  const outcome = decodeRoundOutcome(store.getRound(c.caseId, c.round)?.result);
+  return outcome?.verdict === "PASS" && !outcome.skipped && !outcome.carriedForwardFrom;
 }
 const isStillInScope = (store: SqliteV1Store, identity: PlanIdentity, c: CaseRecord): boolean => judgedUnderScope(identity, store.getRound(c.caseId, c.round), readProjectScope(identity.repoRoot));
 function isSkippedByOwner(store: SqliteV1Store, c: CaseRecord): boolean {

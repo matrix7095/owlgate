@@ -93,16 +93,16 @@ describe("orchestration lifecycle & prompt loading", () => {
     const own = { type: "worker_done", id: "m", dispatchId: "d", body: "" };
     const orca = { checkMessages: async (req: OrcaCheckMessagesRequest) => {
       calls.push(req);
-      return { ok: true, messages: req.waitForDone ? [own] : [own, { ...own, type: "question", id: "q" }] };
+      return { ok: true, messages: req.waitForDone && !req.waitForDone.anyType ? [own] : [own, { ...own, type: "question", id: "q" }] };
     } } as unknown as OrcaPort;
     await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
-    expect(calls.map((x) => x.peek)).toEqual([true, true]);
-    expect(buildCheckMessagesArgs(calls[0]!)).toEqual(["orchestration", "check", "--peek", "--full", "--wait", "--types",
-      "worker_done", "--timeout-ms", "1000", "--run", "r", "--terminal", "t", "--json"]);
-    expect(buildCheckMessagesArgs(calls[1]!)).not.toContain("--types");
+    expect(calls.map((x) => x.peek)).toEqual([true, true, true]);
+    expect(buildCheckMessagesArgs(calls[0]!)).toEqual(["orchestration", "check", "--peek", "--full", "--wait", "--timeout-ms", "1000", "--run", "r", "--terminal", "t", "--json"]);
+    expect(buildCheckMessagesArgs(calls[1]!).join(" ")).toContain("--wait --types worker_done --timeout-ms");
+    expect(buildCheckMessagesArgs(calls[2]!)).not.toContain("--types");
     controller.abort();
     await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
   it("preserves a completion once Orca has sent its pointer, including on a late drain", async () => {
@@ -1208,7 +1208,7 @@ describe("orchestration lifecycle & prompt loading", () => {
           const inboxOrca = {
             checkMessages: async (req: OrcaCheckMessagesRequest) => {
               if (!req.peek) consumeCalls += 1;
-              if (req.waitForDone) {
+              if (req.waitForDone && !req.waitForDone.anyType) {
                 return { ok: true, messages: messages.filter((m) => m.type === "worker_done") };
               }
               return { ok: true, messages: consumeCalls > 0 && req.peek ? [] : messages };

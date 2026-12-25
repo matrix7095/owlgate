@@ -13,8 +13,12 @@ a dispatch state, use the outcome or terminal worker state. Only the existing
 conclusion validation path can grant a pass.
 
 The optional wait on `OrcaCheckMessagesRequest` in `src/ports/orca.ts` uses
-`--peek --full --wait --types worker_done`. A wakeup triggers a fresh unfiltered
-ownership check before collection. Questions and mixed batches remain visible.
+`--peek --full --wait` without a type, so it returns the whole unread batch with
+its delivery times. A batch that holds only undelivered completions of our own
+is collected at once. On a busy host one `orca` call takes most of a second, and
+a second look before collecting lost the race against the reminder. If other mail
+ends that wait, a second wait uses `--types worker_done`, and its wakeup triggers
+a fresh unfiltered ownership check before collection. Questions and mixed batches remain visible.
 `--full` adds the delivery time to each row, so one command answers both
 questions. Before collecting, the full inbox history is read only when a row
 has no time. Leave a batch unread if delivery is confirmed or unknown, or if

@@ -56,11 +56,11 @@ describe("the host view", () => {
 });
 
 describe("the status bar", () => {
-  const online = manyProjects(), quiet = { ...online, pipelines: online.pipelines.slice(0, 4) } as V1PanelSnapshot, resting = snapOf("delegation_active");
+  const online = manyProjects(), quiet = { ...online, pipelines: online.pipelines.slice(0, 4) } as V1PanelSnapshot, resting = snapOf("delegation_active"), noon = Date.parse("2026-12-25T12:00:00+08:00"); // Outside the quiet window.
   it("counts what waits for the owner instead of saying that all is normal", () => {
-    expect(describeStatusBar(online, "zh-CN")).toMatchObject({ text: "OwlGate · 1 件等你", tone: "neutral" });
-    expect(describeStatusBar(online, "en").text).toBe("OwlGate · 1 waiting for you");
-    expect(describeStatusBar(quiet, "zh-CN").text).not.toContain("等你");
+    expect(describeStatusBar(online, "zh-CN", noon)).toMatchObject({ text: "OwlGate · 1 件等你", tone: "neutral" });
+    expect(describeStatusBar(online, "en", noon).text).toBe("OwlGate · 1 waiting for you");
+    expect(describeStatusBar(quiet, "zh-CN", noon).text).not.toContain("等你");
   });
 
   it("keeps the time that is left while the agents decide alone", () => {

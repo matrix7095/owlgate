@@ -162,7 +162,7 @@ oracle:
 
 Use positive repository-relative globs. Run `owlgate policy test --explain` to preview paths. In the implementing worktree run `owlgate oracle plan <file> --json` before editing. On approval, append the exact `data.commitTrailer` line, such as `OwlGate-Plan: plan-12345678`, after a blank line in every covered commit, including merge resolutions. Keep one plan per delivery. A clean merge from main needs no trailer.
 
-Review the full default-branch range. Run `owlgate why HEAD` to inspect the recorded evidence. If a commit lacks attribution, keep the work and prepare a correctly attributed delivery from an approved baseline. Never silently rewrite shared history or claim retroactive review preceded the edits. Changing scope or weakening the rule requires the owner. Missing evidence cannot be fixed with a skip reason. After push, use `owlgate review --sync-only` on the unchanged commit to sync a missing status and check the platform before merge.
+Review the full default-branch range. Run `owlgate why HEAD` to inspect the recorded evidence. If a commit lacks attribution, keep the work and prepare a correctly attributed delivery from an approved baseline. Never silently rewrite shared history or claim retroactive review preceded the edits. Changing scope or weakening the rule requires the owner. Missing evidence cannot be fixed with a skip reason. After a push to `origin`, the `pre-push` hook publishes the status within a minute. If it is still missing, use `owlgate review --sync-only` on the unchanged commit. Check the platform before merge.
 
 ## Start with a preview
 
