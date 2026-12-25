@@ -1,5 +1,13 @@
 # Changelog
 
+## 5.3.1
+
+### Patch Changes
+
+- a56902a: Show passed and skipped worktrees separately in project and host totals. Keep worktree names, issue counts and settings controls readable in a narrow sidebar.
+- 8cf7512: `owlgate status --json | head` no longer ends with a Node.js stack trace (`write EPIPE`). When the reader closes the pipe early, the command keeps its own exit code.
+- 8cf7512: Pushing a reviewed commit to a branch of `origin` now publishes `owlgate/review` by itself, so `owlgate review --sync-only` is needed only when that did not work. When `--sync-only` cannot publish a PASS but a plain `owlgate review` can, the refusal says so. OwlGate also collects its reviewers' mail faster, so Orca sends fewer reminders for mail that is already handled.
+
 ## 5.3.0
 
 ### Minor Changes
