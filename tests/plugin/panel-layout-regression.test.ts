@@ -192,7 +192,8 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         expect(text).not.toContain(m.timeline_btn_open({}, lo));
         if (!stale) expect(text).toContain(m.timeline_sync_unknown({}, lo));
         else {
-          expect(text).not.toContain(m.timeline_last_sync({}, lo));
+          // "Last synced 09:30" starts with the same words as the plain label.
+          expect(text).not.toMatch(new RegExp(`${m.timeline_last_sync({}, lo)}\\b`));
           const stalePattern = new RegExp(
             m.timeline_stale_prior({ clock: "00:00" }, lo)
               .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
