@@ -61,7 +61,7 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.12.t
 
 ```text
 阅读 https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
-探索 <仓库地址>。先查历史，提交前再查一次。仅在获准且有权限时提交 Issue，否则返回草稿。到此结束。
+探索 <仓库地址>。先查历史，提交前再查一次。符合条件且有权限就直接提 Issue 或补充新证据，否则跳过。到此结束。
 ```
 
 探索无需安装 OwlGate。[安装发现技能与接手工单](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)
