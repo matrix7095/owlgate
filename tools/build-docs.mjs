@@ -63,14 +63,16 @@ for (const zh of [false,true]) {
     remove:tr('Remove OwlGate','卸载与清理'),
   };
   const headings = {
-    start:tr('Start here','从这里开始'), setup:titles.setup, improve:titles.improve, scope:tr('Project scope','项目定位'),
+    start:tr('Start here','从这里开始'), setup:titles.setup, improve:titles.improve, scope:tr('Project scope','项目定位'), sources:tr('Scope sources and limits','定位来源与限制'),
     preview:tr('Start with a preview','从试跑开始'), plan:tr('1. Plan review before coding','1. 方案审核'),
     review:tr('2. Pre-push code review','2. 推送前代码审查'), overnight:tr('3. Overnight delegation when a choice comes up','3. 夜间智能托管'),
     prompts:tr('Give your agent a starting point','给 Agent 一个起点'),
   };
   sections = new Map([
     [entry+'#', file('agents')], [entry+'#'+slug(headings.start), file('agents')],
-    ...['setup','improve','scope','plan','review','overnight'].map(key => [entry+'#'+slug(headings[key]), file(key)]),
+    ...['setup','improve','plan','review','overnight'].map(key => [entry+'#'+slug(headings[key]), file(key)]),
+    // The scope page starts with the usage guide. This section stands below it, so a link to it must not lead to the top.
+    [entry+'#'+slug(headings.scope), file('scope')+'#'+slug(headings.sources)],
     [entry+'#'+slug(headings.preview), file('agents')+'#'+slug(headings.preview)],
     ...[tr('Read the answer','看懂答复'), tr('Leave these to the owner','这些事留给负责人')].map(title => [entry+'#'+slug(title), file('agents')+'#'+slug(title)]),
     [source+'#'+slug(headings.prompts), file('start')+'#'+slug(headings.prompts)],
@@ -120,7 +122,7 @@ for (const zh of [false,true]) {
     review:agentGuide('review').replace('<h3', () => render('![' + tr('What each review reads: every change first, then the fix, then only new work, and nothing for the same commit','每次审查看哪些内容：先看全部改动，再看修复，之后只看新增部分，同一笔提交不再审查') + '](./docs/media/review-scope'+suffix+'.png)',readmeSource)+'<h3') + '<p>'+link('models',titles.models)+'</p>',
     overnight:warning+agentGuide('overnight')+'<h2>options.yaml</h2>'+render('\n\n~~~yaml\n'+read('skills/owlgate/examples/options.yaml')+'~~~',entry),
     models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',readmeSource)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
-    scope:body(tr('Keep work within project scope','让改动符合项目定位'))+render(section(workflow,'## '+tr('Project scope','项目定位'),'## '+tr('Required plan evidence','需要方案的路径')),entry),
+    scope:body(tr('Keep work within project scope','让改动符合项目定位'))+titled('sources',render(section(workflow,'## '+headings.scope,'## '+tr('Required plan evidence','需要方案的路径')),entry)),
     agents:render(workflow.split('\n## ')[0].split(/\n\n+/).pop(),entry)+agentGuide('start')+titled('preview',agentGuide('preview')),
     setup:agentGuide('setup'), improve:agentGuide('improve'),
     cli:body(tr('CLI reference','命令索引')).replace('<details>','<details open>'),

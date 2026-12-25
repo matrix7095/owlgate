@@ -33,7 +33,7 @@ h1{font-size:clamp(34px,4vw,54px);margin:0 0 24px}
 .round h3{font-size:20px;margin:0 0 8px;letter-spacing:-.02em}.round p{margin:0;color:var(--sub);font-size:16px;line-height:1.55}.round .more{margin-top:26px}
 .doors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
 .doors>div{padding:26px 28px 22px;background:var(--card);border:1px solid var(--line);border-radius:14px}.doors h2{font-size:24px;margin-bottom:12px}
-.doors p{margin:0;color:var(--sub);font-size:16px}.round pre,.doors pre{margin:14px 0;padding:14px 16px;white-space:pre-wrap;overflow-wrap:anywhere}.round pre button,.doors pre button{float:right;margin:-4px 0 6px 12px}
+.doors p{margin:0;color:var(--sub);font-size:16px}
 .routes{display:grid;grid-template-columns:repeat(3,1fr);border-block:1px solid var(--line);padding:38px 0 46px;gap:24px}
 .routes a{display:block;padding:22px 24px 20px;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--accent,#e8a33a);border-radius:14px;box-shadow:0 1px 0 #0000000a;transition:transform .15s ease,box-shadow .15s ease}
 .routes a:nth-child(2){--accent:#2fb36d}.routes a:nth-child(3){--accent:#8b6ff0}
@@ -45,7 +45,7 @@ h1{font-size:clamp(34px,4vw,54px);margin:0 0 24px}
 nav{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:3px;align-self:start;position:sticky;top:30px;font-size:15px}
 nav a{padding:7px 12px;color:var(--sub);border-radius:6px}
 nav [aria-current]{background:var(--paper);color:var(--gold);font-weight:bold}
-article{min-width:0;overflow-wrap:anywhere}article th,article td{overflow-wrap:break-word}article td code{overflow-wrap:anywhere}@media(min-width:851px){article td:first-child code{white-space:nowrap}}article h2{margin:1.7em 0 .6em;font-size:28px}
+article{min-width:0;overflow-wrap:anywhere}article th,article td{overflow-wrap:break-word}article td code{overflow-wrap:anywhere}@media(min-width:851px){article td:first-child:has(code){width:46%}}article h2{margin:1.7em 0 .6em;font-size:28px}
 article img{display:block;max-width:100%;border-radius:12px;margin:24px 0;box-shadow:0 10px 26px #0000001f}
 article>p,li{max-width:74ch}
 code,pre{font: .9em/1.55 ui-monospace,monospace}
@@ -64,3 +64,5 @@ nav summary{margin:0 0 12px 10px;color:var(--sub);font-size:14px}
 nav details a{display:block;margin-bottom:2px}
 @media(max-width:850px){nav summary{margin:0}nav details a{display:inline-block}}
 @media(max-width:540px){nav{padding-bottom:12px}.grid{gap:12px;margin-top:16px}article th,article td{min-width:128px}}
+/* Short text to copy: the button stands beside it. */
+:is(.round,.doors,article li) pre{margin:14px 0;padding:14px 16px;white-space:pre-wrap;overflow-wrap:anywhere}:is(.round,.doors,article li) pre button{float:right;margin:-4px 0 6px 12px}

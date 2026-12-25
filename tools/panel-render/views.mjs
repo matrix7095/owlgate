@@ -21,17 +21,19 @@ export const README_VIEWS = [
   view("docs/media/plan-zh.png", "timeline_worktree", step("方案")),
   view("docs/media/fix.png", "timeline_worktree_en", step("Review R2")),
   view("docs/media/fix-zh.png", "timeline_worktree", step("审查 R2")),
-  view("docs/media/lease.png", "lease_drawer_en"),
-  view("docs/media/lease-zh.png", "lease_drawer"),
+  view("docs/media/lease.png", "lease_drawer_en", { type: "Button", text: "8h" }),
+  view("docs/media/lease-zh.png", "lease_drawer", { type: "Button", text: "8 小时" }),
   view("docs/media/policy.png", "settings_policy_en"),
   view("docs/media/policy-zh.png", "settings_policy"),
 ];
 
-// The showcase shows the current release and the demo model name the README story uses.
+// The showcase shows the current release and the demo model names that the README and the guides use.
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 export const SHOWCASE_NAMES = {
   "claude-opus-5-5": "fable-5-2",
   "opus-5-5": "fable-5-2",
   "Claude Opus 5.5": "Fable 5.2",
+  "gpt-6.2-astra": "gpt-6.3-astra",
+  "GPT-6.2-Astra": "GPT-6.3-Astra",
   "v1.10.5": `v${version}`,
 };
