@@ -56,16 +56,16 @@ describe("human vs error UI separation across status bar, panel scopes, and head
     const humanPipe = mkPipeline("/repo/krill", "human", [mkStep({ key: "rev-3#3", caseId: "rev-3", round: 3, verdict: "human" })]);
 
     const oneErrZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1] }, null, "zh-CN", FIXED_NOW_MS);
-    expect(oneErrZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(oneErrZh).toMatchObject({ text: "OwlGate · 未托管 · 23:00 开始", tone: "neutral" });
     expect(oneErrZh.tooltip).toContain("1 出错");
     expect(oneErrZh.tooltip).not.toContain("需人工");
 
     const twoErrZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1, errPipe2] }, null, "zh-CN", FIXED_NOW_MS);
-    expect(twoErrZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(twoErrZh).toMatchObject({ text: "OwlGate · 未托管 · 23:00 开始", tone: "neutral" });
     expect(twoErrZh.tooltip).toContain("2 出错");
 
     const twoErrEn = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1, errPipe2] }, null, "en", FIXED_NOW_MS);
-    expect(twoErrEn).toMatchObject({ text: "OwlGate · Online · next 23:00", tone: "neutral" });
+    expect(twoErrEn).toMatchObject({ text: "OwlGate · Not delegated · from 23:00", tone: "neutral" });
     expect(twoErrEn.tooltip).toContain("2 error");
 
     const mixedZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [humanPipe, errPipe1] }, null, "zh-CN", FIXED_NOW_MS);

@@ -277,7 +277,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     await h.flush(12);
     expect(h.pluginStore.get("panel.snapshot")).toBeNull();
 
-    const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+    const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
     h.press(pauseBtn);
     await h.flush(12);
     expect(h.pluginStore.get("panel.snapshot")).toBeNull();
@@ -514,10 +514,10 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     });
     cleanups.push(() => h.dispose());
 
-    // Frame 0 must NOT render frozen v3.1.0 or green "运行中"
+    // Frame 0 must NOT render frozen v3.1.0 or green "正常"
     const frame0 = collectText(h.Panel());
     expect(frame0).not.toContain("v3.1.0");
-    expect(frame0).not.toContain("运行中");
+    expect(frame0).not.toContain("正常");
 
     h.setup();
     await h.flush(12);
@@ -577,9 +577,9 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     });
     cleanups.push(() => hInit.dispose());
 
-    // Frame 0 renders display-only stale state (never live green "运行中")
+    // Frame 0 renders display-only stale state (never live green "正常")
     expect(collectText(hInit.Panel())).toContain("缓存");
-    expect(collectText(hInit.Panel())).not.toContain("运行中");
+    expect(collectText(hInit.Panel())).not.toContain("正常");
 
     hInit.setup();
     await hInit.flush(12);
@@ -588,12 +588,12 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     expect(initLiveCalls).toBe(1);
     expect(resolveInitLive).not.toBeNull();
     expect(collectText(hInit.Panel())).toContain("同步中");
-    expect(collectText(hInit.Panel())).not.toContain("运行中");
+    expect(collectText(hInit.Panel())).not.toContain("正常");
 
-    // Once live refresh resolves, persistPruned is cleared and panel transitions to green "运行中"
+    // Once live refresh resolves, persistPruned is cleared and panel transitions to green "正常"
     resolveInitLive!(liveFullSnap);
     await hInit.flush(12);
-    expect(collectText(hInit.Panel())).toContain("运行中");
+    expect(collectText(hInit.Panel())).toContain("正常");
     expect((hInit.pluginStore.get("panel.snapshot") as V1PanelSnapshot).persistPruned).toBe(true);
 
     // (b) switchHost hitting a 10s-old pruned Worker hydrated cache also triggers live refresh and is not rendered as live
@@ -616,7 +616,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     cleanups.push(() => hSwitch.dispose());
     hSwitch.setup();
     await hSwitch.flush(12);
-    expect(collectText(hSwitch.Panel())).toContain("运行中");
+    expect(collectText(hSwitch.Panel())).toContain("正常");
 
     pickHostRow(hSwitch, "Gcp");
     await hSwitch.flush(12);
@@ -624,11 +624,11 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     expect(switchLiveCalls).toBe(1);
     expect(resolveSwitchLive).not.toBeNull();
     expect(collectText(hSwitch.Panel())).toContain("同步中");
-    expect(collectText(hSwitch.Panel())).not.toContain("运行中");
+    expect(collectText(hSwitch.Panel())).not.toContain("正常");
 
     resolveSwitchLive!(liveFullSnap);
     await hSwitch.flush(12);
-    expect(collectText(hSwitch.Panel())).toContain("运行中");
+    expect(collectText(hSwitch.Panel())).toContain("正常");
   });
 
   it("marks aged (>=45s) in-memory warm cache as stale on switchHost and queries Worker cachedOnly to adopt fresher Worker memory snapshot", async () => {
@@ -705,7 +705,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     expect(gcpCachedOnlyCalls).toBe(1);
     expect(gcpLiveCalls).toBe(0);
     const text = collectText(h.Panel());
-    expect(text).toContain("运行中");
+    expect(text).toContain("正常");
     expect(text).toContain(`v${PLUGIN_VERSION}`);
     expect(text).not.toContain("CLI 3.1.0");
   });

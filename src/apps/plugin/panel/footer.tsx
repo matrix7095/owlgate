@@ -34,9 +34,11 @@ function leaseLimits({ snap }: HostView): LeaseLimits {
   const isRepoOff = isRepoDelegationOff(), isGlobalOff = snap?.globalPolicy?.delegation?.enabled === false;
   return { isRepoOff, isGlobalOff, isOff: isGlobalOff && (isRepoOff || !curRepo()) };
 }
+const DEFAULT_MAX_DECISIONS = 5;
 /** For how long, and where, the agents may decide alone. */
-function LeaseDrawer({ view: { locale, isBusy, pending }, limits: { isRepoOff, isGlobalOff, isOff }, hasSaveBar }: { readonly view: HostView; readonly limits: LeaseLimits; readonly hasSaveBar: boolean }) {
+function LeaseDrawer({ view: { snap, locale, isBusy, pending }, limits: { isRepoOff, isGlobalOff, isOff }, hasSaveBar }: { readonly view: HostView; readonly limits: LeaseLimits; readonly hasSaveBar: boolean }) {
   const lo = { locale }, { preset, scope } = read(leaseDrawerAtom), canUseRepo = Boolean(curRepo()) && !isRepoOff, close = () => patchLeaseDrawer({ isOpen: false });
+  const { delegation } = (scope === "repo" && canUseRepo ? snap?.policy : snap?.globalPolicy) ?? {}, max = String(delegation?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS);
   return (
     <Box {...CARD}>
       <SplitRow>
@@ -48,7 +50,7 @@ function LeaseDrawer({ view: { locale, isBusy, pending }, limits: { isRepoOff, i
         { id: "repo", label: m.delegation_scope_repo({}, lo), active: scope === "repo" && canUseRepo, disabled: isBusy || !canUseRepo, onPress: () => patchLeaseDrawer({ scope: "repo" }) },
         { id: "global", label: m.delegation_scope_global({}, lo), active: scope === "global" || !canUseRepo, disabled: isBusy || isGlobalOff, onPress: () => patchLeaseDrawer({ scope: "global" }) },
       ]} />
-      <Muted>{isRepoOff && !isGlobalOff ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({}, lo)}</Muted>
+      <Muted>{isRepoOff && !isGlobalOff ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({ max }, lo)}</Muted>
       <HRow>
         <Btn {...accentIf(!hasSaveBar)} disabled={isBusy || isOff} onPress={() => void grantLease()}>{pending === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}</Btn>
         <Btn v="outline" disabled={isBusy} onPress={close}>{m.common_cancel({}, lo)}</Btn>
@@ -77,11 +79,11 @@ function Versions({ view: { snap, locale, hostId, cli, isBusy, pending }, diagno
   return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}</HRow>;
 }
 
-function PresenceButton({ view: { snap, locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {
-  const lo = { locale }, hasLease = Boolean(snap?.delegation?.activeLease), { isOpen } = read(leaseDrawerAtom);
+function PresenceButton({ view: { locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {
+  const lo = { locale }, { isOpen } = read(leaseDrawerAtom);
   if (isResting) {
-    const label = pending === "revoke-lease" ? m.delegation_footer_revoking : hasLease ? m.delegation_footer_revoke : m.delegation_footer_go_online;
-    return <Btn {...accentIf(canAccent)} tip={hasLease ? m.delegation_footer_revoke_tip({}, lo) : m.delegation_footer_go_online_tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
+    const label = pending === "revoke-lease" ? m.delegation_footer_revoking : m.delegation_footer_revoke;
+    return <Btn {...accentIf(canAccent)} tip={m.delegation_footer_revoke_tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
   }
   const toggle = () => {
     closeReviewDrawer();

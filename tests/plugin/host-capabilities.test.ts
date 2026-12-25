@@ -272,7 +272,7 @@ describe("host-capabilities pure helpers", () => {
     ).toMatchObject({
       text: m.statusbar_delegated_rem({ rem: "2h30m" }, { locale: "zh-CN" }),
       tone: "success",
-      tooltip: expect.stringContaining("租约剩余 4/5 次"),
+      tooltip: expect.stringContaining("还能替你定 4/5 件"),
     });
 
     expect(
@@ -284,7 +284,7 @@ describe("host-capabilities pure helpers", () => {
     ).toMatchObject({ text: "OwlGate · Delegated", tone: "success" });
 
     expect(deriveStatusBarUpdate(makeSnap())).toMatchObject({
-      text: "OwlGate · Online",
+      text: "OwlGate · Not delegated",
       tone: "neutral",
     });
   });
@@ -333,7 +333,7 @@ describe("worker Host API 1.10 integrations", () => {
 
       const statusCalls = () => mock.hostCalls.filter((c) => c.method === "statusBar.update");
       expect(statusCalls().length).toBeGreaterThanOrEqual(1);
-      expect(statusCalls().at(-1)?.params).toMatchObject({ id: "owlgate", text: "OwlGate · Online", tone: "neutral" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ id: "owlgate", text: "OwlGate · Not delegated", tone: "neutral" });
 
       const countBefore = statusCalls().length;
       await mock.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: tmpDir, force: true });
@@ -918,7 +918,7 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
       expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({
-        text: "OwlGate · Online",
+        text: "OwlGate · Not delegated",
         tone: "neutral",
         tooltip: expect.stringContaining("1 running"),
       });
@@ -932,7 +932,7 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(3_000);
       expect(runRemote).toHaveBeenCalledTimes(2);
       const idleSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
-      expect(idleSb).toMatchObject({ text: "OwlGate · Online", tone: "neutral" });
+      expect(idleSb).toMatchObject({ text: "OwlGate · Not delegated", tone: "neutral" });
       expect(String(idleSb?.["tooltip"] ?? "")).not.toContain("Gates:");
 
       await vi.advanceTimersByTimeAsync(6_000);

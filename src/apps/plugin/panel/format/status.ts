@@ -3,10 +3,15 @@ import { resolveBlockerCounts } from "../../../../kernel/pipeline/blockers.js";
 import { resolvePipelineAttentionVerdict } from "../../../../kernel/pipeline/attention.js";
 import { type FindingView, type PipelineGroupState, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreePipelineView } from "../../../../kernel/pipeline/types.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../../i18n/index.js";
+import type { PolicySavePatch } from "../../views/policy.js";
 import { formatDurationCompact, formatTokensCompact } from "./values.js";
 
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
-export interface NoticeView { readonly tone: Tone; readonly title?: string; readonly text: string }
+export interface NoticeView {
+  readonly tone: Tone; readonly title?: string; readonly text: string;
+  /** Settings that the last click dropped, and the change that brings them back. */
+  readonly undo?: { readonly hostId: string; readonly scopeKey: string; readonly patch: PolicySavePatch };
+}
 type Message = (params: Record<string, never>, options: { readonly locale: SupportedLocale }) => string;
 
 const VERDICTS: Readonly<Record<StepVerdict, readonly [Tone, Message]>> = {

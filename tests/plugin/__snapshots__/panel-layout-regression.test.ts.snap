@@ -9,7 +9,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "运行中"
+            Text[tone="success" weight="medium"] "正常"
       Box
         Row
           Box
@@ -199,7 +199,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Switch[checked label="允许本仓库托管"]
               Box
                 Text[muted] "继承全局"
-            Text[muted] "时段与脚本继承全局设置；关闭后本仓库所有决策转人工。L2 红线永不托管。"
+            Text[muted] "时段与脚本继承全局设置；关闭后本仓库所有决策都等你。高风险改动一直都等你。"
         Separator
         Collapsible[title="额度保底"]
           Stack
@@ -311,7 +311,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
-          IconButton[tone="neutral" variant="ghost" label="暂停派发"]"
+          IconButton[tone="neutral" variant="ghost" label="暂停审查"]"
 `;
 
 exports[`Orca 1.4.304 declarative layout regression — interactive click-through (R-21) > matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22) > settings_system_en 1`] = `
@@ -323,7 +323,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "Active"
+            Text[tone="success" weight="medium"] "Ready"
       Box
         Row
           Box
@@ -513,7 +513,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
-          IconButton[tone="neutral" variant="ghost" label="Pause dispatch"]"
+          IconButton[tone="neutral" variant="ghost" label="Pause reviews"]"
 `;
 
 exports[`Orca 1.4.304 declarative layout regression — interactive click-through (R-21) > matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22) > timeline_host_en 1`] = `
@@ -525,7 +525,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "Active"
+            Text[tone="success" weight="medium"] "Ready"
       Box
         Row
           Box
@@ -632,7 +632,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
-          IconButton[tone="neutral" variant="ghost" label="Pause dispatch"]"
+          IconButton[tone="neutral" variant="ghost" label="Pause reviews"]"
 `;
 
 exports[`Orca 1.4.304 declarative layout regression — interactive click-through (R-21) > matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22) > timeline_project 1`] = `
@@ -644,7 +644,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "运行中"
+            Text[tone="success" weight="medium"] "正常"
       Box
         Row
           Box
@@ -656,7 +656,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box[background="muted" radius="md" columns=3]
         Button[tone="neutral" variant="ghost"] "worktree"
         Button[tone="accent" variant="solid"] "项目"
-        Button[tone="neutral" variant="ghost"] "机器"
+        Button[tone="neutral" variant="ghost"] "主机"
       Stack
         Stack
           Row
@@ -788,7 +788,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
-          IconButton[tone="neutral" variant="ghost" label="暂停派发"]"
+          IconButton[tone="neutral" variant="ghost" label="暂停审查"]"
 `;
 
 exports[`Orca 1.4.304 declarative layout regression — interactive click-through (R-21) > matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22) > timeline_worktree 1`] = `
@@ -800,7 +800,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "运行中"
+            Text[tone="success" weight="medium"] "正常"
       Box
         Row
           Box
@@ -812,7 +812,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box[background="muted" radius="md" columns=3]
         Button[tone="accent" variant="solid"] "worktree"
         Button[tone="neutral" variant="ghost"] "项目"
-        Button[tone="neutral" variant="ghost"] "机器"
+        Button[tone="neutral" variant="ghost"] "主机"
       Stack
         Stack
           Row
@@ -937,7 +937,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
-          IconButton[tone="neutral" variant="ghost" label="暂停派发"]"
+          IconButton[tone="neutral" variant="ghost" label="暂停审查"]"
 `;
 
 exports[`Orca 1.4.304 declarative layout regression — interactive click-through (R-21) > matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22) > timeline_worktree_empty_en 1`] = `
@@ -949,7 +949,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
-            Text[tone="success" weight="medium"] "Active"
+            Text[tone="success" weight="medium"] "Ready"
       Box
         Row
           Box
@@ -1003,5 +1003,5 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
-          IconButton[tone="neutral" variant="ghost" label="Pause dispatch"]"
+          IconButton[tone="neutral" variant="ghost" label="Pause reviews"]"
 `;

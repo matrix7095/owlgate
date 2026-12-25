@@ -236,7 +236,7 @@ function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void
 }
 
 function selectTimelineScope(tree: unknown, scope: "worktree" | "project" | "host"): void {
-  const label = scope === "project" ? "项目" : scope === "host" ? "机器" : "worktree";
+  const label = scope === "project" ? "项目" : scope === "host" ? "主机" : "worktree";
   const btn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === label)[0]!;
   (btn.props["onPress"] as () => void)();
 }
@@ -1039,12 +1039,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "v1.delegation.grantLease": (payload) => {
         presenceCalls.push(payload);
         currentSnap = { ...currentSnap, presence: "resting" };
-        return { ok: true, message: "已签发托管租约", snapshot: currentSnap };
+        return { ok: true, message: "已开始托管", snapshot: currentSnap };
       },
       "v1.delegation.revokeLease": (payload) => {
         presenceCalls.push(payload);
         currentSnap = { ...currentSnap, presence: "online" };
-        return { ok: true, message: "已撤销托管租约，切回在线模式", snapshot: currentSnap };
+        return { ok: true, message: "已结束托管", snapshot: currentSnap };
       },
       "v1.pause.set": (payload) => {
         pauseCalls.push(payload);
@@ -1132,13 +1132,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const emptyTree = Panel();
     const scopeBtns = findNodes(
       emptyTree,
-      (n) => n.type === "Button" && ["worktree", "项目", "机器"].includes(collectText(n)),
+      (n) => n.type === "Button" && ["worktree", "项目", "主机"].includes(collectText(n)),
     );
-    expect(scopeBtns.map((b) => collectText(b))).toEqual(["worktree", "项目", "机器"]);
+    expect(scopeBtns.map((b) => collectText(b))).toEqual(["worktree", "项目", "主机"]);
     const emptyText = collectText(emptyTree);
     expect(emptyText).toContain("还没有门禁记录");
     expect(emptyText).toContain("无记录");
-    expect(emptyText).toContain("运行中");
+    expect(emptyText).toContain("正常");
     expect(
       findNodes(
         emptyTree,
@@ -1313,7 +1313,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((sentPatch["review"] as Record<string, unknown>)?.["max_rounds"]).toBeUndefined();
     expect((sentPatch["roles"] as Record<string, unknown>)?.["reviewer"]).toBeUndefined();
 
-    const pauseBtn = findNodes(Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0];
+    const pauseBtn = findNodes(Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0];
     await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
@@ -1340,7 +1340,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const presenceBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "托管")[0];
     expect(presenceBtn).toBeDefined();
     await (presenceBtn!.props["onPress"] as () => Promise<void>)();
-    const grantBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0];
+    const grantBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0];
     expect(grantBtn).toBeDefined();
     await (grantBtn!.props["onPress"] as () => Promise<void>)();
     expect(presenceCalls[0]).toEqual(expect.objectContaining({ hostId: "local", scopeType: "repo", forDuration: "4h" }));
@@ -1488,7 +1488,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(midText).not.toContain("已离线");
     expect(midText).not.toContain("重试");
     expect(findNodes(midTree, (n) => n.type === "Callout")).toHaveLength(0);
-    expect(midText).not.toContain("运行中");
+    expect(midText).not.toContain("正常");
 
     resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
     await Promise.resolve();
@@ -2149,7 +2149,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(hInit.Panel())).toContain("同步中");
     resolveInitLive!(gcpSnap);
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
-    expect(collectText(hInit.Panel())).toContain("运行中");
+    expect(collectText(hInit.Panel())).toContain("正常");
   });
 
   it("targets roles.<role> and cross_family.<role> independently for restore/promote on local and paired hosts (F1 regression)", async () => {
@@ -2606,7 +2606,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flushMicrotasks();
       expect(worker1.liveRepoRequests[0]).toBe("/B");
       (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-      (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+      (findNodes(hFirstOpen.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
       await flushMicrotasks();
       expect(firstOpenPresencePayloads[0]?.["repoRoot"]).toBe("/B");
 
@@ -2662,7 +2662,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(releaseHitLive).not.toBeNull();
       releaseHitLive!();
       await flushMicrotasks();
-      expect(collectText(hHit.Panel())).toContain("运行中");
+      expect(collectText(hHit.Panel())).toContain("正常");
       expect(workerHit.liveRepoRequests).toEqual(["/B"]);
 
       workerHit.liveRepoRequests.length = 0;
@@ -2675,7 +2675,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       hWarmReopen.setup({ subscriptions: [] });
       await flushMicrotasks();
-      expect(collectText(hWarmReopen.Panel())).toContain("运行中");
+      expect(collectText(hWarmReopen.Panel())).toContain("正常");
       expect(workerHit.liveRepoRequests).toEqual([]);
 
       const wSeedA2 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
@@ -3089,13 +3089,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const restBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (restBtn.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("签发托管租约");
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+    expect(collectText(h.Panel())).toContain("开始托管");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
     presenceFail = true;
     resolvePresence!({ ok: false, error: "remote offline" });
     await flush();
     expect(presenceFail).toBe(true);
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("正常");
     expect(collectText(h.Panel())).toContain("remote offline");
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "取消")[0]!.props["onPress"] as () => void)();
 
@@ -3289,11 +3289,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hDoubleToggle.setup({ subscriptions: [] });
       await flush();
       (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-      expect(collectText(hDoubleToggle.Panel())).toContain("签发托管租约");
-      (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+      expect(collectText(hDoubleToggle.Panel())).toContain("开始托管");
+      (findNodes(hDoubleToggle.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
       presenceResolvers[0]!({ ok: false, error: "err1" });
       await flush();
-      expect(collectText(hDoubleToggle.Panel())).toContain("运行中");
+      expect(collectText(hDoubleToggle.Panel())).toContain("正常");
       expect(collectText(hDoubleToggle.Panel())).toContain("err1");
       expect(collectText(hDoubleToggle.Panel())).not.toContain("托管中");
 
@@ -4095,11 +4095,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(gcpAfterPushText).toContain("feat/gcp-post-push");
     expect(gcpAfterPushText).toContain("托管中");
 
-    (findNodes(h.Panel(), (n) => n.type === "Button" && (collectText(n) === "撤销租约" || collectText(n) === "切回在线"))[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "结束托管")[0]!.props["onPress"] as () => void)();
     selectHost("local");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
 
     presenceDeferredByHost.get("local")!.shift()!({
       ok: true,
@@ -4120,11 +4120,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(liveSnapCalls).toHaveLength(0);
     expect(collectText(h.Panel())).toContain("托管中");
 
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))[0]!.props["onPress"] as () => void)();
-    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停审查"))[0]!.props["onPress"] as () => void)();
+    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("继续审查"))).toHaveLength(1);
     selectHost("local");
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停审查"))[0]!.props["onPress"] as () => void)();
     pauseDeferredByHost.get("local")!.shift()!({
       ok: true,
       snapshot: { ...localSnap, presence: "resting", paused: true },
@@ -4134,15 +4134,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       error: "gcp pause failed",
     });
     await flush();
-    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
+    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("继续审查"))).toHaveLength(1);
 
     liveSnapCalls.length = 0;
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
-    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))).toHaveLength(1);
+    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停审查"))).toHaveLength(1);
 
-    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停派发"))[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("暂停审查"))[0]!.props["onPress"] as () => void)();
     selectHost("local");
     await flush();
     pauseDeferredByHost.get("env:Gcp")!.shift()!({
@@ -4152,7 +4152,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     selectHost("env:Gcp");
     await flush();
-    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("恢复派发"))).toHaveLength(1);
+    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && String(n.props["tooltip"] ?? "").includes("继续审查"))).toHaveLength(1);
   });
 
   it("handles same-host cross-project aliased worktree switch, fresh-cache cross-host hidden/alias canonicalization, push-protected double-toggle rollback, and background runHostAction cache + pendingAction isolation", async () => {
@@ -4478,12 +4478,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(h.Panel())).not.toContain("升级");
 
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
-    expect(collectText(h.Panel())).toContain("签发托管租约");
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+    expect(collectText(h.Panel())).toContain("开始托管");
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
     presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: PLUGIN_VERSION, cliUpdateAvailable: false, presence: "resting" } });
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
-    (findNodes(h.Panel(), (n) => n.type === "Button" && (collectText(n) === "撤销租约" || collectText(n) === "切回在线"))[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "结束托管")[0]!.props["onPress"] as () => void)();
     presenceResolvers[1]!({ ok: false, error: "network blip" });
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
@@ -5325,7 +5325,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const clickFooterPause = () => {
       const btn = findNodes(
         h.Panel(),
-        (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+        (n) => n.type === "IconButton" && (n.props["label"] === "暂停审查" || n.props["label"] === "继续审查"),
       )[0]!;
       (btn.props["onPress"] as () => void)();
     };
@@ -5355,12 +5355,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const pauseBtnAfterFail = findNodes(
       h.Panel(),
-      (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+      (n) => n.type === "IconButton" && (n.props["label"] === "暂停审查" || n.props["label"] === "继续审查"),
     )[0]!;
-    expect(pauseBtnAfterFail.props["label"]).toBe("暂停派发");
+    expect(pauseBtnAfterFail.props["label"]).toBe("暂停审查");
 
     clickFooterPresence();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "开始托管")[0]!.props["onPress"] as () => void)();
     expect(presenceResolvers).toHaveLength(1);
     presenceResolvers[0]!({ ok: false, error: "remote presence failed" });
     await flush();
@@ -5368,7 +5368,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     const presenceBtnAfterFail = findNodes(
       h.Panel(),
-      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "撤销租约" || collectText(n) === "切回在线"),
+      (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "结束托管"),
     )[0]!;
     expect(collectText(presenceBtnAfterFail)).toBe("托管");
 
@@ -5378,13 +5378,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     const cachedPauseBtn = findNodes(
       h.Panel(),
-      (n) => n.type === "IconButton" && (n.props["label"] === "暂停派发" || n.props["label"] === "恢复派发"),
+      (n) => n.type === "IconButton" && (n.props["label"] === "暂停审查" || n.props["label"] === "继续审查"),
     )[0]!;
     const cachedPresenceBtn = findNodes(
       h.Panel(),
       (n) => n.type === "Button" && (collectText(n) === "托管" || collectText(n) === "托管中"),
     )[0]!;
-    expect(cachedPauseBtn.props["label"]).toBe("暂停派发");
+    expect(cachedPauseBtn.props["label"]).toBe("暂停审查");
     expect(collectText(cachedPresenceBtn)).toBe("托管");
 
     selectMainTab(h.Panel(), "settings");
@@ -5394,7 +5394,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "暂停自动派发")).toHaveLength(0);
     expect(findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")).toHaveLength(0);
-    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")).toHaveLength(1);
+    expect(findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")).toHaveLength(1);
     expect(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")).toHaveLength(1);
   });
 
@@ -5546,7 +5546,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
         const pauseBtn = findNodes(
           h.Panel(),
-          (n) => n.type === "IconButton" && n.props["label"] === "暂停派发",
+          (n) => n.type === "IconButton" && n.props["label"] === "暂停审查",
         )[0]!;
         (pauseBtn.props["onPress"] as () => void)();
         await flush();
@@ -5648,7 +5648,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(h.atoms.get("activeHost")?.value).toBe("local");
       expect(collectText(h.Panel())).not.toContain("gcp-wt");
 
-      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
@@ -5706,7 +5706,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(collectText(h.Panel())).toContain("feat/env:Mini");
       expect(collectText(h.Panel())).not.toContain("feat/env:Gcp");
 
-      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
@@ -5749,7 +5749,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
-      const pauseBtn1 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn1 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn1.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
@@ -5776,7 +5776,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
 
-      const pauseBtn2 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn2 = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn2.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[1]?.["hostId"]).toBe("env:Mini");
@@ -5858,7 +5858,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await new Promise((r) => setTimeout(r, 650));
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Mini");
-      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("env:Mini");
@@ -5899,7 +5899,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(snapReqs.some((r) => r.hostId === "env:Gcp")).toBe(false);
       expect(snapReqs.some((r) => r.hostId === "local" && !r.cachedOnly)).toBe(true);
 
-      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+      const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
       (pauseBtn.props["onPress"] as () => void)();
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
@@ -5938,7 +5938,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
       expect(snapReqs.some((r) => r.hostId === "env:Gcp" && !r.cachedOnly)).toBe(true);
-      expect(collectText(h.Panel())).toContain("运行中");
+      expect(collectText(h.Panel())).toContain("正常");
     }
   });
 
@@ -6089,7 +6089,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectHost("env:Mini");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("正常");
     expect(collectText(h.Panel())).not.toContain("连接中…");
     expect(getReviewerFamilySelect().props["disabled"]).toBeFalsy();
 
@@ -6167,7 +6167,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(getMaxRoundsInput().props["value"]).toBe("12");
     saveResolvers[2]!.resolve({ ok: false, error: "remote write failed" });
     await flush();
-    expect(getMaxRoundsInput().props["value"]).toBe("9");
+    // The edit stays as an unsaved one, so the owner can save it again.
+    expect(getMaxRoundsInput().props["value"]).toBe("12");
+    expect(collectText(h.Panel())).toContain("未保存");
     expect(collectText(h.Panel())).toContain("remote write failed");
 
     (getMaxRoundsInput().props["onChange"] as (v: string) => void)("10");
@@ -6227,7 +6229,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     await flush();
     expect(collectText(h.Panel())).not.toContain("连接中…");
-    expect(collectText(h.Panel())).toContain("运行中");
+    expect(collectText(h.Panel())).toContain("正常");
     heldLiveGcpResolvers.shift()?.(mkSnap("env:Gcp", "/gcp/repoB"));
     await flush();
 
@@ -7910,7 +7912,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(frame0FreshText).toContain("缓存");
     hReopenFresh.setup({ subscriptions: [] });
     await flush();
-    expect(collectText(hReopenFresh.Panel())).toContain("运行中");
+    expect(collectText(hReopenFresh.Panel())).toContain("正常");
     expect(liveSnapCalls).toBe(0);
     expect(modelCalls).toBe(0);
 
@@ -7942,7 +7944,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     hReopenStale.setup({ subscriptions: [] });
     await flush(4);
     expect(collectText(hReopenStale.Panel())).toContain("同步中");
-    expect(collectText(hReopenStale.Panel())).not.toContain("运行中");
+    expect(collectText(hReopenStale.Panel())).not.toContain("正常");
     expect(collectText(hReopenStale.Panel())).not.toContain("连接中…");
     expect(findNodes(hReopenStale.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
     expect(liveSnapCalls).toBe(1);
@@ -8316,7 +8318,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         if (!isStale) {
           const presenceBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
           (presenceBtn.props["onPress"] as () => void)();
-          const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+          const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停审查")[0]!;
           (pauseBtn.props["onPress"] as () => void)();
           await flush(4);
         } else {

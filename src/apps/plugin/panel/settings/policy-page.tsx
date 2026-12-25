@@ -1,5 +1,6 @@
 import { Box, Button, read, Row, Separator, set, Skeleton, Stack, Text } from "orca";
 import { m } from "../../i18n/index.js";
+import { unrestorableKeys } from "../../policy/restore.js";
 import { unsetKeys } from "../flow/save-policy.js";
 import { chooseScope, openScope } from "../flow/tabs.js";
 import { GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
@@ -16,10 +17,11 @@ import { RubricsSection } from "./rubrics-section.js";
 /** How many values the project has of its own, and the way to drop them all. */
 function Overrides({ view }: { readonly view: SettingsView }) {
   const { host: { locale, isLocked }, edited: { policy, isDirty }, isSaving } = view, lo = { locale }, keys = Object.keys(policy?.fieldSources ?? {}).filter((key) => isOverridden(view, key)), hasOwn = keys.length > 0;
+  const lost = policy ? unrestorableKeys(policy, keys).join(locale === "zh-CN" ? "、" : ", ") : "";
   return (
     <SplitRow wrap>
       <Muted>{hasOwn ? m.settings_override_count({ count: String(keys.length) }, lo) : m.settings_inherit_all({}, lo)}</Muted>
-      {hasOwn ? <Button variant="ghost" tone="danger" size="xs" disabled={isLocked || isDirty || isSaving} onPress={() => void unsetKeys(keys)}>{m.settings_clear_overrides({}, lo)}</Button> : null}
+      {hasOwn ? <Button variant="ghost" tone="danger" size="xs" disabled={isLocked || isDirty || isSaving} {...(lost ? { tooltip: m.settings_clear_lost({ keys: lost }, lo) } : {})} onPress={() => void unsetKeys(keys)}>{m.settings_clear_overrides({}, lo)}</Button> : null}
     </SplitRow>
   );
 }

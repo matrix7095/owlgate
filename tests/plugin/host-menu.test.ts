@@ -101,8 +101,8 @@ describe("review drawer layout", () => {
     const drawer = () => findNodes(h.render(), (n) => n.type === "Box" && n.props["border"] === true && collectText(n).startsWith("Review diagnostics"))[0]!;
     const press = async (label: RegExp) => { h.press(findNodes(drawer(), (n) => n.type === "Button" && label.test(collectText(n)))[0]!); await h.flush(); };
     const actions: Record<string, readonly string[]> = {
-      summary: ["Copy machine summary", "Preview copy", "Browse rounds (7)"],
-      preview: ["Copy machine summary", "Back", "Browse rounds (7)"],
+      summary: ["Copy host summary", "Preview copy", "Browse rounds (7)"],
+      preview: ["Copy host summary", "Back", "Browse rounds (7)"],
       list: ["Back", "Next"],
       detail: ["Back", "Copy trace", "Select a tool status line"],
     };

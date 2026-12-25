@@ -218,7 +218,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     expect(cachedSnap.repoRoot).toBe(repoA);
     expect(listSessionsCalls).toBe(1);
     expect(statusBars.length).toBeGreaterThanOrEqual(1);
-    expect(String(statusBars.at(-1)?.["text"] ?? "")).toMatch(/^OwlGate · (?:Online|在线)/);
+    expect(String(statusBars.at(-1)?.["text"] ?? "")).toMatch(/^OwlGate · (?:Not delegated|未托管)/);
     const tip = String(statusBars.at(-1)?.["tooltip"] ?? "");
     expect(tip).toMatch(/2 (?:running|进行中)/);
     await deactivate();

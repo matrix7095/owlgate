@@ -541,10 +541,10 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       const pauseZh = (await handlers.get("v1.pause.set")!({ hostId: "local", paused: true, locale: "zh-CN" })) as { ok: boolean; message?: string };
       expect(pauseZh.ok).toBe(true);
-      expect(pauseZh.message).toBe("已暂停新的审查与 Oracle 派发");
+      expect(pauseZh.message).toBe("已暂停，不会开始新的审查和 Oracle");
       const pauseEn = (await handlers.get("v1.pause.set")!({ hostId: "local", paused: false, locale: "en" })) as { ok: boolean; message?: string };
       expect(pauseEn.ok).toBe(true);
-      expect(pauseEn.message).toBe("Resumed Reviewer & Oracle dispatch");
+      expect(pauseEn.message).toBe("Resumed. New reviews and Oracle runs can start");
 
       const localAcceptZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
@@ -1018,7 +1018,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(formatDelegationReason(view, "en")).toContain("7/10");
         expect(formatDelegationReason(view, "zh-CN")).toContain("lease-42");
         expect(formatDelegationReason(view, "zh-CN")).toContain("7/10");
-        expect(formatDelegationReason(view, "zh-CN")).toContain("租约");
+        expect(formatDelegationReason(view, "zh-CN")).toContain("托管中");
       }
 
       const partialAgent = summarizeAgentGuidanceStatus({
