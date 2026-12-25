@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.2.9
+
+### Patch Changes
+
+- 2cd9278: The source of OwlGate has a new structure. Commands, settings and the panel work as before, and nothing has to be done. Late answers of a host no longer replace newer ones, and a paired host that asks for a longer wait no longer gets a command twice.
+- a3cd890: When Orca asks to wait before the next command on a paired host, OwlGate now waits for the whole host. Before, a second way to ask could send again too early.
+
 ## 5.2.8
 
 ### Patch Changes
