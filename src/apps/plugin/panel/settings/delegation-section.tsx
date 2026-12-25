@@ -41,7 +41,7 @@ function QuietWindow({ view }: { readonly view: SettingsView }) {
   };
   return (
     <>
-      <Row gap="xs">
+      <Row gap="xs" align="start">
         <Box grow minWidth={0}>
           <Field label={windowLabel} {...(windowError ? { error: windowError } : {})}>
             <Input label={windowLabel} labelHidden value={quietWindowText} placeholder="23:00-08:30" {...(windowError ? { invalid: true } : {})} disabled={disabled} onChange={(text: string) => patchDelegation({ quietWindowText: text })} />

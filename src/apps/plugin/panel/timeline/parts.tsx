@@ -5,7 +5,7 @@ import { resolveBlockerCounts } from "../../../../kernel/pipeline/blockers.js";
 import { type FindingView, type PipelineGroupState, type PipelineStepRiskMatchView, type PipelineStepView, type PipelineTotals, type WorktreePipelineView } from "../../../../kernel/pipeline/types.js";
 import { m, type SupportedLocale } from "../../i18n/index.js";
 import { parseCompensationSummary } from "../policy/compensation.js";
-import { unconfirmedActivity } from "../format/status.js";
+import { isStopped, unconfirmedActivity } from "../format/status.js";
 import { formatDurationCompact, formatTokensCompact } from "../format/values.js";
 import { Grow, HRow, NoShrink, RelTime, Segmented, SplitRow, StateIndicator } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
@@ -57,29 +57,30 @@ export const TotalsGrid = (props: TotalsProps) => {
   );
 };
 
-export type StateCounts = Readonly<Record<"human" | "error" | "unconfirmed" | "running" | "blocked" | "pass" | "skipped", number>>;
+export type StateCounts = Readonly<Record<"human" | "error" | "unconfirmed" | "running" | "blocked" | "pass" | "skipped" | "stopped", number>>;
 function kindOf(pipeline: WorktreePipelineView): keyof StateCounts | null {
   const { state, steps } = pipeline, attention = classifyPipelineAttention(pipeline);
   if (attention === "human" || attention === "error") return attention;
   if (state === "running") return unconfirmedActivity(steps) ? "unconfirmed" : "running";
-  if (state === "pass") return steps[0]?.verdict === "skipped" ? "skipped" : "pass";
+  if (state === "pass") return steps[0]?.verdict === "skipped" ? "skipped" : steps[0] && isStopped(steps[0]) ? "stopped" : "pass";
   return state === "blocked" ? "blocked" : null;
 }
 export function countStates(pipelines: readonly WorktreePipelineView[]): StateCounts {
-  const counts = { human: 0, error: 0, unconfirmed: 0, running: 0, blocked: 0, pass: 0, skipped: 0 };
+  const counts = { human: 0, error: 0, unconfirmed: 0, running: 0, blocked: 0, pass: 0, skipped: 0, stopped: 0 };
   for (const kind of pipelines.map(kindOf)) if (kind) counts[kind] += 1;
   return counts;
 }
 /** The most urgent state of a group. */
-export function HeadlineBadge({ items, locale }: { readonly items: readonly WorktreePipelineView[]; readonly locale: SupportedLocale }) {
-  const lo = { locale }, { human, error, unconfirmed, running, blocked, pass, skipped } = countStates(items);
+export function HeadlineBadge({ t: { locale, isCurrent }, items }: { readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[] }) {
+  const lo = { locale }, { human, error, unconfirmed, running, blocked, pass, skipped, stopped } = countStates(items);
   if (human > 0) return <Badge tone="danger">{m.timeline_count_human({ count: human }, lo)}</Badge>;
   if (error > 0) return <Badge tone="danger">{m.timeline_count_error({ count: error }, lo)}</Badge>;
   if (unconfirmed > 0) return <StateIndicator tone="neutral" label={m.status_unconfirmed({}, lo)} />;
-  if (running > 0) return <StateIndicator running tone="neutral" label={m.timeline_count_running({ count: running }, lo)} />;
+  if (running > 0) return <StateIndicator running={isCurrent} tone="neutral" label={m.timeline_count_running({ count: running }, lo)} />;
   if (blocked > 0) return <Text size="xs" tone="neutral" weight="semibold">{m.timeline_count_blocked({ count: blocked }, lo)}</Text>;
   if (pass > 0) return <Text size="xs" tone="success" weight="semibold">{m.status_pass({}, lo)}</Text>;
-  return skipped > 0 ? <Text size="xs" tone="warning" weight="semibold">{m.status_skipped({}, lo)}</Text> : <Text size="xs" muted>{m.status_idle({}, lo)}</Text>;
+  if (skipped > 0) return <Text size="xs" tone="warning" weight="semibold">{m.status_skipped({}, lo)}</Text>;
+  return <Text size="xs" muted>{stopped > 0 ? m.status_not_worth({}, lo) : m.status_idle({}, lo)}</Text>;
 }
 export function AttentionFilter({ t: { locale, attentionOnly, actions }, items }: { readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[] }) {
   const count = items.filter(needsAttention).length;

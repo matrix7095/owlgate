@@ -20,8 +20,9 @@ function StateCountLine({ counts: { human, error, running, blocked, pass, skippe
   return texts.length === 0 ? null : <Row gap="xs" wrap>{texts.flatMap((text, index) => (index > 0 ? [<Text key={`sep-${index * 2 - 1}`} size="xs" muted>·</Text>, text] : [text]))}</Row>;
 }
 function summarize(items: readonly WorktreePipelineView[], locale: SupportedLocale): string {
-  const lo = { locale }, { human, error, unconfirmed, running, blocked, pass, skipped } = countStates(items), isQuiet = running + human + error + blocked === 0;
-  const whole = isQuiet && pass > 0 && pass === items.length ? m.timeline_all_pass({}, lo) : isQuiet && unconfirmed + pass === 0 && skipped > 0 ? m.status_skipped({}, lo) : "";
+  const lo = { locale }, { human, error, unconfirmed, running, blocked, pass, skipped, stopped } = countStates(items), isQuiet = running + human + error + blocked === 0;
+  const isOnly = (count: number) => isQuiet && count > 0 && count === items.length;
+  const whole = isOnly(pass) ? m.timeline_all_pass({}, lo) : isOnly(stopped) ? m.status_not_worth({}, lo) : isQuiet && unconfirmed + pass === 0 && skipped > 0 ? m.status_skipped({}, lo) : "";
   return [
     String(items.length), running > 0 ? m.timeline_count_running({ count: running }, lo) : "", unconfirmed > 0 ? m.status_unconfirmed({}, lo) : "", human > 0 ? m.timeline_count_human({ count: human }, lo) : "",
     error > 0 ? m.timeline_count_error({ count: error }, lo) : "", blocked > 0 ? m.timeline_count_blocked({ count: blocked }, lo) : "", whole,
@@ -45,7 +46,7 @@ export function HostScope({ t }: { readonly t: TimelineContext }) {
   return (
     <Stack gap="sm">
       <Stack gap="sm">
-        <ScopeHeader title={hostLabel} subtitle={m.timeline_host_subtitle({ projects: groups.length, worktrees: pipelines.length }, lo)} right={<HeadlineBadge items={pipelines} locale={locale} />} />
+        <ScopeHeader title={hostLabel} subtitle={m.timeline_host_subtitle({ projects: groups.length, worktrees: pipelines.length }, lo)} right={<HeadlineBadge t={t} items={pipelines} />} />
         <TotalsGrid totals={computeTodayTotals(pipelines)} locale={locale} />
         <StaleLine t={t} />
       </Stack>

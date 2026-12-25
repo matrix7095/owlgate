@@ -29,6 +29,8 @@ export default defineCheck({
   timeline_confirm_en: DEFAULT_SCENARIOS.timeline_confirm_en,
   timeline_owner: DEFAULT_SCENARIOS.timeline_owner,
   timeline_owner_en: DEFAULT_SCENARIOS.timeline_owner_en,
+  timeline_no_change: DEFAULT_SCENARIOS.timeline_no_change,
+  timeline_no_change_en: DEFAULT_SCENARIOS.timeline_no_change_en,
   timeline_unconfirmed: DEFAULT_SCENARIOS.timeline_unconfirmed,
   timeline_unconfirmed_en: DEFAULT_SCENARIOS.timeline_unconfirmed_en,
   timeline_question: DEFAULT_SCENARIOS.timeline_question,

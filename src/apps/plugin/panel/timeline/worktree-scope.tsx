@@ -87,8 +87,8 @@ function EmptyWorktree({ t }: Props) {
 }
 
 export function WorktreeScope({ t }: Props) {
-  const { locale, worktree: { name, branch, pipeline }, pendingDecisions } = t, shown = pipeline && pipeline.steps.length > 0 ? pipeline : null, steps = shown?.steps ?? [], cases = new Set(steps.map(({ caseId }) => caseId));
-  const state = shown ? <StateIndicator running={shown.state === "running" && !unconfirmedActivity(steps)} tone={pipelineStateTone(shown.state, steps[0])} label={pipelineStateLabel(shown.state, steps[0], locale, steps)} pillForDanger /> : <Text size="xs" muted>{m.status_idle({}, { locale })}</Text>;
+  const { locale, isCurrent, worktree: { name, branch, pipeline }, pendingDecisions } = t, shown = pipeline && pipeline.steps.length > 0 ? pipeline : null, steps = shown?.steps ?? [], cases = new Set(steps.map(({ caseId }) => caseId));
+  const state = shown ? <StateIndicator running={isCurrent && shown.state === "running" && !unconfirmedActivity(steps)} tone={pipelineStateTone(shown.state, steps[0])} label={pipelineStateLabel(shown.state, steps[0], locale, steps)} pillForDanger /> : <Text size="xs" muted>{m.status_idle({}, { locale })}</Text>;
   return (
     <Stack gap="sm">
       <Stack gap="sm">

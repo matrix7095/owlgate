@@ -52,8 +52,8 @@ function ScopeQuestion({ view: { host: { locale } } }: { readonly view: Settings
     <Box {...RESULT_BOX}>
       <Text size="xs" weight="medium">{m.settings_discard_prompt({}, lo)}</Text>
       <Row gap="xs">
-        <Btn v="solid" tone="warning" onPress={() => openScope(wanted)}>{m.settings_discard_btn({}, lo)}</Btn>
-        <Btn onPress={() => set(pendingScopeAtom, null)}>{m.common_cancel({}, lo)}</Btn>
+        <Btn v="outline" onPress={() => set(pendingScopeAtom, null)}>{m.common_cancel({}, lo)}</Btn>
+        <Btn v="outline" tone="warning" onPress={() => openScope(wanted)}>{m.settings_discard_btn({}, lo)}</Btn>
       </Row>
     </Box>
   );

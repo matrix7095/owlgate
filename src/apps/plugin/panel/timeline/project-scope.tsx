@@ -16,7 +16,7 @@ function StepPill({ step, locale }: { readonly step: PipelineStepView; readonly 
   if (tone === "neutral") return <Chip background="card" pill label={label} />;
   return tone === "success" ? <Text size="xs" weight="medium" tone="success">{label}</Text> : <Badge tone={tone}>{label}</Badge>;
 }
-function WorktreeRow({ t: { locale, localePref, worktree, actions }, pipeline }: { readonly t: TimelineContext; readonly pipeline: WorktreePipelineView }) {
+function WorktreeRow({ t: { locale, localePref, isCurrent, worktree, actions }, pipeline }: { readonly t: TimelineContext; readonly pipeline: WorktreePipelineView }) {
   const lo = { locale }, { worktreePath, state, steps, findings, totals, updatedAt } = pipeline, isShown = Boolean(worktree.key) && normalizeWorktreePath(worktreePath) === worktree.key, tone = pipelineStateTone(state, steps[0]), branch = shortBranchLabel(pipeline.branch);
   return (
     <ListItem current={isShown} onPress={() => actions.selectWorktree(worktreePath)}>
@@ -33,7 +33,7 @@ function WorktreeRow({ t: { locale, localePref, worktree, actions }, pipeline }:
           <NoShrink><RelTime at={updatedAt} locale={locale} localePref={localePref} /></NoShrink>
         </SplitRow>
         <HRow wrap>
-          <StateIndicator running={state === "running" && !unconfirmedActivity(steps)} tone={tone} label={pipelineStateLabel(state, steps[0], locale, steps)} pillForDanger />
+          <StateIndicator running={isCurrent && state === "running" && !unconfirmedActivity(steps)} tone={tone} label={pipelineStateLabel(state, steps[0], locale, steps)} pillForDanger />
           {steps.length > 0 ? <Text size="xs" muted>·</Text> : null}
           {steps.slice(0, 4).map((step, index) => <StepPill key={index} step={step} locale={locale} />)}
         </HRow>
@@ -49,7 +49,7 @@ export function ProjectScope({ t }: { readonly t: TimelineContext }) {
   return (
     <Stack gap="sm">
       <Stack gap="sm">
-        <ScopeHeader title={name} subtitle={m.timeline_project_subtitle({ count: items.length }, lo)} right={<HeadlineBadge items={items} locale={locale} />} />
+        <ScopeHeader title={name} subtitle={m.timeline_project_subtitle({ count: items.length }, lo)} right={<HeadlineBadge t={t} items={items} />} />
         <TotalsGrid totals={computeTodayTotals(items)} locale={locale} />
         <StaleLine t={t} />
       </Stack>
