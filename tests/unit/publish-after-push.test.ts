@@ -43,7 +43,7 @@ describe("which push gets its status by itself", () => {
     }
   });
 
-  it("is none for another repository, an unknown target, a tag, a worker or an unreviewed commit", async () => {
+  it("is none for another repository, an unknown target, a tag or a worker", async () => {
     const { p } = await reviewed();
     expect(await push(p, ["origin", FORK])).toEqual([]); // remote.origin.pushurl
     expect(await push(p, ["fork", HTTPS])).toEqual([]);
@@ -52,6 +52,10 @@ describe("which push gets its status by itself", () => {
     expect(await push(p, ["origin", HTTPS], { stdinText: "" })).toEqual([]);
     expect(await push(p, ["origin", HTTPS], { ref: "refs/tags/v1" })).toEqual([]);
     expect(await push(p, ["origin", HTTPS], { env: { OWLGATE_ACTIVE: "1" } })).toEqual([]);
+  });
+
+  it("is none for an unreviewed or a skipped commit", async () => {
+    const { p } = await reviewed();
     p.commit({ "src/a.ts": "changed again\n" });
     expect(await push(p, ["origin", HTTPS])).toEqual([]);
     expect(await p.run(["review", "--skip", "--reason", "the owner said so"])).toMatchObject({ exit: 0 });

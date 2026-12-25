@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { remoteIdentity, resolveHeadSha, resolveOriginUrl, runGit } from "../../adapters/git/index.js";
+import { remoteIdentity, resolveDefaultGitTimeoutMs, resolveHeadSha, resolveOriginUrl, runGit } from "../../adapters/git/index.js";
 import type { ForgePort } from "../../ports/forge.js";
 import { openDesk } from "../desk.js";
 import { resolveForgeSafe } from "../publish.js";
@@ -27,7 +27,7 @@ export function findPushedReview(repoRoot: string, { ref, targetHeadSha }: PushT
 
 const hashUrl = (url: string | null): string => createHash("sha256").update(url ?? "").digest("hex");
 function readRemoteRef(repoRoot: string, ref: string, timeoutMs: number): string | null {
-  try { return runGit(repoRoot, ["ls-remote", "origin", ref], undefined, timeoutMs).split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? null; } catch { return null; }
+  try { return runGit(repoRoot, ["ls-remote", "origin", ref], undefined, Math.min(timeoutMs, resolveDefaultGitTimeoutMs())).split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? null; } catch { return null; }
 }
 
 /** Waits until the remote branch is at the pushed commit, then publishes its PASS once, as `owlgate review --sync-only` does. A push that failed never gets there. */
