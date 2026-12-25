@@ -1,4 +1,4 @@
-import { Badge, Box, Button, env, IconButton, RelativeTime, Row, Spinner, Text, type IconName, type OrcaNode, type OrcaTextNode } from "orca";
+import { Badge, Box, Button, env, IconButton, RelativeTime, Row, Spinner, Tab, Tabs, Text, type IconName, type OrcaNode, type OrcaTextNode } from "orca";
 import { formatRelativeTimeCompact, shouldUseNativeRelativeTime, type LocalePreference, type SupportedLocale } from "../../i18n/index.js";
 import type { Tone } from "../format/status.js";
 
@@ -34,6 +34,15 @@ export const StateIndicator = ({ running, tone, label, pillForDanger }: { readon
   return pillForDanger && tone === "danger" ? <Badge tone="danger">{label}</Badge> : <Text size="xs" weight="semibold" tone={tone}>{label}</Text>;
 };
 
+interface PageTabsProps<Id extends string> { readonly label: string; readonly value: Id; readonly tabs: readonly (readonly [Id, string])[]; readonly onChange: (id: Id) => void; readonly children: OrcaNode }
+/** Tabs that change the page below. The keyboard and screen readers know them, and the accent color stays for actions. */
+export const PageTabs = <Id extends string>({ label, value, tabs, onChange, children }: PageTabsProps<Id>) => (
+  <Tabs label={label} value={value} onChange={(id) => onChange(id as Id)}>
+    {tabs.map(([id, name]) => <Tab key={id} value={id} label={name}>{id === value ? children : null}</Tab>)}
+  </Tabs>
+);
+
+/** A choice between values. */
 export interface Segment { readonly id: string; readonly label: string; readonly active: boolean; readonly disabled?: boolean; readonly onPress: () => void }
 export const Segmented = ({ columns = 2, items }: { readonly columns?: 1 | 2 | 3 | 4; readonly items: readonly Segment[] }) => (
   <Box columns={columns} gap="xs" padding="xs" radius="md" background="muted">

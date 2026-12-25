@@ -1,7 +1,7 @@
 import { Button, Separator, Skeleton, Stack, Text } from "orca";
 import type { DelegationDecisionRecord } from "../../../../ports/store.js";
 import { m } from "../../i18n/index.js";
-import { HRow, Segmented } from "../ui/layout.js";
+import { HRow, PageTabs } from "../ui/layout.js";
 import type { TimelineContext, TimelineProps } from "./context.js";
 import { HostScope } from "./host-scope.js";
 import { ProjectScope } from "./project-scope.js";
@@ -40,10 +40,11 @@ export function TimelineView(props: TimelineProps) {
   const t: TimelineContext = { ...props, snap, worktree: locateWorktree(snap, hostId, hostLabel, activeWt, selectedWorktreePath), isCurrent: snap.hostId === hostId && !isStale && !snap.hostError && !snap.cliMissing, pendingDecisions, decisionOf: (caseId) => decisions.get(caseId) };
   const labels = [["worktree", m.scope_worktree({}, lo)], ["project", m.scope_project({}, lo)], ["host", m.scope_host({}, lo)]] as const;
   return (
-    <Stack gap="sm">
-      <Segmented columns={3} items={labels.map(([id, label]) => ({ id, label, active: scope === id, onPress: () => actions.changeScope(id) }))} />
-      <ReturnButtons {...t} />
-      {scope === "project" ? <ProjectScope t={t} /> : scope === "host" ? <HostScope t={t} /> : <WorktreeScope t={t} />}
-    </Stack>
+    <PageTabs label={m.scope_tabs({}, lo)} value={scope} tabs={labels} onChange={(id) => actions.changeScope(id)}>
+      <Stack gap="sm">
+        <ReturnButtons {...t} />
+        {scope === "project" ? <ProjectScope t={t} /> : scope === "host" ? <HostScope t={t} /> : <WorktreeScope t={t} />}
+      </Stack>
+    </PageTabs>
   );
 }

@@ -24,7 +24,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { README_VIEWS, SHOWCASE_NAMES } from "./views.mjs";
+import { NARROW_VIEWS, README_VIEWS, SHOWCASE_NAMES } from "./views.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -36,6 +36,8 @@ const OUT = join(ROOT, ".panel-check");
 const NOW = "2026-03-10T06:30:00Z";
 const THEMES = ["dark", "light"];
 const WIDTH = 480;
+// The narrowest panel that the design system promises. The theme changes no layout, so one is enough.
+const NARROW_WIDTH = 360;
 // A pixel counts as changed past pixelmatch's colour threshold; anti-aliased edges are ignored.
 // Shots from the same runner are identical, so a shot fails once more than a few pixels change:
 // even a one-letter edit changes dozens.
@@ -277,6 +279,7 @@ async function main() {
   const trees = new Map(renderTrees(jobs).map((r) => [r.id, r.id.startsWith("readme:") ? rename(r.tree) : r.tree]));
   const shots = [
     ...names.flatMap((n) => THEMES.map((theme) => ({ tree: n, theme, width: WIDTH, scale: 1, file: `tests/visual/panel/${n}.${theme}.png` }))),
+    ...names.filter((n) => NARROW_VIEWS.includes(n.replace(/_en$/, ""))).map((n) => ({ tree: n, theme: "dark", width: NARROW_WIDTH, scale: 1, file: `tests/visual/panel/${n}.narrow.png` })),
     ...readme.map((v) => ({ tree: `readme:${v.out}`, theme: "dark", width: WIDTH, scale: 2, file: v.out })),
   ];
   console.log(`Taking ${shots.length} shots ...`);

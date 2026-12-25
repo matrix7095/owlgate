@@ -23,7 +23,7 @@ const button = (tree: unknown, label: RegExp): VNode => {
 const spinners = (tree: unknown) => findNodes(tree, (n) => n.type === "Spinner");
 
 describe("a push only reminds, so the panel does not promise a review", () => {
-  it.each([["timeline_worktree_empty", "现在送审会启动审查"], ["timeline_worktree_empty_en", "A review now would run"]])("%s", async (name, expected) => {
+  it.each([["timeline_worktree_empty", "现在送审会由 Codex · gpt-6.2-astra 审查"], ["timeline_worktree_empty_en", "A review now would run on Codex · gpt-6.2-astra"]])("%s", async (name, expected) => {
     const text = collectText((await show(scenarios[name]!)).render(name));
     expect(text).toContain(expected);
     expect(text).not.toMatch(/下次 push|next push/i);

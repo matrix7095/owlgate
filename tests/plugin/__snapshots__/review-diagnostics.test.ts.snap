@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`review diagnostics > uses a bare version label, the existing scope, and a separate copy action 1`] = `
+exports[`review diagnostics > has a button of its own, the existing scope, and a separate copy action 1`] = `
 "Box
   Box
     Row
@@ -17,51 +17,72 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
-    Stack
-      Box[background="muted" radius="md" columns=3]
-        Button[tone="accent" variant="solid"] "Worktree"
-        Button[tone="neutral" variant="ghost"] "Project"
-        Button[tone="neutral" variant="ghost"] "Host"
-      Stack
-        Stack
-          Row
-            Box
-              Row
-                Box
-                  Text[weight="semibold" truncate] "ratfish"
-                Box
-                  Text[muted truncate] "fix/panel-host-cache"
-            Box
-              Row
-                Spinner[label="Running"]
-                Text[tone="neutral" weight="semibold"] "Running"
-          Row
-            Box
-              Stack
-                Text[muted] "Time"
-                Text[weight="semibold" truncate] "13m49s"
-            Box
-              Stack
-                Text[muted] "Tokens"
-                Text[weight="semibold" truncate] "7.6M tok"
-            Box
-              Stack
-                Text[muted] "Issues"
-                Row
-                  Box
-                    Text[weight="semibold"] "2 left ·"
-                  Box
-                    Text[tone="success" weight="semibold" truncate] "1 fixed"
-          Row
-            Text[muted] "Diff"
-            Text[muted] "Uncommitted · 12 file(s) ·"
-            Text[tone="success" weight="semibold"] "+4,889"
-            Text[tone="danger" weight="semibold"] "-1,659"
-        Separator
+    Tabs[label="View"]
+      Tab[label="Worktree"]
         Stack
           Stack
-            Box[background="muted" border radius="sm"]
-              List[label="Step Review R3"]
+            Stack
+              Row
+                Box
+                  Row
+                    Box
+                      Text[weight="semibold" truncate] "ratfish"
+                    Box
+                      Text[muted truncate] "fix/panel-host-cache"
+                Box
+                  Row
+                    Spinner[label="Running"]
+                    Text[tone="neutral" weight="semibold"] "Running"
+              Row
+                Box
+                  Stack
+                    Text[muted] "Time"
+                    Text[weight="semibold" truncate] "13m49s"
+                Box
+                  Stack
+                    Text[muted] "Tokens"
+                    Text[weight="semibold" truncate] "7.6M tok"
+                Box
+                  Stack
+                    Text[muted] "Issues"
+                    Row
+                      Box
+                        Text[weight="semibold"] "2 left ·"
+                      Box
+                        Text[tone="success" weight="semibold" truncate] "1 fixed"
+              Row
+                Text[muted] "Diff"
+                Text[muted] "Uncommitted · 12 file(s) ·"
+                Text[tone="success" weight="semibold"] "+4,889"
+                Text[tone="danger" weight="semibold"] "-1,659"
+            Separator
+            Stack
+              Stack
+                Box[background="muted" border radius="sm"]
+                  List[label="Step Review R3"]
+                    ListItem
+                      Stack
+                        Row
+                          Box
+                            Row
+                              Text[tone="neutral"] "●"
+                              Box
+                                Text[weight="semibold"] "▸ Review R3"
+                              Box
+                                Text[muted truncate] "Codex · gpt-6.2-astra"
+                          Box
+                            Row
+                              Spinner[label="Running"]
+                              Text[tone="neutral" weight="semibold"] "Running"
+                        Row
+                          Box
+                            Text[muted truncate] "1m12s · 300.0K · Checking 2 remaining items"
+                          Box
+                            Text[muted] "1m ago"
+                  Box
+                    Row
+                      Button[tone="neutral" variant="outline"] "Open terminal"
+              List[label="Step ratfish"]
                 ListItem
                   Stack
                     Row
@@ -69,73 +90,52 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="semibold"] "▸ Review R3"
+                            Text[weight="semibold"] "▸ Review R2"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
+                        Text[tone="neutral" weight="semibold"] "Block"
+                    Row
+                      Box
+                        Text[muted truncate] "3m12s · 1 fixed, 2 left"
+                      Box
+                        Text[muted] "6m ago"
+                ListItem
+                  Stack
+                    Row
+                      Box
                         Row
-                          Spinner[label="Running"]
-                          Text[tone="neutral" weight="semibold"] "Running"
+                          Text[tone="neutral"] "●"
+                          Box
+                            Text[weight="semibold"] "▸ Review R1"
+                          Box
+                            Text[muted truncate] "Codex · gpt-6.2-astra"
+                      Box
+                        Text[tone="neutral" weight="semibold"] "Block"
                     Row
                       Box
-                        Text[muted truncate] "1m12s · 300.0K · Checking 2 remaining items"
+                        Text[muted truncate] "4m49s · 5.1M · 3 issues found"
                       Box
-                        Text[muted] "1m ago"
-              Box
-                Row
-                  Button[tone="neutral" variant="outline"] "Open terminal"
-          List[label="Step ratfish"]
-            ListItem
-              Stack
-                Row
-                  Box
+                        Text[muted] "11m ago"
+                ListItem
+                  Stack
                     Row
-                      Text[tone="neutral"] "●"
                       Box
-                        Text[weight="semibold"] "▸ Review R2"
+                        Row
+                          Text[tone="success"] "●"
+                          Box
+                            Text[weight="semibold"] "▸ Plan"
+                          Box
+                            Text[muted truncate] "Claude · opus-5-5"
                       Box
-                        Text[muted truncate] "Codex · gpt-6.2-astra"
-                  Box
-                    Text[tone="neutral" weight="semibold"] "Block"
-                Row
-                  Box
-                    Text[muted truncate] "3m12s · 1 fixed, 2 left"
-                  Box
-                    Text[muted] "6m ago"
-            ListItem
-              Stack
-                Row
-                  Box
+                        Text[tone="success" weight="semibold"] "Approve"
                     Row
-                      Text[tone="neutral"] "●"
                       Box
-                        Text[weight="semibold"] "▸ Review R1"
+                        Text[muted truncate] "4m36s · 2.2M · 1 advisory watchpoint"
                       Box
-                        Text[muted truncate] "Codex · gpt-6.2-astra"
-                  Box
-                    Text[tone="neutral" weight="semibold"] "Block"
-                Row
-                  Box
-                    Text[muted truncate] "4m49s · 5.1M · 3 issues found"
-                  Box
-                    Text[muted] "11m ago"
-            ListItem
-              Stack
-                Row
-                  Box
-                    Row
-                      Text[tone="success"] "●"
-                      Box
-                        Text[weight="semibold"] "▸ Plan"
-                      Box
-                        Text[muted truncate] "Claude · opus-5-5"
-                  Box
-                    Text[tone="success" weight="semibold"] "Approve"
-                Row
-                  Box
-                    Text[muted truncate] "4m36s · 2.2M · 1 advisory watchpoint"
-                  Box
-                    Text[muted] "17m ago"
+                        Text[muted] "17m ago"
+      Tab[label="Project"]
+      Tab[label="Host"]
   Box[background="card" border radius="md"]
     Row
       Text[weight="semibold"] "Review diagnostics"
@@ -159,7 +159,8 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
       Box
         Row
           Row
-            Button[tone="accent" variant="ghost"] "v1.10.5"
+            Text[muted truncate] "v1.10.5"
+            Button[tone="accent" variant="ghost"] "Review stats"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"

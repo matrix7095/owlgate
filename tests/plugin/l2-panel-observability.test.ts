@@ -485,7 +485,7 @@ describe("Orca panel L2 observability, PolicyTestView risk preservation, and Ses
         assertValidOrcaTree(emptyTree, `l2-preview:${locale}`);
         assertDesignSystemInvariants(emptyTree, `l2-preview:${locale}`, { locale });
         const txt = collectText(emptyTree);
-        expect(txt).toContain(m.timeline_empty_preview_review_warn({}, lo));
+        expect(txt).toContain(m.timeline_empty_preview_review_warn({ reviewer: "Codex · gpt-6.2-astra" }, lo));
         expect(txt).toContain("L2-PATH-SQL");
         expect(txt).toContain("queries/orders.sql");
       } finally {

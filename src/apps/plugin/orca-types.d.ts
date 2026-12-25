@@ -110,6 +110,9 @@ declare module "orca" {
   export const Spinner: OrcaComponent<Leaf & { readonly label: string; readonly labelHidden?: boolean }>;
   export const Code: OrcaComponent<WithText & { readonly block?: boolean }>;
   export const Field: OrcaComponent<WithChildren & { readonly label: string; readonly description?: string; readonly error?: string; readonly required?: boolean }>;
+  /** Holds only `Tab`. Orca draws the children of the chosen one. */
+  export const Tabs: OrcaComponent<WithChildren & { readonly label: string; readonly value?: string; readonly defaultValue?: string; readonly onChange?: (value: string) => void }>;
+  export const Tab: OrcaComponent<WithChildren & { readonly value: string; readonly label: string; readonly icon?: IconName; readonly disabled?: boolean }>;
   export const Collapsible: OrcaComponent<WithChildren & { readonly title: string; readonly description?: string; readonly open?: boolean; readonly defaultOpen?: boolean; readonly disabled?: boolean; readonly onChange?: (open: boolean) => void }>;
   export const Callout: OrcaComponent<WithChildren & { readonly tone?: Tone; readonly title?: string; readonly icon?: IconName }>;
   export const Skeleton: OrcaComponent<Leaf & { readonly shape?: "text" | "block" | "circle"; readonly lines?: number; readonly label?: string }>;

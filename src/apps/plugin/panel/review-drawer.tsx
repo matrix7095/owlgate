@@ -6,7 +6,7 @@ import type { V1PanelSnapshot } from "../views/snapshot.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
 import { copyText } from "./flow/navigation.js";
 import { closeReviewDrawer, drawerHost, type DrawerPage, drawerPageAtom, drawerPageId, type DrawerSession, drawerSessionAtom, showDrawerPage, showRound } from "./flow/review-drawer.js";
-import { formatDurationCompact, worktreeLeafLabel } from "./format/values.js";
+import { formatDurationCompact, formatSyncTime, worktreeLeafLabel } from "./format/values.js";
 import { type ActiveWorktreeSummary, locateWorktree, ProjectIndex, type TimelineScope } from "./timeline/scope.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, SplitRow } from "./ui/layout.js";
 
@@ -46,7 +46,7 @@ function roundPage(row: DiagnosticRound, { page: view, locale, copy }: PageProps
 function listPage({ page: { page = 0 }, locale, rows }: PageProps): Content {
   const lo = { locale }, first = page * ROWS_PER_PAGE, next = first + ROWS_PER_PAGE;
   return {
-    body: <Stack gap="xs">{rows.slice(first, next).map((row) => <Stack key={JSON.stringify([row.caseId, row.round])} gap="none"><Muted truncate>{worktreeLeafLabel(row.path)} · {row.startedAt}</Muted><Btn onPress={() => void showRound(row, false, page)}>{titleOf(row, locale)}</Btn></Stack>)}</Stack>,
+    body: <Stack gap="xs">{rows.slice(first, next).map((row) => <Stack key={JSON.stringify([row.caseId, row.round])} gap="none"><Muted truncate>{worktreeLeafLabel(row.path)} · {formatSyncTime(row.startedAt, locale)}</Muted><Btn onPress={() => void showRound(row, false, page)}>{titleOf(row, locale)}</Btn></Stack>)}</Stack>,
     actions: (
       <>
         <Back to={{}} locale={locale} />

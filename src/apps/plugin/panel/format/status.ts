@@ -84,11 +84,12 @@ export function formatStepResultSnippet({ summary, verdict, kind, raised, resolv
   if (verdict === "human" && risk?.reviewBlocking === true && risk.matches.length > 0) return formatRiskMatchesCompact(risk.matches);
   return verdict === "human" || verdict === "skipped" ? trigger.reason || "" : "";
 }
-export function formatCompactStepPill(step: PipelineStepView, locale: SupportedLocale = DEFAULT_LOCALE): { readonly label: string; readonly tone: Tone } {
+/** `saidState` is the state that the row shows already, so the step does not say it again. */
+export function formatCompactStepPill(step: PipelineStepView, locale: SupportedLocale = DEFAULT_LOCALE, saidState?: string): { readonly label: string; readonly tone: Tone } {
   const { role, round, verdict, raised, conclusion, unconfirmedSince } = step, options = { locale }, short = role === "reviewer" ? `R${Math.max(1, round)}` : formatStepLabel(step, locale);
-  if (unconfirmedSince) return { label: `${short} ${m.status_unconfirmed({}, options)}`, tone: "neutral" };
-  if (verdict !== "block") return { label: `${short} ${stepVerdictLabel(verdict, conclusion, locale)}`, tone: stepTone(step) };
-  return { label: raised.length > 0 ? m.timeline_pill_block_count({ short, count: raised.length }, options) : m.timeline_pill_block({ short }, options), tone: "neutral" };
+  const word = unconfirmedSince ? m.status_unconfirmed({}, options) : stepVerdictLabel(verdict, conclusion, locale), tone = unconfirmedSince || verdict === "block" ? "neutral" : stepTone(step);
+  if (!unconfirmedSince && verdict === "block" && raised.length > 0) return { label: m.timeline_pill_block_count({ short, count: raised.length }, options), tone };
+  return { label: word === saidState ? short : `${short} ${word}`, tone };
 }
 
 const GOOD_ENDS: readonly StepVerdict[] = ["pass", "approve", "decided", "ruled", "skipped"];

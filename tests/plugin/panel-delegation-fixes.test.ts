@@ -341,8 +341,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
       expect(expandedText).toContain("9998887");
 
       // Switch to project scope: still displays scoped pending decision!
-      const projBtn = findNodes(h.render("timeline:proj-tab"), (n) => n.type === "Button" && collectText(n) === m.scope_project({}, { locale: "zh-CN" }))[0]!;
-      (projBtn.props["onPress"] as () => void)();
+      h.change(findNodes(h.render("timeline:proj-tab"), (n) => n.type === "Tabs")[0]!, "project");
       await flush();
       const projText = collectText(h.render("timeline:proj-pending"));
       expect(projText).toContain("待审阅托管决策");

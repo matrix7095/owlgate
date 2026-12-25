@@ -6,6 +6,12 @@ import { readFileSync } from "node:fs";
 const view = (out, scenario, press) => ({ out, scenario, acts: press ? [{ press }] : [] });
 const step = (label) => ({ type: "ListItem", text: { re: `▸ ${label}` } });
 
+// Views whose rows are full. CI draws them, in both languages, at 360 px as well.
+export const NARROW_VIEWS = [
+  "timeline_worktree", "timeline_worktree_empty", "timeline_project", "timeline_host", "timeline_owner",
+  "delegation_active", "lease_drawer", "review_drawer", "settings_policy", "settings_system",
+];
+
 export const README_VIEWS = [
   view("docs/media/host.png", "timeline_host_en"),
   view("docs/media/host-zh.png", "timeline_host"),
