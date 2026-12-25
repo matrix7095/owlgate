@@ -60,7 +60,7 @@ export class CliTerminalDriver implements TerminalDriver {
 
   async send(id: string): Promise<Sent> {
     const { name } = this.route.host, terminal = this.current!;
-    if (this.isLate()) return this.late();
+    if (!await this.mayStart()) return this.late();
     let wasSent = false;
     try {
       terminal.cursor ??= await this.findEnd(id);
@@ -75,7 +75,7 @@ export class CliTerminalDriver implements TerminalDriver {
         this.close(terminal);
         return failure(`Failed to send command to reused terminal on ${name}: ${extractExecErrorDetail(err)}`, { timedOut });
       }
-      // BUG(port): when the terminal could not be read, its tab stays open until the next sweep.
+      if (!isConfirmedHandleGoneError(err)) this.close(terminal);
       return timedOut && this.isLate() ? this.late() : "retry";
     }
   }
@@ -106,7 +106,7 @@ export class CliTerminalDriver implements TerminalDriver {
   }
 
   async create(): ReturnType<TerminalDriver["create"]> {
-    if (this.isLate()) return this.late();
+    if (!await this.mayStart()) return this.late();
     const { host, workspace, reuse } = this.route, startedMs = Date.now();
     this.meter.spawns += 1;
     try {
@@ -159,6 +159,10 @@ export class CliTerminalDriver implements TerminalDriver {
     if (this.slot.cli === terminal) this.slot.cli = null;
     this.meter.spawns += 1;
     void closeTerminal(terminal);
+  }
+  private async mayStart(): Promise<boolean> {
+    const { host, startEpoch } = this.route;
+    return !this.isLate() && await host.waitForLimit(Math.min(Date.now() + STEP_MS, this.limits.deadlineMs ?? Infinity)) && !isOver(startEpoch);
   }
   private isLate(): boolean { return this.limits.deadlineMs !== undefined && Date.now() >= this.limits.deadlineMs; }
   private late(): Failure { return failure(`Remote command timed out on ${this.route.host.name}.`, { timedOut: true }); }

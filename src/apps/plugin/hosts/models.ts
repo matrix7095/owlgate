@@ -62,6 +62,7 @@ export async function listModelsViaOrca(environment: string | null, orcaBin = re
   if (environment && isTransportOff()) return { models: [] };
   const probed = environment ? await probeViaHostApi(environment, startEpoch, context) ?? await probeViaCli(environment, startEpoch, orcaBin, runJson) : null;
   if (probed) return probed;
+  if (environment && pairedHost(environment).isLimited) return toCatalog([], [formatModelCatalogWarning("orca", "Orca limits the commands for this host. Try again later.")]);
   return isOver(startEpoch) ? { models: [] } : askEachAgent(environment, orcaBin, runJson);
 }
 

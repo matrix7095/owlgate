@@ -42,16 +42,16 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 `tests/parity/` plays the same stories on two builds and lists each difference in exit codes, JSON, text, ledger rows, files, commit statuses, Orca calls and the panel. Use it when code moves or is rewritten and nobody should notice. Orca, GitHub and the paired hosts are fakes, so no account is used.
 
 ```sh
-pnpm run build && pnpm run parity     # the last compared release against dist/
+pnpm run build && pnpm run parity     # the newest release against dist/
 pnpm run parity --self-check          # plants one mistake of each past kind and requires that it is seen
-pnpm run parity --new v5.2.8 review   # the release against itself, only the scenarios with "review" in the name
+pnpm run parity --new "v$(node -p "require('./package.json').version")" review   # the release against itself, only the scenarios with "review" in the name
 ```
 
 The HTTPS status channel (`src/apps/cli/status-forward.ts`) and Windows are not covered. Their own tests are.
 
 A full run takes several minutes and uses most cores, so it is not part of `pnpm run verify`. It fails when a command or a plugin request has no scenario. Add the scenario to `tests/parity/scenarios.ts`. When you add a guard, plant its mistake in `tests/parity/defects.ts`.
 
-A difference that you intended is not hidden in the judge. Ship that change on its own first, then raise `REFERENCE` in `tests/parity/builds.ts` and update the texts in `defects.ts`, which belong to that release.
+A difference that you intended is not hidden in the judge. Ship that change on its own first. The next comparison follows the new release by itself. `--self-check` stays on `DEFECT_BASE`, because the texts in `defects.ts` belong to that release.
 
 ## Check images and the docs site
 

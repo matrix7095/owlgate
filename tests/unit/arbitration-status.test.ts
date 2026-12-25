@@ -101,8 +101,15 @@ describe("a PASS reached by Oracle arbitration reports its commit status", () =>
     expect(text).toContain("`owlgate review`");
     expect(text).not.toContain("--sync-only");
 
+    const startsBefore = starts.length, refused = formatCliStdout(await runCli(["review"], ctx));
+    expect(refused).toContain(NOT_PUBLISHED);
+    expect(refused).toContain("For another base it starts a new review.");
+    expect(refused).not.toContain("--sync-only");
+    const { summary } = (await runCli(["review", "--json"], ctx)).output.data as { readonly summary: string };
+    expect(summary).toContain("For another base it starts a new review.");
+    expect(summary).not.toContain("--sync-only");
+
     forge.pushed = true;
-    const startsBefore = starts.length;
     const again = await runCli(["review", "--json"], ctx);
     expect(again.exitCode).toBe(0);
     expect(again.output.data?.["forgeStatus"]).toEqual(expect.objectContaining({ written: true, state: "success" }));

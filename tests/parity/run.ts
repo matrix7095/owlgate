@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { GO_BACK, OLD_STATUS, plantDefect, prepareBuild, REFERENCE } from "./builds.js";
+import { DEFECT_BASE, GO_BACK, OLD_STATUS, plantDefect, prepareBuild, REFERENCE } from "./builds.js";
 import { differences, type Difference, type Span } from "./compare.js";
 import { DEFECTS } from "./defects.js";
 import { Sandbox, type Build, type RemoteBuilds } from "./sandbox.js";
@@ -12,7 +12,7 @@ import { SCENARIOS, type Scenario } from "./scenarios.js";
  * The judge: plays every scenario on a released build and on the current one, and lists each difference that a user, an agent or GitHub could see.
  *
  *   node --import tsx tests/parity/run.ts [name…]                  the release against `dist/` (run `pnpm run build` first)
- *   node --import tsx tests/parity/run.ts --new v5.2.8             the release against itself: any difference is noise in the judge
+ *   node --import tsx tests/parity/run.ts --new <release>          the release against itself: any difference is noise in the judge
  *   node --import tsx tests/parity/run.ts --self-check [name…]     plants each defect of defects.ts and requires that it is seen
  *
  * `--keep` leaves the sandboxes and both observations on disk.
@@ -75,8 +75,9 @@ const explain = (diffs: readonly Difference[]) => [...diffs.slice(0, 12).map((d)
 
 const reference = join(work, "old-build");
 try {
-  prepareBuild(values.old ?? REFERENCE, reference);
-  const remotes: RemoteBuilds = { [REFERENCE]: prepareBuild(REFERENCE, join(work, "remote-new")), [GO_BACK]: prepareBuild(GO_BACK, join(work, "remote-back")), [OLD_STATUS]: prepareBuild(OLD_STATUS, join(work, "remote-old")) };
+  const release = values["self-check"] ? DEFECT_BASE : REFERENCE;
+  prepareBuild(values.old ?? release, reference);
+  const remotes: RemoteBuilds = { [REFERENCE]: prepareBuild(release, join(work, "remote-new")), [GO_BACK]: prepareBuild(GO_BACK, join(work, "remote-back")), [OLD_STATUS]: prepareBuild(OLD_STATUS, join(work, "remote-old")) };
   if (values["self-check"]) {
     await inParallel(wanted(DEFECTS), async (defect) => {
       const startedAt = Date.now(), scenario = SCENARIOS.find((s) => s.name === defect.scenario);

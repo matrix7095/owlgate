@@ -4,8 +4,10 @@ import { join, resolve } from "node:path";
 import type { Build } from "./sandbox.js";
 
 export const ROOT = resolve(import.meta.dirname, "../..");
-/** The release that new code is compared with. */
-export const REFERENCE = "v5.2.8";
+/** The release that new code is compared with: the newest one that this source follows. */
+export const REFERENCE = `v${(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version}`;
+/** The release whose bundles hold the texts of defects.ts. */
+export const DEFECT_BASE = "v5.2.7";
 /** Fixed releases: the one that a user of the new source tree can go back to, and the last whose status has no `snapshotVersion` (ADR-0021). */
 export const GO_BACK = "v5.2.7", OLD_STATUS = "v5.0.0";
 const INSTALLED = ["bin", "messages", "orca-plugin.json", "package.json", "policy", "prompts", "skills", "src", "tsconfig.json"];

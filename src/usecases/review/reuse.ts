@@ -18,7 +18,7 @@ import { withRiskPrefix } from "./risk.js";
 
 /** An earlier PASS that still counts: the same commit, or the same change after the branch took in its base. */
 export interface ReviewScope { readonly kind: string; readonly priorSha: string | null; readonly fileCount: number; readonly reason: string }
-export interface AlreadyPassed { readonly kind: "already_passed"; readonly basis: ReviewBasis; readonly passed: CaseRecord; readonly scope: ReviewScope; readonly forgeStatus: ForgeStatusWriteSummary }
+export interface AlreadyPassed { readonly kind: "already_passed"; /** The PASS came from Oracle. */ readonly isArbitrated: boolean; readonly basis: ReviewBasis; readonly passed: CaseRecord; readonly scope: ReviewScope; readonly forgeStatus: ForgeStatusWriteSummary }
 export interface CarriedForward {
   readonly kind: "carried_forward"; readonly caseId: string; readonly round: number; readonly headSha: string; readonly fromSha: string; readonly match: CleanSyncMatch;
   readonly scope: ReviewScope; readonly forgeStatus: ForgeStatusWriteSummary;
@@ -60,7 +60,8 @@ async function publishAgain(desk: ReviewDesk, { isSyncOnly }: ReviewRequest, bas
   desk.progress(ALREADY_PASSED);
   const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(withRiskPrefix(basis.risk, "Review passed (status synced)"), caseId));
   if (isSyncOnly && !forgeStatus.written) return refuseReview("SYNC_PUBLISH_FAILED", "Local PASS verified. Commit status not published.", 10, { caseId, headSha, forgeStatus });
-  return { kind: "already_passed", basis, passed, forgeStatus, scope: { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: ALREADY_PASSED } };
+  const isArbitrated = decodeRoundOutcome(desk.ledger.open().getRound(caseId, passed.round)?.result)?.verdict === "BLOCK";
+  return { kind: "already_passed", isArbitrated, basis, passed, forgeStatus, scope: { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: ALREADY_PASSED } };
 }
 
 /** Whether the PASS is still the newest result of this branch, and the worktree is still at its commit. */

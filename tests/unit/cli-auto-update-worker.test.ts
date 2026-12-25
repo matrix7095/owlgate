@@ -224,6 +224,9 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     remoteCliVer = PLUGIN_VERSION;
     const snap3 = await h.call<V1PanelSnapshot>("v1.snapshot", { hostId: "env:Prod", force: true });
     expect(snap3.cliVersion).toBe(PLUGIN_VERSION);
+    const again = await h.call<V1ActionResult>("v1.installCli", { hostId: "env:Prod" });
+    expect(again.snapshot?.cliVersion).toBe(PLUGIN_VERSION);
+    expect(again.snapshot?.cliAutoUpdate?.status).toBe("idle");
   });
 
   it("defers auto-update while a paired server pipeline is running (Graceful Draining) and syncs once idle", async () => {
