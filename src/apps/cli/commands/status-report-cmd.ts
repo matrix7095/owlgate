@@ -4,7 +4,7 @@ import { locateReportProject, readReport, REAL_HOST, type ReportHost } from "../
 import { readBriefStatus } from "../../../usecases/status/brief.js";
 import { readLedger } from "../../../usecases/status/ledger.js";
 import { readStatus, type StatusReport } from "../../../usecases/status/status.js";
-import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, parseIsoCutoff, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { formatReport } from "./report-output.js";
@@ -68,7 +68,7 @@ export function handleV1Report({ flags }: ParsedArgs, ctx: CliRuntimeContext, de
   if (flags.has("repo-root") && !dir) return refuse("INVALID_REPO_ROOT", "Expected a directory path after --repo-root.");
   const isForProject = Boolean(dir) || boolFlag(flags, "project"), target = resolveTarget(ctx.cwd, dir), host = { ...REAL_HOST, ...deps }, project = isForProject ? locateReportProject(target, host) : null;
   if (isForProject && !project) return refuse("INVALID_REPO_ROOT", `Cannot resolve Git repository at "${target}".`);
-  const days = rawDays !== undefined ? Number(rawDays) : isForProject && !since ? 30 : null, sinceMs = since ? Date.parse(since) : Date.now() - (days ?? 1) * DAY_MS;
+  const days = rawDays !== undefined ? Number(rawDays) : isForProject && !since ? 30 : null, sinceMs = since !== undefined ? parseIsoCutoff(since) : Date.now() - (days ?? 1) * DAY_MS;
   if (Number.isNaN(sinceMs)) return refuse("INVALID_SINCE", `Invalid --since ISO timestamp: "${since}".`);
   const { report, warnings } = readReport({ sinceMs, days, project, includeUsage: boolFlag(flags, "usage") }, ctx, host);
   return { ...okOutput("report", { ...report }, warnings), plainText: formatReport(report, warnings) };

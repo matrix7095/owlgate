@@ -1,4 +1,4 @@
-import { readWords, type FlagToken } from "./args.js";
+import { parseIsoCutoff, readWords, type FlagToken } from "./args.js";
 import { findCommand, findSubcommand, getCommandKnownFlags, listFlags, type CommandSpec, type FlagSpec, type SubcommandSpec } from "./command-spec.js";
 import { findNearMiss } from "./suggest.js";
 import { sanitizeTerminalLine as clean } from "./text-format.js";
@@ -73,7 +73,7 @@ function checkOption({ name, kind, intRange, missingValueCode: code }: FlagSpec,
   const value = token?.value ?? true;
   if (!code) return null;
   if (more.length > 0 || value === true || !value.trim()) return [code, `Expected one --${name} value. ${usage}`];
-  if (kind === "iso" && Number.isNaN(Date.parse(value.trim()))) return [code, `Invalid --${name} ISO timestamp: "${clean(value)}". Expected ISO-8601 format, e.g. 2026-01-15 or 2026-01-15T00:00:00Z.`];
+  if (kind === "iso" && Number.isNaN(parseIsoCutoff(value))) return [code, `Invalid --${name} ISO timestamp: "${clean(value)}". Expected ISO-8601 format, e.g. 2026-01-15 or 2026-01-15T00:00:00Z.`];
   if (kind !== "int" || !intRange) return null;
   const [min, max] = intRange, number = /^[1-9]\d*$/.test(value.trim()) ? Number(value) : Number.NaN;
   return number >= min && number <= max ? null : [code, `Expected one integer --${name} between ${min} and ${max}. ${usage}`];

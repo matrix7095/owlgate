@@ -72,3 +72,12 @@ export function parseTimeoutFlag(raw: string | boolean | undefined): { readonly 
   const minutes = /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*$/.test(raw) ? Number(raw) : Number.NaN;
   return Number.isFinite(minutes) && minutes > 0 ? { ok: true, minutes } : { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
 }
+
+/** Check the written calendar day before applying any time-zone offset. Date.parse rolls short months forward. */
+export function parseIsoCutoff(raw: string): number {
+  const value = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.test(value)) return NaN;
+  const day = value.slice(0, 10), midnight = Date.parse(day);
+  if (Number.isNaN(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(value);
+}
