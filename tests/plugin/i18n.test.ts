@@ -1155,6 +1155,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       status_error: ["Error", "出错"],
       status_human: ["Human", "需人工"],
       status_idle: ["No runs", "无记录"],
+      status_not_worth: ["Not worth it", "不值得做"],
       status_pass: ["Pass", "放行"],
       status_revise: ["Revise", "打回"],
       status_ruled: ["Ruled", "已裁决"],

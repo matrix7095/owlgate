@@ -15,7 +15,7 @@ const ROWS = [[ARBITRATE, MAX], [ROTATE_ROUNDS, ROTATE_TOKENS]] as const, KEYS =
 const SOURCES = new Map([["repo", m.settings_override_repo], ["global", m.settings_inherit_global], ["default", m.settings_inherit_default]]);
 
 function LimitField({ view, limit: { key, field, label: labelOf, usual } }: { readonly view: SettingsView; readonly limit: Limit }) {
-  const { host: { locale, isLocked }, edited: { isGlobal, policy }, draft, check: { fieldErrors } } = view, label = labelOf({}, { locale }), error = fieldErrors[key], source = isGlobal ? undefined : SOURCES.get(policy?.fieldSources?.[key] ?? "");
+  const { host: { locale, isLocked }, edited: { isGlobal, policy }, draft, check: { fieldErrors } } = view, label = labelOf({}, { locale }), error = fieldErrors[key], source = isGlobal || !policy?.fieldSources ? undefined : SOURCES.get(policy.fieldSources[key] ?? "") ?? m.settings_inherit_global;
   return (
     <Box grow minWidth={0}>
       <Field label={label} {...(source ? { description: source({}, { locale }) } : {})} {...(error ? { error } : {})}>
@@ -33,7 +33,7 @@ export function LoopSection({ view }: { readonly view: SettingsView }) {
           <Grow><Muted>{m.settings_loop_desc({ arb, max, rotRounds: valueOf(ROTATE_ROUNDS), rotTokens: tokens ? formatTokensCompact(tokens) : draft.rotateTokens }, lo)}</Muted></Grow>
           <SourceReset view={view} keys={KEYS} />
         </SplitRow>
-        {ROWS.map((limits, index) => <Row key={index} gap="xs">{limits.map((limit) => <LimitField key={limit.key} view={view} limit={limit} />)}</Row>)}
+        {ROWS.map((limits, index) => <Row key={index} gap="xs" align="start">{limits.map((limit) => <LimitField key={limit.key} view={view} limit={limit} />)}</Row>)}
       </Stack>
     </Collapsible>
   );

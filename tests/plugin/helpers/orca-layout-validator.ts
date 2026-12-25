@@ -1282,12 +1282,13 @@ export function auditDesignSystemInvariants(
       type === "Button" &&
       surface === "muted" &&
       props["variant"] === "solid" &&
-      (props["tone"] === undefined || props["tone"] === "neutral")
+      props["tone"] !== "accent" &&
+      props["tone"] !== "danger"
     ) {
       issues.push({
         code: "contrast-muted-solid-neutral",
         path: nodePath,
-        message: 'Button variant="solid" tone="neutral" inside muted surface has zero contrast; use tone="accent" for active segments',
+        message: `Button variant="solid" tone="${String(props["tone"] ?? "neutral")}" inside muted surface has zero contrast, because Orca fills it with the muted color; use tone="accent" for active segments and variant="outline" for other buttons`,
       });
     }
 

@@ -539,6 +539,7 @@ export declare const m: {
   readonly status_error: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_idle: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly status_not_worth: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_pass: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_revise: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly status_ruled: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -731,6 +732,7 @@ export declare const m: {
   readonly timeline_last_update: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_list_project_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly timeline_list_step_aria: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_look_again: (params: { readonly when: string | number }, opts?: I18nOptions) => string;
   readonly timeline_next_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_blockers: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_confirm: (params?: Record<string, never>, opts?: I18nOptions) => string;

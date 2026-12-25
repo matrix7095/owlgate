@@ -3,12 +3,12 @@ import { formatRiskMatchesInline } from "../../../../kernel/risk.js";
 import type { PipelineStepView, WorktreePipelineView } from "../../../../kernel/pipeline/types.js";
 import { m, type SupportedLocale } from "../../i18n/index.js";
 import { formatStepAgentModel } from "../format/agents.js";
-import { formatStepLabel, formatStepResultSnippet, stepVerdictLabel, stepVerdictTone } from "../format/status.js";
+import { formatStepLabel, formatStepResultSnippet, isStopped, stepTone, stepVerdictLabel } from "../format/status.js";
 import { formatDurationCompact, formatTokensCompact } from "../format/values.js";
 import { Grow, HRow, NoShrink, RelTime, SplitRow, StateIndicator } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
 import { StepJumpControl, WhyCommandRow } from "./parts.js";
-import { StepDetail } from "./step-detail.js";
+import { StepDetail, StopReason } from "./step-detail.js";
 
 /** What the owner has to do now. */
 function describeNextStep({ attention, terminalHandle, risk, role, kind, conclusion }: PipelineStepView, locale: SupportedLocale): string {
@@ -23,9 +23,9 @@ function describeNextStep({ attention, terminalHandle, risk, role, kind, conclus
 }
 
 interface StepProps { readonly t: TimelineContext; readonly step: PipelineStepView }
-function StepRow({ t: { locale, localePref, models, expandedStepKey, actions }, step }: StepProps) {
-  const lo = { locale }, { key, verdict, conclusion, caseId, risk, unconfirmedSince } = step, isOpen = expandedStepKey === key, tone = stepVerdictTone(verdict), agentModel = formatStepAgentModel(step, models);
-  const figures = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), risk && !risk.reviewBlocking ? risk.ruleIds.join(", ") : "", formatStepResultSnippet(step, locale)].filter((text) => text && text !== "—").join(" · ") || "—";
+function StepRow({ t: { locale, localePref, models, expandedStepKey, isCurrent, actions }, step, hidesResult }: StepProps & { /** The result stands in full below the row. */ readonly hidesResult?: boolean }) {
+  const lo = { locale }, { key, verdict, conclusion, caseId, risk, unconfirmedSince } = step, isOpen = expandedStepKey === key, tone = stepTone(step), agentModel = formatStepAgentModel(step, models);
+  const figures = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), risk && !risk.reviewBlocking ? risk.ruleIds.join(", ") : "", hidesResult ? "" : formatStepResultSnippet(step, locale)].filter((text) => text && text !== "—").join(" · ") || "—";
   return (
     <ListItem current={isOpen} onPress={() => actions.toggleStep(key)}>
       <Stack gap="none">
@@ -37,7 +37,7 @@ function StepRow({ t: { locale, localePref, models, expandedStepKey, actions }, 
               {agentModel ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
             </HRow>
           </Grow>
-          <NoShrink><StateIndicator running={verdict === "running" && !unconfirmedSince} tone={tone} label={unconfirmedSince ? m.status_unconfirmed({}, lo) : stepVerdictLabel(verdict, conclusion, locale)} pillForDanger /></NoShrink>
+          <NoShrink><StateIndicator running={isCurrent && verdict === "running" && !unconfirmedSince} tone={tone} label={unconfirmedSince ? m.status_unconfirmed({}, lo) : stepVerdictLabel(verdict, conclusion, locale)} pillForDanger /></NoShrink>
         </SplitRow>
         <SplitRow>
           <Grow><Text size="xs" muted truncate>{unconfirmedSince ? `${caseId} · ${m.timeline_last_update({}, lo)}` : figures}</Text></Grow>
@@ -53,14 +53,16 @@ function hintsOf({ isCurrent, expandedStepKey, snap: { cliMissing } }: TimelineC
   const { verdict, risk, caseId, attention, terminalHandle } = step, tellsMore = isCurrent && isNewest, isOpen = expandedStepKey === step.key, isClosedNewest = tellsMore && !isOpen;
   const isRunning = isCurrent && verdict === "running", needsOwner = tellsMore && state === "human" && verdict === "human", hasQuestion = needsOwner && attention === "reviewer_question" && Boolean(terminalHandle);
   const warnings = isClosedNewest && risk && !risk.reviewBlocking ? risk.matches : [], hasWhy = isClosedNewest && !cliMissing && Boolean(caseId) && (state === "human" || state === "blocked"), hasJump = (isRunning && !isOpen) || hasQuestion;
-  return { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasNotes: needsOwner || warnings.length > 0 || hasWhy || hasJump };
+  const hasStop = isClosedNewest && isStopped(step) && Boolean(step.summary);
+  return { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes: needsOwner || warnings.length > 0 || hasWhy || hasJump || hasStop };
 }
-function StepBlock({ t, step, pipeline, hints: { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasNotes }, isLast }: StepProps & { readonly pipeline: WorktreePipelineView; readonly hints: ReturnType<typeof hintsOf>; readonly isLast: boolean }) {
+function StepBlock({ t, step, pipeline, hints: { isOpen, isRunning, needsOwner, warnings, hasWhy, hasJump, hasStop, hasNotes }, isLast }: StepProps & { readonly pipeline: WorktreePipelineView; readonly hints: ReturnType<typeof hintsOf>; readonly isLast: boolean }) {
   const { locale } = t, lo = { locale }, padding = isRunning ? "xs" : "none";
   return (
     <Stack gap="xs">
       <Box direction="column" gap="xs" background={isRunning ? "muted" : "none"} {...(isRunning ? { border: true } : {})} radius="sm" paddingX={padding} paddingY={padding}>
-        <List label={m.timeline_list_step_aria({ label: formatStepLabel(step, locale) }, lo)}><StepRow key={step.key} t={t} step={step} /></List>
+        <List label={m.timeline_list_step_aria({ label: formatStepLabel(step, locale) }, lo)}><StepRow key={step.key} t={t} step={step} hidesResult={hasStop} /></List>
+        {hasStop ? <Box paddingX="xs"><StopReason step={step} locale={locale} /></Box> : null}
         {needsOwner ? <Box paddingX="xs"><Text size="xs">{describeNextStep(step, locale)}</Text></Box> : null}
         {warnings.length > 0 ? <Box paddingX="xs"><Text size="xs" tone="warning">{m.timeline_risk_warn_inline({ detail: formatRiskMatchesInline(warnings) }, lo)}</Text></Box> : null}
         {hasWhy ? <Box paddingX="xs"><WhyCommandRow t={t} caseId={step.caseId} /></Box> : null}

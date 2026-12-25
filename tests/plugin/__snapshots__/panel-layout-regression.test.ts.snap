@@ -960,7 +960,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Text[weight="semibold"] "No gate runs yet"
           Box[background="muted" radius="md"]
             Text[muted] "Preview for current diff"
-            Text[weight="medium"] "Next push triggers code review"
+            Text[weight="medium"] "A review now would run"
             Text[muted truncate] "Rule #2 · src/** changed · Codex · gpt-6.2-astra"
           Stack
             Text[weight="semibold"] "Preview in this repository"

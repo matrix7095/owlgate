@@ -15,8 +15,12 @@ const VERDICTS: Readonly<Record<StepVerdict, readonly [Tone, Message]>> = {
   skipped: ["warning", m.status_skipped], human: ["danger", m.status_human], error: ["danger", m.status_error], tampered: ["danger", m.status_tampered],
 };
 const verdictText = (verdict: StepVerdict, locale: SupportedLocale): string => VERDICTS[verdict][1]({}, { locale });
-export const stepVerdictTone = (verdict: StepVerdict | string): Tone => (Object.hasOwn(VERDICTS, verdict) ? VERDICTS[verdict as StepVerdict][0] : "neutral");
+/** Oracle found the plan not worth doing. The plan ends there, but nothing was let through. */
+type Ending = Pick<PipelineStepView, "verdict"> & Partial<Pick<PipelineStepView, "conclusion">>;
+export const isStopped = ({ verdict, conclusion }: Ending): boolean => verdict === "decided" && conclusion === "NO_CHANGE";
+export const stepTone = (step: Ending): Tone => (isStopped(step) || !Object.hasOwn(VERDICTS, step.verdict) ? "neutral" : VERDICTS[step.verdict][0]);
 export function stepVerdictLabel(verdict: StepVerdict, conclusion?: string | null, locale: SupportedLocale = DEFAULT_LOCALE): string {
+  if (isStopped({ verdict, conclusion: conclusion ?? null })) return m.status_not_worth({}, { locale });
   const option = verdict === "decided" ? conclusion?.replace(/^DECIDE\s+/i, "").trim() : undefined;
   return option && !/^decided?$/i.test(option) ? m.status_decided_opt({ option }, { locale }) : verdictText(verdict, locale);
 }
@@ -32,8 +36,8 @@ export function unconfirmedActivity(steps: readonly PipelineStepView[]): boolean
   const active = steps.filter(({ verdict }) => verdict === "running");
   return active.length > 0 && active.every(({ unconfirmedSince }) => unconfirmedSince);
 }
-export function pipelineStateTone(state: PipelineGroupState, latestStep?: Pick<PipelineStepView, "verdict"> | null): Tone {
-  if (state === "pass") return latestStep?.verdict === "skipped" ? "warning" : "success";
+export function pipelineStateTone(state: PipelineGroupState, latestStep?: Ending | null): Tone {
+  if (state === "pass") return latestStep?.verdict === "skipped" ? "warning" : latestStep && isStopped(latestStep) ? "neutral" : "success";
   return state === "human" ? "danger" : "neutral";
 }
 export function pipelineStateLabel(state: PipelineGroupState, latestStep?: PipelineStepView | null, locale: SupportedLocale = DEFAULT_LOCALE, steps?: readonly PipelineStepView[]): string {
@@ -78,7 +82,7 @@ export function formatStepResultSnippet({ summary, verdict, kind, raised, resolv
 export function formatCompactStepPill(step: PipelineStepView, locale: SupportedLocale = DEFAULT_LOCALE): { readonly label: string; readonly tone: Tone } {
   const { role, round, verdict, raised, conclusion, unconfirmedSince } = step, options = { locale }, short = role === "reviewer" ? `R${Math.max(1, round)}` : formatStepLabel(step, locale);
   if (unconfirmedSince) return { label: `${short} ${m.status_unconfirmed({}, options)}`, tone: "neutral" };
-  if (verdict !== "block") return { label: `${short} ${stepVerdictLabel(verdict, conclusion, locale)}`, tone: stepVerdictTone(verdict) };
+  if (verdict !== "block") return { label: `${short} ${stepVerdictLabel(verdict, conclusion, locale)}`, tone: stepTone(step) };
   return { label: raised.length > 0 ? m.timeline_pill_block_count({ short, count: raised.length }, options) : m.timeline_pill_block({ short }, options), tone: "neutral" };
 }
 

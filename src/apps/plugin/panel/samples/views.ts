@@ -26,6 +26,18 @@ function planWaits(s: Sample, conclusion: "CONFIRM" | "ASK_OWNER"): Scenario {
   });
 }
 
+function planStopped(s: Sample): Scenario {
+  const first = s.snap.pipelines[0]!, plan = first.steps.find((step) => step.kind === "plan")!;
+  const step: PipelineStepView = {
+    ...plan, verdict: "decided", conclusion: "NO_CHANGE", sessionId: null,
+    summary: s.text("切换主机时最多多读一次本地文件，没有人反馈过变慢。加缓存只会多一处要维护的代码。", "Switching hosts reads one local file more at most, and nobody has reported it as slow. A cache would only add code to maintain."),
+    revisitWhen: s.text("有用户反馈切换主机超过 1 秒", "a user reports a switch of more than 1 second"),
+  };
+  return scenario(s, timeline("worktree"), {
+    ...s.snap, pipelines: [{ ...first, state: "pass", steps: [step], findings: [], totals: { durationMs: step.durationMs, tokens: step.tokens, findings: 0, resolved: 0, open: 0 } }],
+  });
+}
+
 function unconfirmed(s: Sample): Scenario {
   const first = s.snap.pipelines[0]!, unconfirmedSince = new Date(s.nowMs - 240_000).toISOString();
   const step = { ...first.steps[0]!, startedAt: unconfirmedSince, unconfirmedSince, sessionAlive: false, summary: null };
@@ -99,6 +111,7 @@ const VIEWS = {
   cli_missing: cliMissing,
   timeline_confirm: (s: Sample) => planWaits(s, "CONFIRM"),
   timeline_owner: (s: Sample) => planWaits(s, "ASK_OWNER"),
+  timeline_no_change: planStopped,
   timeline_unconfirmed: unconfirmed,
   timeline_question: question,
   offline,
