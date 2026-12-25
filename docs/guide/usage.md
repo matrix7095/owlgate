@@ -120,7 +120,7 @@ Check `owlgate presence status` first. During authorized delegation, the running
 
 ## What needs my attention?
 
-The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. Select **Needs attention** to narrow the list.
+The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. What waits for you stands on top, with the reason. Select **Not passed** to narrow the list.
 
 ![Orca Host view with three example worktrees and one request for human input.](../media/host.png)
 

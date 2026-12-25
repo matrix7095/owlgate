@@ -9,8 +9,8 @@ const step = (label) => ({ type: "ListItem", text: { re: `▸ ${label}` } });
 export const README_VIEWS = [
   view("docs/media/host.png", "timeline_host_en"),
   view("docs/media/host-zh.png", "timeline_host"),
-  view("docs/media/attention.png", "timeline_host_en", { type: "Button", text: { re: "^Needs attention" } }),
-  view("docs/media/attention-zh.png", "timeline_host", { type: "Button", text: { re: "^待处理" } }),
+  view("docs/media/attention.png", "timeline_host_en", { type: "Button", text: { re: "^Not passed" } }),
+  view("docs/media/attention-zh.png", "timeline_host", { type: "Button", text: { re: "^未通过" } }),
   view("docs/media/plan.png", "timeline_worktree_en", step("Plan")),
   view("docs/media/plan-zh.png", "timeline_worktree", step("方案")),
   view("docs/media/fix.png", "timeline_worktree_en", step("Review R2")),

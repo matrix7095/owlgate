@@ -1,10 +1,10 @@
 import { Box, Collapsible, List, ListItem, Row, Separator, Stack, Text, type OrcaNode } from "orca";
-import { needsAttention } from "../../../../kernel/pipeline/attention.js";
+import { classifyPipelineAttention, needsAttention, resolvePipelineAttention } from "../../../../kernel/pipeline/attention.js";
 import { type WorktreePipelineView } from "../../../../kernel/pipeline/types.js";
 import { m, type SupportedLocale } from "../../i18n/index.js";
-import { computeTodayTotals, formatWorktreeBriefSummary, pipelineStateTone } from "../format/status.js";
+import { computeTodayTotals, formatStepLabel, formatWorktreeBriefSummary, pipelineStateTone } from "../format/status.js";
 import { worktreeLeafLabel } from "../format/values.js";
-import { Grow, HRow, NoShrink, RelTime } from "../ui/layout.js";
+import { Grow, HRow, NoShrink, RelTime, SplitRow } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
 import { AttentionFilter, countStates, HeadlineBadge, PendingDecisions, ScopeHeader, StaleLine, TotalsGrid, type StateCounts } from "./parts.js";
 import { ProjectIndex } from "./scope.js";
@@ -38,10 +38,42 @@ const BriefRow = ({ t: { locale, localePref, actions }, pipeline }: { readonly t
     </HRow>
   </ListItem>
 );
+/** What stands still until the owner acts. It is often the oldest, so in the list below it would be the last. */
+function WaitingForOwner({ t: { locale, localePref, actions }, items, projects }: { readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[]; readonly projects: ProjectIndex }) {
+  const lo = { locale }, title = m.timeline_waiting_title({}, lo);
+  if (items.length === 0) return null;
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold">{title}</Text>
+      <List label={title}>
+        {items.map((pipeline) => {
+          const { worktreePath, updatedAt } = pipeline, step = resolvePipelineAttention(pipeline)?.step;
+          return (
+            <ListItem key={worktreePath} onPress={() => actions.selectWorktree(worktreePath)}>
+              <SplitRow>
+                <Grow>
+                  <HRow gap="sm">
+                    <Text size="xs" tone="danger">●</Text>
+                    <Box maxWidth="55%" minWidth={0} shrink><Text size="sm" weight="medium" truncate>{worktreeLeafLabel(worktreePath)}</Text></Box>
+                    <Grow><Text size="xs" muted truncate>{projects.projectOf(pipeline).name}</Text></Grow>
+                  </HRow>
+                </Grow>
+                <NoShrink><RelTime at={updatedAt} locale={locale} localePref={localePref} /></NoShrink>
+              </SplitRow>
+              <Text size="xs" muted truncate>{step?.summary ? `${formatStepLabel(step, locale)} · ${step.summary}` : formatWorktreeBriefSummary(pipeline, locale)}</Text>
+            </ListItem>
+          );
+        })}
+      </List>
+      <Separator />
+    </Stack>
+  );
+}
 
 export function HostScope({ t }: { readonly t: TimelineContext }) {
   const { locale, snap, hostLabel, attentionOnly, pendingDecisions } = t, lo = { locale }, pipelines = snap.pipelines ?? [], newestOf = (items: readonly WorktreePipelineView[]) => Math.max(0, ...items.map(({ updatedAt }) => Date.parse(updatedAt || "0") || 0));
-  const groups = [...new ProjectIndex(snap, locale).groups().values()].sort((a, b) => newestOf(b.items) - newestOf(a.items) || a.name.localeCompare(b.name));
+  const projects = new ProjectIndex(snap, locale), waiting = pipelines.filter((pipeline) => classifyPipelineAttention(pipeline) === "human").sort((a, b) => newestOf([b]) - newestOf([a]));
+  const groups = [...projects.groups().values()].sort((a, b) => newestOf(b.items) - newestOf(a.items) || a.name.localeCompare(b.name));
   const shown = attentionOnly ? groups.map((group) => ({ ...group, items: group.items.filter(needsAttention) })).filter(({ items }) => items.length > 0) : groups;
   return (
     <Stack gap="sm">
@@ -52,6 +84,7 @@ export function HostScope({ t }: { readonly t: TimelineContext }) {
       </Stack>
       <StateCountLine counts={countStates(pipelines)} locale={locale} />
       {pendingDecisions.length === 0 ? <Separator /> : <PendingDecisions t={t} items={pendingDecisions} hasSeparatorBefore />}
+      <WaitingForOwner t={t} items={waiting} projects={projects} />
       <AttentionFilter t={t} items={pipelines} />
       {shown.length === 0 ? <Text size="xs" muted>{attentionOnly ? m.timeline_filter_empty({}, lo) : m.timeline_host_empty({}, lo)}</Text> : (
         <Stack gap="xs">

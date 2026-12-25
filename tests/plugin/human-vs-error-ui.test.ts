@@ -50,7 +50,7 @@ describe("human vs error UI separation across status bar, panel scopes, and head
   const baseScenarios = loadPanelCheckScenarios({ nowMs: FIXED_NOW_MS });
   const baseHostSnap = baseScenarios["timeline_host"]!.requests!["v1.snapshot"] as V1PanelSnapshot;
 
-  it("keeps status bar calm on delegation state while separating Error and Human counts in tooltip", () => {
+  it("keeps the status bar calm, counts only what waits for the owner, and separates errors in the tooltip", () => {
     const errPipe1 = mkPipeline("/repo/pollock-2", "human", [mkStep({ key: "rev-1#1", caseId: "rev-1", verdict: "error" })]);
     const errPipe2 = mkPipeline("/repo/aspidochelone", "human", [mkStep({ key: "rev-2#1", caseId: "rev-2", verdict: "error" })]);
     const humanPipe = mkPipeline("/repo/krill", "human", [mkStep({ key: "rev-3#3", caseId: "rev-3", round: 3, verdict: "human" })]);
@@ -69,11 +69,11 @@ describe("human vs error UI separation across status bar, panel scopes, and head
     expect(twoErrEn.tooltip).toContain("2 error");
 
     const mixedZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [humanPipe, errPipe1] }, null, "zh-CN", FIXED_NOW_MS);
-    expect(mixedZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(mixedZh).toMatchObject({ text: "OwlGate · 1 件等你", tone: "neutral" });
     expect(mixedZh.tooltip).toContain("1 需人工 · 1 出错");
 
     const mixedEn = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [humanPipe, errPipe1] }, null, "en", FIXED_NOW_MS);
-    expect(mixedEn).toMatchObject({ text: "OwlGate · Online · next 23:00", tone: "neutral" });
+    expect(mixedEn).toMatchObject({ text: "OwlGate · 1 waiting for you", tone: "neutral" });
     expect(mixedEn.tooltip).toContain("1 human · 1 error");
   });
 

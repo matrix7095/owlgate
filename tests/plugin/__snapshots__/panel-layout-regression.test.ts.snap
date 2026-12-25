@@ -571,9 +571,25 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Text[muted] "·"
           Text[tone="success" weight="medium"] "1 passed"
         Separator
+        Stack
+          Text[weight="semibold"] "Waiting for you"
+          List[label="Waiting for you"]
+            ListItem
+              Row
+                Box
+                  Row
+                    Text[tone="danger"] "●"
+                    Box
+                      Text[weight="medium" truncate] "krill"
+                    Box
+                      Text[muted truncate] "demo-api"
+                Box
+                  Text[muted] "40m ago"
+              Text[muted truncate] "Review R3 · No agreement after 3 rounds"
+          Separator
         Box[background="muted" radius="md" columns=2]
           Button[tone="accent" variant="solid"] "All 3"
-          Button[tone="neutral" variant="ghost"] "Needs attention 1"
+          Button[tone="neutral" variant="ghost"] "Not passed 1"
         Stack
           Collapsible[defaultOpen title="owlgate"]
             List[label="Project owlgate"]

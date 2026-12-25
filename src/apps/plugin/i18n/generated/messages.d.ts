@@ -579,6 +579,7 @@ export declare const m: {
   readonly statusbar_tip_online_script: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_online_window: (params: { readonly end: string | number; readonly host: string | number; readonly start: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_paused: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
+  readonly statusbar_waiting: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly step_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly step_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly step_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -812,6 +813,7 @@ export declare const m: {
   readonly timeline_totals_tokens: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_trigger_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ungrouped: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_waiting_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_why_copied: (params: { readonly cmd: string | number }, opts?: I18nOptions) => string;
   readonly timeline_why_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_why_remote_label: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
