@@ -9,7 +9,7 @@ import type { ActiveWorktreeSummary, ShownWorktree, TimelineScope } from "./scop
 export interface TimelineActions {
   readonly filter: (attentionOnly: boolean) => void; readonly changeScope: (scope: TimelineScope) => void; readonly returnTo: (scope: TimelineScope) => void; readonly selectWorktree: (path: string) => void;
   readonly toggleStep: (key: string) => void; readonly jump: (step: PipelineStepView, worktreePath: string, mode: "open" | "resume") => void; readonly openFile: (worktreePath: string, file: string, line: number | null) => void;
-  readonly openPolicySettings: () => void; readonly copyCommand: (command: string) => void;
+  readonly openPolicySettings: () => void; readonly copyCommand: (command: string) => void; readonly copyAnswer: (text: string) => void;
   /** Absent while the host cannot take the answer. */ readonly reviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }
 export interface TimelineProps {

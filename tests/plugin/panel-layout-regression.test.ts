@@ -125,7 +125,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.setup();
         await h.flush();
         const text = collectText(h.render(name));
-        expect(text).toContain(name === "timeline_confirm" ? m.timeline_next_confirm({}, { locale }) : m.timeline_next_owner({}, { locale }));
+        expect(text).toContain(name === "timeline_confirm" ? m.timeline_next_confirm({}, { locale }) : m.timeline_owner_hint({}, { locale }));
         expect(text).not.toContain(m.timeline_next_plan({}, { locale }));
       } finally { h.dispose(); }
     }

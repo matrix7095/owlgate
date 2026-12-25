@@ -1,4 +1,5 @@
 import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
+import { formatOwnerQuestion } from "../../../kernel/owner-question.js";
 import { confirmNextHint, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
 import type { RoundOutcome, StoredRiskDetails } from "../../../kernel/round-outcome.js";
 import { isPlainObject } from "../../../kernel/utils.js";
@@ -55,18 +56,28 @@ function explainCase(found: RecordedCase, show: Show): CommandResult {
   const summary = summarizeDecision(data) + current + waiting, warnings = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : [], headSha = round?.headSha ?? record.lastReviewedSha;
   return show(okOutput("why", { ...data, summary, ...(history ? { workerReadCommand: history } : {}) }, warnings.length > 0 ? warnings : undefined), [
     `owlgate why · ${record.caseId} (${record.role}/${record.kind}${record.branch ? ` · ${record.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`, summary,
-    ...(isStopped ? [`Stopped: ${outcome?.summary ?? "no reason recorded"}`, `Look again when: ${outcome?.revisitWhen ?? "not recorded"}`] : []), ...describeRequest(outcome), ...describeRisk(outcome?.risk),
+    ...(isStopped ? [`Stopped: ${outcome?.summary ?? "no reason recorded"}`, `Look again when: ${outcome?.revisitWhen ?? "not recorded"}`] : []), ...describeQuestion(found), ...describeRequest(outcome), ...describeRisk(outcome?.risk),
     ...describeState(found, history), ...warnings.map((w) => `Warning: ${w}`),
   ]);
 }
 
-function caseData({ record, round, outcome, status, isById, awaitsOwner, isStopped }: RecordedCase): Record<string, unknown> {
-  const request = reviewRequest(outcome);
+/** The question that still waits for the owner. */
+function openQuestion({ record, outcome, status }: RecordedCase) {
+  const askOwner = status === "human" && record.status === "human" ? outcome?.ownerQuestion : null;
+  return outcome && askOwner ? { question: outcome.summary, askOwner } : null;
+}
+function describeQuestion(found: RecordedCase): readonly string[] {
+  const open = openQuestion(found);
+  return open ? formatOwnerQuestion(open.askOwner, open.question).split("\n") : [];
+}
+
+function caseData(found: RecordedCase): Record<string, unknown> {
+  const { record, round, outcome, status, isById, awaitsOwner, isStopped } = found, request = reviewRequest(outcome);
   return {
     source: "store", caseId: record.caseId, role: record.role, kind: record.kind, repo: record.repo, branch: record.branch, status, round: round?.round ?? (isById ? record.round : null),
     headSha: round?.headSha ?? record.lastReviewedSha, action: status, ...(isById ? {} : { caseStatus: record.status }), ...(request ? { reviewScope: request } : {}),
     ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}), ...(outcome?.skipped ? { policySkip: outcome.policySkip } : {}),
-    ...(awaitsOwner ? { oracleResult: outcome?.result, softLanded: outcome?.softLanded } : {}), ...(isStopped ? { stopReason: outcome?.summary, revisitWhen: outcome?.revisitWhen } : {}),
+    ...(awaitsOwner ? { oracleResult: outcome?.result, softLanded: outcome?.softLanded } : {}), ...(isStopped ? { stopReason: outcome?.summary, revisitWhen: outcome?.revisitWhen } : {}), ...openQuestion(found),
     ruleIndex: round?.ruleIndex ?? null, reason: round?.reason ?? "",
     ...riskFields(outcome?.risk),
     ...Object.fromEntries((["agent", "model", "effort", "family"] as const).flatMap((key) => (round?.[key] ? [[key, round[key]]] : []))),

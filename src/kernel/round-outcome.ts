@@ -1,5 +1,6 @@
 import type { OracleConclusion, ReviewerConclusion } from "../contracts/index.js";
 import { collectUniqueMatchedPaths, type L2ReviewMode, type RiskRuleMatch, type RiskTier } from "./risk.js";
+import type { OwnerQuestionView } from "./owner-question.js";
 import type { PlanReceipt } from "./plan-evidence.js";
 import { isPlainObject } from "./utils.js";
 
@@ -77,6 +78,8 @@ export interface RoundOutcome {
   readonly carryReason: string | null;
   readonly recoveredFrom: string | null;
   readonly attention: "reviewer_question" | "invalid_conclusion" | null;
+  /** What Oracle asks the owner. Null when the round asks nothing or names no options. */
+  readonly ownerQuestion: OwnerQuestionView | null;
   readonly interruptedDigest: string | null;
   readonly softLanded: boolean;
   readonly confirmPending: boolean;
@@ -128,17 +131,31 @@ const decodeRuling = (o: Record<string, unknown>): RoundOutcome["rulings"][numbe
 const waitsForConfirmation = (p: Record<string, unknown>, effective: string | null): boolean =>
   effective === "CONFIRM" || (effective === "ASK_OWNER" && p["confirm_pending"] === true && p["owner_question_kind"] === "confirm_plan");
 
+/** Labels and IDs end up in one line, and the owner pastes them. */
+const oneLine = (v: unknown): string | null => (typeof v === "string" ? nonEmptyString(v.replace(/[\s\p{Cc}]+/gu, " ")) : null);
+function decodeOption(o: Record<string, unknown>): OwnerQuestionView["options"] {
+  const id = oneLine(o["id"]);
+  return id ? [{ id, label: oneLine(o["label"]) ?? id, tradeoffs: nonEmptyString(o["tradeoffs"]) ?? "", reversible: o["reversible"] === true }] : [];
+}
+function decodeOwnerQuestion(p: Record<string, unknown>, result: string | null): OwnerQuestionView | null {
+  const options = result === "ASK_OWNER" || result === "ESCALATE_HUMAN" ? (objects(p["owner_options"]) ?? []).flatMap(decodeOption) : [];
+  return options.length === 0 ? null : {
+    options, reason: nonEmptyString(p["ask_owner_reason"]), recommendation: oneLine(p["recommendation"]), confidence: nonEmptyString(p["confidence"]),
+    ifNoDecision: nonEmptyString(p["if_no_decision"]), ledger: nonEmptyString(p["ledger"]),
+  };
+}
+
 export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome | null {
   const p = parseStored(raw);
   if (!p) return null;
   const { verdict, attention, project_source: source } = p, result = nonEmptyString(p["result"]), effective = nonEmptyString(p["effective_result"]);
-  const confirmPending = waitsForConfirmation(p, effective);
+  const confirmPending = waitsForConfirmation(p, effective), effectiveResult = confirmPending ? "CONFIRM" : effective ?? result;
   const maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
     verdictText: nonEmptyString(verdict),
     result,
-    effectiveResult: confirmPending ? "CONFIRM" : effective ?? result,
+    effectiveResult,
     optionId: nonEmptyString(p["option_id"]),
     summary: nonEmptyString(p["summary"]),
     rationale: nonEmptyString(p["rationale"]),
@@ -149,6 +166,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     carryReason: nonEmptyString(p["carry_reason"]),
     recoveredFrom: nonEmptyString(p["recovered_from"]),
     attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
+    ownerQuestion: decodeOwnerQuestion(p, effectiveResult),
     interruptedDigest: nonEmptyString(p["interrupted_digest"]),
     softLanded: p["soft_landed"] === true,
     confirmPending,

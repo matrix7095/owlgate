@@ -44,6 +44,15 @@ describe("round outcome", () => {
     encodeRoundResult({ verdict: "PASS", ...(recovered ? { recoverd_from: "rev-0" } : {}) });
   });
 
+  it("reads a question to the owner only from a round that asks one, and drops options without an ID", () => {
+    const asked = { ...plan, ask_owner_reason: "scope_change", recommendation: " a ", owner_options: [{ id: "a", label: "One\n\u001b[31mline", tradeoffs: "t\nu", reversible: true }, { label: "no ID" }, 1, { id: "b" }], if_no_decision: "Stop." };
+    const read = (stored: object) => decodeRoundOutcome(JSON.stringify({ ...asked, ...stored }))!.ownerQuestion;
+    const question = { reason: "scope_change", recommendation: "a", confidence: null, ledger: null, ifNoDecision: "Stop.", options: [{ id: "a", label: "One [31mline", tradeoffs: "t\nu", reversible: true }, { id: "b", label: "b", tradeoffs: "", reversible: false }] };
+    expect(read({ result: "ASK_OWNER" })).toEqual(question);
+    expect(read({ kind: "decide", result: "DECIDE", effective_result: "ESCALATE_HUMAN" })).toEqual(question);
+    for (const other of [{ result: "REVISE" }, { result: "APPROVE", effective_result: "CONFIRM" }, { result: "ASK_OWNER", owner_options: [] }, { result: "ASK_OWNER", owner_options: "a" }, { effective_result: "ASK_OWNER", confirm_pending: true, owner_question_kind: "confirm_plan" }]) expect(read(other)).toBeNull();
+  });
+
   it("returns null for anything but a JSON object", () => {
     for (const raw of [null, undefined, "", "{", "[1]", "null", '"x"', "1"]) expect(decodeRoundOutcome(raw)).toBeNull();
   });

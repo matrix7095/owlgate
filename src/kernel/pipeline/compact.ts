@@ -58,9 +58,10 @@ function shorten<T extends string | null | undefined>(text: T, max: number | und
 }
 
 function trimStep(s: PipelineStepView, max: number): PipelineStepView {
-  const { risk, rulings, trigger } = s, short = (text: string) => shorten(text, max);
+  const { risk, rulings, trigger, ownerQuestion: asked } = s, short = (text: string) => shorten(text, max);
   return {
     ...s, summary: shorten(s.summary, max), trigger: { ...trigger, reason: short(trigger.reason) }, ...(rulings ? { rulings: rulings.map((r) => ({ ...r, reason: short(r.reason) })) } : {}),
+    ...(asked ? { ownerQuestion: { ...asked, ifNoDecision: shorten(asked.ifNoDecision, max), options: asked.options.map((o) => ({ ...o, label: short(o.label), tradeoffs: short(o.tradeoffs) })) } } : {}),
     ...(risk ? { risk: { ...risk, reasons: risk.reasons.map(short), matches: risk.matches.map((m) => ({ ...m, reason: short(m.reason) })) } } : {}),
   };
 }
