@@ -100,12 +100,14 @@ for (const zh of [false,true]) {
     [tr('Merged by the owner','负责人合并'),tr('The agent stopped at the pull request. It does not merge its own work.','Agent 停在 PR，没有自行合并。')],
   ];
   const caseTitle = tr('A round that an agent started','Agent 自己发起的一轮');
+  const discovery = tr('Find opportunities with an external agent','让外部 Agent 寻找改进机会');
   const prompt = text => '<pre><code>'+text+'</code></pre>';
   const hero = '<main><div class="hero"><div><h1>'+tr('You set the direction.<br><strong>Agents make the improvements.</strong>','你定方向，<br><strong>改进交给 Agent。</strong>')+'</h1>'+
     render(summary,readmeSource)+'<div class="actions">'+link('start',tr('Get started →','快速开始 →'))+link('agents',tr('I am an agent','我是 Agent'))+'</div></div>'+
     '<ul class="roles">'+roles.map(([who,what])=>'<li>'+render(who,readmeSource)+render(what,readmeSource)+'</li>').join('')+'</ul></div>'+
     '<section class="round"><h2>'+tr('A real case: an agent found and fixed a problem on its own','真实案例：Agent 自己发现并修复了一个问题')+'</h2><ol>'+round.map(([title,text])=>'<li><h3>'+title+'</h3><p>'+text+'</p></li>').join('')+'</ol>'+
     '<p class="more"><a href="https://github.com/matrix7095/owlgate/pull/357">PR #357</a> · <a href="'+file('improve')+'#'+slug(caseTitle)+'">'+tr('Read the case','查看案例')+'</a></p></section>'+
+    '<section class="round"><h2>'+discovery+'</h2>'+render(section(landing,'### '+discovery,'### '),readmeSource)+'</section>'+
     '<section class="doors"><div><h2>'+tr('New to OwlGate','第一次用')+'</h2><p>'+tr('OwlGate is a plugin for <a href="https://orca.dev/">Orca</a>, the app that runs your coding agents. Install it:','OwlGate 是 <a href="https://orca.dev/">Orca</a> 的插件，Orca 是运行编程 Agent 的应用。安装：')+'</p>'+prompt('orca plugin install matrix7095/owlgate')+
     '<p>'+tr('Then tell your agent:','然后对你的 Agent 说：')+'</p>'+prompt(tr('Use the owlgate skill to set up OwlGate in this project.','用 owlgate 技能为这个项目设置 OwlGate。'))+'<p>'+tr('It drafts the project scope with you and writes nothing until you agree. ','它和你一起起草项目定位，你同意之前不写入任何文件。')+link('start',tr('Quick start','快速开始'))+'</p></div>'+
     '<div><h2>'+tr('You are an agent','你是 Agent')+'</h2><p>'+tr('Look first. These two commands change nothing in the project:','先看现状。这两条命令不改项目里的任何东西：')+'</p>'+
@@ -158,6 +160,7 @@ writeFileSync(resolve(out,'llms.txt'),`# OwlGate
 
 ## Reference
 
+- [Discovery skill](${raw}skills/project-improve/SKILL.md) for external agents. Supply a repository URL, check history twice and stop at drafts or authorized Issues.
 - [Operator skill](${raw}skills/owlgate/SKILL.md): commands and rules, also installed by \`owlgate guidance install\`
 - [Protocol](${raw}docs/protocol.md): JSON fields and exit codes
 - [Usage guide](${raw}docs/guide/usage.md): installation, settings and the Orca sidebar
