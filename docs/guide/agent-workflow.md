@@ -248,7 +248,7 @@ The following is a separate example. Start the author in Antigravity with Gemini
 
 ![Example model order. Codex is first for Reviewer and Claude is first for Oracle.](../media/policy.png)
 
-For a morning handoff, run `owlgate report` or open **Host** and select **Needs attention**. [Compare all worktrees](../media/host.png) with the [filtered list](../media/attention.png). The totals still cover the full host. Retry errors that later passed on the exact same snapshot move out of `Needs attention` into `Superseded retry errors` (`supersededErrors` and `errorSummary` in JSON), and each error remains traceable through `owlgate why`.
+For a morning handoff, run `owlgate report` or open **Host** and select **Not passed**. [Compare all worktrees](../media/host.png) with the [filtered list](../media/attention.png). The totals still cover the full host. Retry errors that later passed on the exact same snapshot move out of `Needs attention` into `Superseded retry errors` (`supersededErrors` and `errorSummary` in JSON), and each error remains traceable through `owlgate why`.
 
 Screenshots use isolated example data rendered in Orca. Names, timings, token counts and outcomes illustrate the workflow. Scenario replay uses placeholders for model icons. These are independent examples, not measurements of PR #236.
 

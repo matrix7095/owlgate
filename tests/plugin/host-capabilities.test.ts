@@ -225,7 +225,7 @@ describe("host-capabilities pure helpers", () => {
         }),
       ),
     ).toMatchObject({
-      text: "OwlGate · Online",
+      text: "OwlGate · 2 waiting for you",
       tone: "neutral",
       tooltip: expect.stringContaining("2 human"),
     });
@@ -951,7 +951,7 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(5_500);
       expect(runRemote).toHaveBeenCalledTimes(4);
       expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({
-        text: "OwlGate · Online",
+        text: "OwlGate · 1 waiting for you",
         tone: "neutral",
         tooltip: expect.stringContaining("1 human"),
       });

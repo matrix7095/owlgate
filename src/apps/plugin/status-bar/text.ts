@@ -24,13 +24,21 @@ export function describeStatusBar(snap: V1PanelSnapshot | null, locale: Supporte
     const badge = syncBadge(locale, current, snap.hostError, isSyncing);
     return show({ text: `OwlGate · ${badge.text}`, tone: badge.tone, tip: `${host} · ${badge.text}` });
   }
-  const entry: Entry = snap.paused ? { text: m.statusbar_paused({}, o), tone: "warning", tip: m.statusbar_tip_paused({ host }, o) } : describeDelegation(readDelegation(snap, nowMs), host, o), gates = countGates(snap, o);
-  return show({ ...entry, tip: gates ? [entry.tip, gates, m.statusbar_tip_click_footer({}, o)].join("\n") : m.statusbar_tip_inline_toggle({ head: entry.tip }, o) });
+  const gates = countGates(snap), entry = snap.paused ? { text: m.statusbar_paused({}, o), tone: "warning", tip: m.statusbar_tip_paused({ host }, o) } as const : describeOpen(readDelegation(snap, nowMs), host, gates.human, o), summary = summarizeGates(gates, o);
+  return show({ ...entry, tip: summary ? [entry.tip, summary, m.statusbar_tip_click_footer({}, o)].join("\n") : m.statusbar_tip_inline_toggle({ head: entry.tip }, o) });
+}
+/** "Online" would sound as if nothing had to be done. The time that is left of a delegation stays, and so does the calm color. */
+function describeOpen(state: StatusBarDelegation, host: string, waiting: number, o: Locale): Entry {
+  const entry = describeDelegation(state, host, o), count = m.statusbar_waiting({ count: waiting }, o);
+  return waiting === 0 ? entry : { ...entry, text: `${state.kind.startsWith("delegated") ? entry.text : "OwlGate"} · ${count}` };
 }
 
-function countGates({ pipelines }: V1PanelSnapshot, o: Locale): string | null {
-  const states = (pipelines ?? []).map((pipeline) => { const attention = classifyPipelineAttention(pipeline); return attention === "human" || attention === "error" ? attention : pipeline.state; }), countOf = (state: string) => states.filter((other) => other === state).length;
-  const [running, human, error] = [countOf("running"), states.filter((s) => s === "human").length, countOf("error")] as [number, number, number];
+type GateCounts = Readonly<Record<"running" | "human" | "error", number>>;
+function countGates({ pipelines }: V1PanelSnapshot): GateCounts {
+  const states = (pipelines ?? []).map((pipeline) => classifyPipelineAttention(pipeline) ?? pipeline.state), countOf = (state: keyof GateCounts) => states.filter((other) => other === state).length;
+  return { running: countOf("running"), human: countOf("human"), error: countOf("error") };
+}
+function summarizeGates({ running, human, error }: GateCounts, o: Locale): string | null {
   const parts = [...(running ? [m.statusbar_tip_gates_running({ count: running }, o)] : []), ...(human ? [m.statusbar_tip_gates_human({ count: human }, o)] : []), ...(error ? [m.statusbar_tip_gates_error({ count: error }, o)] : [])];
   return parts.length > 0 ? m.statusbar_tip_gates_summary({ parts: parts.join(" · ") }, o) : null;
 }

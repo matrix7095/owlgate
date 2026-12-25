@@ -289,7 +289,7 @@ describe("status bar delegation display & live expiry resolution", () => {
     });
   });
 
-  it("handles malformed refreshedAt without throwing and keeps gate summary inside tooltip only", () => {
+  it("handles malformed refreshedAt without throwing, counts what waits for the owner, and keeps the gate summary inside the tooltip", () => {
     const badRefSnap = makeSnap({
       refreshedAt: "",
       delegation: {
@@ -305,7 +305,7 @@ describe("status bar delegation display & live expiry resolution", () => {
       ],
     });
     const out = deriveStatusBarUpdate(badRefSnap, null, "zh-CN");
-    expect(out.text).toMatch(/^OwlGate · (?:托管中|在线)/);
+    expect(out.text).toBe("OwlGate · 1 件等你");
     expect(out.tooltip).toContain("门禁：1 进行中 · 1 需人工 · 1 出错");
     expect(out.tooltip).toContain("点击切换侧边栏");
   });
