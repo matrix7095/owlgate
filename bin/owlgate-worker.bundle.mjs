@@ -7323,7 +7323,7 @@ function createValidator(schema) {
   }
   return validate.errors = null, validate;
 }
-var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "NO_CHANGE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, same_plan: { type: ["boolean", "null"] }, revisit_when: { type: ["string", "null"] }, reopen_reason: { type: ["string", "null"] }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } }, ask_owner_reason: { type: ["string", "null"], enum: ["scope_change", "new_responsibility", "user_cost", "low_confidence", "red_line", null] }, recommendation: { type: ["string", "null"] }, owner_options: { type: "array", items: { $ref: "#/definitions/OracleOwnerOption" } }, if_no_decision: { type: ["string", "null"] }, ledger: { type: ["string", "null"] } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleOwnerOption: { type: "object", additionalProperties: !1, required: ["id", "label", "tradeoffs", "reversible"], properties: { id: { type: "string", minLength: 1 }, label: { type: "string", minLength: 1 }, tradeoffs: { type: "string", minLength: 1 }, reversible: { type: "boolean" } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 }, confirm_plans: { type: "boolean" } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 }, confirm_plans: { type: "boolean" } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } }), validateStatusSnapshot = createValidator({ type: "object", required: ["snapshotVersion", "presence", "paused", "delegation", "worktreeBadge", "pipelines"], properties: { snapshotVersion: { const: 1 }, presence: { type: "string", enum: ["online", "resting"] }, paused: { type: "boolean" }, delegation: { $ref: "#/definitions/StatusDelegation" }, worktreeBadge: { $ref: "#/definitions/StatusBadge" }, pipelines: { type: "array", items: { $ref: "#/definitions/StatusPipeline" } }, projectReports: { type: "array", items: { $ref: "#/definitions/StatusProjectReport" } }, worktreeDiff: { $ref: "#/definitions/StatusWorktreeDiff" }, rubricsCatalog: { type: "array", items: { $ref: "#/definitions/StatusRubric" } }, rubricsWarnings: { type: "array", items: { type: "string" } } }, definitions: { StatusFinding: { type: "object", required: ["caseId", "id", "severity", "claim", "file", "line", "acceptanceCriteria", "status", "firstRound", "lastRound", "dispute", "rulingReason"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, claim: { type: "string" }, file: { type: ["string", "null"] }, line: { type: ["number", "null"] }, acceptanceCriteria: { type: ["string", "null"] }, status: { type: "string", enum: ["open", "resolved", "overruled", "upheld"] }, firstRound: { type: "number" }, lastRound: { type: "number" }, dispute: { type: ["string", "null"] }, rulingReason: { type: ["string", "null"] }, caseId: { type: "string", minLength: 1 }, evidence: { type: ["string", "null"] }, repro: { type: ["string", "null"] } } }, StatusRiskMatch: { type: "object", required: ["id", "reason", "matchedPaths", "reviewMode"], properties: { id: { type: "string" }, reason: { type: "string" }, matchedPaths: { type: "array", items: { type: "string" } }, reviewMode: { type: "string", enum: ["block", "warn"] } } }, StatusRisk: { type: "object", required: ["tier", "reviewBlocking", "ruleIds", "reasons", "matchedFiles", "matches"], properties: { tier: { type: "string", enum: ["L0", "L1", "L2"] }, reviewBlocking: { type: "boolean" }, ruleIds: { type: "array", items: { type: "string" } }, reasons: { type: "array", items: { type: "string" } }, matchedFiles: { type: "array", items: { type: "string" } }, matches: { type: "array", items: { $ref: "#/definitions/StatusRiskMatch" } } } }, StatusTrigger: { type: "object", required: ["kind", "ruleIndex", "reason", "headSha"], properties: { kind: { type: "string" }, ruleIndex: { type: ["number", "null"] }, reason: { type: "string" }, headSha: { type: ["string", "null"] } } }, StatusRuling: { type: "object", required: ["findingId", "ruling", "reason"], properties: { findingId: { type: "string" }, ruling: { type: "string" }, reason: { type: "string" } } }, StatusStep: { type: "object", required: ["key", "caseId", "role", "kind", "label", "round", "agent", "model", "effort", "family", "startedAt", "endedAt", "durationMs", "tokens", "verdict", "conclusion", "summary", "trigger", "raised", "resolved", "sessionId", "terminalHandle", "sessionAlive"], properties: { key: { type: "string", minLength: 1 }, caseId: { type: "string", minLength: 1 }, role: { type: "string", enum: ["reviewer", "oracle"] }, kind: { type: "string" }, label: { type: "string" }, round: { type: "number" }, agent: { type: ["string", "null"] }, model: { type: ["string", "null"] }, effort: { type: ["string", "null"] }, family: { type: ["string", "null"] }, startedAt: { type: "string" }, endedAt: { type: ["string", "null"] }, durationMs: { type: ["number", "null"] }, tokens: { type: ["number", "null"] }, verdict: { type: "string", enum: ["running", "block", "pass", "approve", "revise", "decided", "ruled", "skipped", "human", "error", "tampered"] }, conclusion: { type: ["string", "null"] }, summary: { type: ["string", "null"] }, trigger: { $ref: "#/definitions/StatusTrigger" }, raised: { type: "array", items: { type: "string" } }, resolved: { type: "array", items: { type: "string" } }, sessionId: { type: ["string", "null"] }, terminalHandle: { type: ["string", "null"] }, sessionAlive: { type: "boolean" }, unconfirmedSince: { type: "string" }, attention: { type: "string", enum: ["reviewer_question", "invalid_conclusion"] }, remaining: { type: "array", items: { type: "string" } }, targetCaseId: { type: ["string", "null"] }, ruledFindingIds: { type: "array", items: { type: "string" } }, rulings: { type: "array", items: { $ref: "#/definitions/StatusRuling" } }, risk: { $ref: "#/definitions/StatusRisk" } } }, StatusTotals: { type: "object", required: ["durationMs", "tokens", "findings", "resolved", "open"], properties: { durationMs: { type: ["number", "null"] }, tokens: { type: ["number", "null"] }, findings: { type: "number" }, resolved: { type: "number" }, open: { type: "number" }, blockers: { type: "number" }, blockersResolved: { type: "number" }, blockersOpen: { type: "number" }, advisories: { type: "number" } } }, StatusPipeline: { type: "object", required: ["worktreePath", "repo", "branch", "updatedAt", "state", "totals", "steps", "findings"], properties: { worktreePath: { type: "string", minLength: 1 }, repo: { type: "string" }, branch: { type: ["string", "null"] }, updatedAt: { type: "string" }, state: { type: "string", enum: ["running", "pass", "blocked", "human", "idle"] }, totals: { $ref: "#/definitions/StatusTotals" }, steps: { type: "array", items: { $ref: "#/definitions/StatusStep" } }, findings: { type: "array", items: { $ref: "#/definitions/StatusFinding" } } } }, StatusLease: { type: "object", required: ["leaseId", "scopeType", "repo", "maxDecisions", "usedDecisions", "grantedAt", "expiresAt"], properties: { leaseId: { type: "string", minLength: 1 }, scopeType: { type: "string", enum: ["repo", "global"] }, repo: { type: ["string", "null"] }, maxDecisions: { type: "integer", minimum: 1 }, usedDecisions: { type: "integer", minimum: 0 }, grantedAt: { type: "string" }, expiresAt: { type: "string" } } }, StatusDecision: { type: "object", required: ["caseId", "leaseId", "route", "optionId", "confidence", "rationale", "compensationJson", "reviewStatus", "reviewedAt", "createdAt"], properties: { caseId: { type: "string", minLength: 1 }, leaseId: { type: ["string", "null"] }, route: { type: "string" }, optionId: { type: ["string", "null"] }, confidence: { type: ["string", "null"] }, rationale: { type: ["string", "null"] }, compensationJson: { type: ["string", "null"] }, reviewStatus: { type: "string", enum: ["pending", "accepted", "rolled_back"] }, reviewedAt: { type: ["string", "null"] }, createdAt: { type: "string" } } }, StatusScriptProbe: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" }, state: { type: "string", enum: ["online", "resting", "default"] }, reason: { type: ["string", "null"] }, error: { type: "string" }, durationMs: { type: "number" } } }, StatusQuietWindow: { type: "object", required: ["start", "end", "timezone"], properties: { start: { type: "string" }, end: { type: "string" }, timezone: { type: "string" } } }, StatusDelegation: { type: "object", required: ["presence", "route", "reason", "allowOracleDecide", "enabled", "activeLease", "remainingLeaseMs", "remainingBudget", "quietWindow", "script", "scriptProbe", "pendingDecisions"], properties: { presence: { type: "string", enum: ["online", "resting"] }, route: { type: "string", enum: ["paused", "pep_blocked", "lease", "script_resting", "script_online", "quiet_window", "default_online"] }, reason: { type: "string" }, allowOracleDecide: { type: "boolean" }, enabled: { type: "boolean" }, activeLease: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusLease" }] }, remainingLeaseMs: { type: ["number", "null"] }, remainingBudget: { type: ["number", "null"] }, quietWindow: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusQuietWindow" }] }, script: { type: ["string", "null"] }, scriptProbe: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusScriptProbe" }] }, pendingDecisions: { type: "array", items: { $ref: "#/definitions/StatusDecision" } }, reasonCode: { type: "string" }, reasonParams: { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }] } }, onlineOverrideUntil: { type: ["string", "null"] }, recentDecisions: { type: "array", items: { $ref: "#/definitions/StatusDecision" } } } }, StatusBadge: { type: "object", required: ["enabled", "style"], properties: { enabled: { type: "boolean" }, style: { type: "string", enum: ["emoji", "minimal", "text"] } } }, StatusWorktreeDiff: { type: "object", required: ["worktreePath", "scope", "files", "added", "deleted"], properties: { worktreePath: { type: "string", minLength: 1 }, scope: { type: "string", enum: ["working", "branch", "clean"] }, files: { type: "integer", minimum: 0 }, added: { type: "integer", minimum: 0 }, deleted: { type: "integer", minimum: 0 } } }, StatusHotspotFile: { type: "object", required: ["file", "casesCount", "findingsCount", "blockerCount"], properties: { file: { type: "string" }, casesCount: { type: "number" }, findingsCount: { type: "number" }, blockerCount: { type: "number" } } }, StatusRubricStat: { type: "object", required: ["rubricId", "total", "overruled", "effectiveFalsePositiveRate"], properties: { rubricId: { type: "string" }, total: { type: "number" }, overruled: { type: "number" }, effectiveFalsePositiveRate: { type: "number" } } }, StatusProjectReport: { type: "object", required: ["repo", "repoRoot", "worktreePath", "worktreePaths", "windowDays", "reviewedCases", "firstPassCount", "averageRounds", "medianRoundDurationMs", "multiRoundBlockers", "hotspotFiles", "rubricStats"], properties: { repo: { type: "string" }, repoRoot: { type: ["string", "null"] }, worktreePath: { type: "string" }, worktreePaths: { type: "array", items: { type: "string" } }, windowDays: { type: "number" }, reviewedCases: { type: "number" }, firstPassCount: { type: "number" }, averageRounds: { type: ["number", "null"] }, medianRoundDurationMs: { type: ["number", "null"] }, multiRoundBlockers: { type: "number" }, hotspotFiles: { type: "array", items: { $ref: "#/definitions/StatusHotspotFile" } }, rubricStats: { type: "array", items: { $ref: "#/definitions/StatusRubricStat" } } } }, StatusRubric: { type: "object", required: ["id", "namespace", "version", "description", "roles", "stages", "paths", "defaultEnforcement", "estimatedTokens", "sourcePath", "hasPrecheck", "preview"], properties: { id: { type: "string", minLength: 1 }, namespace: { type: "string", enum: ["owlgate", "user", "repo"] }, version: { type: "number" }, description: { type: "string" }, roles: { type: "array", items: { type: "string", enum: ["reviewer", "oracle"] } }, stages: { type: "array", items: { type: "string", enum: ["review", "plan", "decide", "arbitrate"] } }, paths: { type: "array", items: { type: "string" } }, defaultEnforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, estimatedTokens: { type: "number" }, sourcePath: { type: "string" }, hasPrecheck: { type: "boolean" }, preview: { type: "string" } } } } });
+var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "NO_CHANGE", "ASK_OWNER", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, same_plan: { type: ["boolean", "null"] }, revisit_when: { type: ["string", "null"] }, reopen_reason: { type: ["string", "null"] }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } }, ask_owner_reason: { type: ["string", "null"], enum: ["scope_change", "new_responsibility", "user_cost", "low_confidence", "red_line", null] }, recommendation: { type: ["string", "null"] }, owner_options: { type: "array", items: { $ref: "#/definitions/OracleOwnerOption" } }, if_no_decision: { type: ["string", "null"] }, ledger: { type: ["string", "null"] } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleOwnerOption: { type: "object", additionalProperties: !1, required: ["id", "label", "tradeoffs", "reversible"], properties: { id: { type: "string", minLength: 1 }, label: { type: "string", minLength: 1 }, tradeoffs: { type: "string", minLength: 1 }, reversible: { type: "boolean" } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 }, confirm_plans: { type: "boolean" } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 }, confirm_plans: { type: "boolean" } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } }), validateStatusSnapshot = createValidator({ type: "object", required: ["snapshotVersion", "presence", "paused", "delegation", "worktreeBadge", "pipelines"], properties: { snapshotVersion: { const: 1 }, presence: { type: "string", enum: ["online", "resting"] }, paused: { type: "boolean" }, delegation: { $ref: "#/definitions/StatusDelegation" }, worktreeBadge: { $ref: "#/definitions/StatusBadge" }, pipelines: { type: "array", items: { $ref: "#/definitions/StatusPipeline" } }, projectReports: { type: "array", items: { $ref: "#/definitions/StatusProjectReport" } }, worktreeDiff: { $ref: "#/definitions/StatusWorktreeDiff" }, rubricsCatalog: { type: "array", items: { $ref: "#/definitions/StatusRubric" } }, rubricsWarnings: { type: "array", items: { type: "string" } } }, definitions: { StatusFinding: { type: "object", required: ["caseId", "id", "severity", "claim", "file", "line", "acceptanceCriteria", "status", "firstRound", "lastRound", "dispute", "rulingReason"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, claim: { type: "string" }, file: { type: ["string", "null"] }, line: { type: ["number", "null"] }, acceptanceCriteria: { type: ["string", "null"] }, status: { type: "string", enum: ["open", "resolved", "overruled", "upheld"] }, firstRound: { type: "number" }, lastRound: { type: "number" }, dispute: { type: ["string", "null"] }, rulingReason: { type: ["string", "null"] }, caseId: { type: "string", minLength: 1 }, evidence: { type: ["string", "null"] }, repro: { type: ["string", "null"] } } }, StatusRiskMatch: { type: "object", required: ["id", "reason", "matchedPaths", "reviewMode"], properties: { id: { type: "string" }, reason: { type: "string" }, matchedPaths: { type: "array", items: { type: "string" } }, reviewMode: { type: "string", enum: ["block", "warn"] } } }, StatusRisk: { type: "object", required: ["tier", "reviewBlocking", "ruleIds", "reasons", "matchedFiles", "matches"], properties: { tier: { type: "string", enum: ["L0", "L1", "L2"] }, reviewBlocking: { type: "boolean" }, ruleIds: { type: "array", items: { type: "string" } }, reasons: { type: "array", items: { type: "string" } }, matchedFiles: { type: "array", items: { type: "string" } }, matches: { type: "array", items: { $ref: "#/definitions/StatusRiskMatch" } } } }, StatusTrigger: { type: "object", required: ["kind", "ruleIndex", "reason", "headSha"], properties: { kind: { type: "string" }, ruleIndex: { type: ["number", "null"] }, reason: { type: "string" }, headSha: { type: ["string", "null"] } } }, StatusRuling: { type: "object", required: ["findingId", "ruling", "reason"], properties: { findingId: { type: "string" }, ruling: { type: "string" }, reason: { type: "string" } } }, StatusOwnerQuestion: { type: "object", required: ["reason", "recommendation", "options", "ifNoDecision"], properties: { reason: { type: ["string", "null"] }, recommendation: { type: ["string", "null"] }, options: { type: "array", items: { type: "object", required: ["id", "label", "tradeoffs", "reversible"], properties: { id: { type: "string", minLength: 1 }, label: { type: "string" }, tradeoffs: { type: "string" }, reversible: { type: "boolean" } } } }, ifNoDecision: { type: ["string", "null"] } } }, StatusStep: { type: "object", required: ["key", "caseId", "role", "kind", "label", "round", "agent", "model", "effort", "family", "startedAt", "endedAt", "durationMs", "tokens", "verdict", "conclusion", "summary", "trigger", "raised", "resolved", "sessionId", "terminalHandle", "sessionAlive"], properties: { key: { type: "string", minLength: 1 }, caseId: { type: "string", minLength: 1 }, role: { type: "string", enum: ["reviewer", "oracle"] }, kind: { type: "string" }, label: { type: "string" }, round: { type: "number" }, agent: { type: ["string", "null"] }, model: { type: ["string", "null"] }, effort: { type: ["string", "null"] }, family: { type: ["string", "null"] }, startedAt: { type: "string" }, endedAt: { type: ["string", "null"] }, durationMs: { type: ["number", "null"] }, tokens: { type: ["number", "null"] }, verdict: { type: "string", enum: ["running", "block", "pass", "approve", "revise", "decided", "ruled", "skipped", "human", "error", "tampered"] }, conclusion: { type: ["string", "null"] }, summary: { type: ["string", "null"] }, trigger: { $ref: "#/definitions/StatusTrigger" }, raised: { type: "array", items: { type: "string" } }, resolved: { type: "array", items: { type: "string" } }, sessionId: { type: ["string", "null"] }, terminalHandle: { type: ["string", "null"] }, sessionAlive: { type: "boolean" }, unconfirmedSince: { type: "string" }, attention: { type: "string", enum: ["reviewer_question", "invalid_conclusion"] }, ownerQuestion: { $ref: "#/definitions/StatusOwnerQuestion" }, remaining: { type: "array", items: { type: "string" } }, targetCaseId: { type: ["string", "null"] }, ruledFindingIds: { type: "array", items: { type: "string" } }, rulings: { type: "array", items: { $ref: "#/definitions/StatusRuling" } }, risk: { $ref: "#/definitions/StatusRisk" } } }, StatusTotals: { type: "object", required: ["durationMs", "tokens", "findings", "resolved", "open"], properties: { durationMs: { type: ["number", "null"] }, tokens: { type: ["number", "null"] }, findings: { type: "number" }, resolved: { type: "number" }, open: { type: "number" }, blockers: { type: "number" }, blockersResolved: { type: "number" }, blockersOpen: { type: "number" }, advisories: { type: "number" } } }, StatusPipeline: { type: "object", required: ["worktreePath", "repo", "branch", "updatedAt", "state", "totals", "steps", "findings"], properties: { worktreePath: { type: "string", minLength: 1 }, repo: { type: "string" }, branch: { type: ["string", "null"] }, updatedAt: { type: "string" }, state: { type: "string", enum: ["running", "pass", "blocked", "human", "idle"] }, totals: { $ref: "#/definitions/StatusTotals" }, steps: { type: "array", items: { $ref: "#/definitions/StatusStep" } }, findings: { type: "array", items: { $ref: "#/definitions/StatusFinding" } } } }, StatusLease: { type: "object", required: ["leaseId", "scopeType", "repo", "maxDecisions", "usedDecisions", "grantedAt", "expiresAt"], properties: { leaseId: { type: "string", minLength: 1 }, scopeType: { type: "string", enum: ["repo", "global"] }, repo: { type: ["string", "null"] }, maxDecisions: { type: "integer", minimum: 1 }, usedDecisions: { type: "integer", minimum: 0 }, grantedAt: { type: "string" }, expiresAt: { type: "string" } } }, StatusDecision: { type: "object", required: ["caseId", "leaseId", "route", "optionId", "confidence", "rationale", "compensationJson", "reviewStatus", "reviewedAt", "createdAt"], properties: { caseId: { type: "string", minLength: 1 }, leaseId: { type: ["string", "null"] }, route: { type: "string" }, optionId: { type: ["string", "null"] }, confidence: { type: ["string", "null"] }, rationale: { type: ["string", "null"] }, compensationJson: { type: ["string", "null"] }, reviewStatus: { type: "string", enum: ["pending", "accepted", "rolled_back"] }, reviewedAt: { type: ["string", "null"] }, createdAt: { type: "string" } } }, StatusScriptProbe: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" }, state: { type: "string", enum: ["online", "resting", "default"] }, reason: { type: ["string", "null"] }, error: { type: "string" }, durationMs: { type: "number" } } }, StatusQuietWindow: { type: "object", required: ["start", "end", "timezone"], properties: { start: { type: "string" }, end: { type: "string" }, timezone: { type: "string" } } }, StatusDelegation: { type: "object", required: ["presence", "route", "reason", "allowOracleDecide", "enabled", "activeLease", "remainingLeaseMs", "remainingBudget", "quietWindow", "script", "scriptProbe", "pendingDecisions"], properties: { presence: { type: "string", enum: ["online", "resting"] }, route: { type: "string", enum: ["paused", "pep_blocked", "lease", "script_resting", "script_online", "quiet_window", "default_online"] }, reason: { type: "string" }, allowOracleDecide: { type: "boolean" }, enabled: { type: "boolean" }, activeLease: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusLease" }] }, remainingLeaseMs: { type: ["number", "null"] }, remainingBudget: { type: ["number", "null"] }, quietWindow: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusQuietWindow" }] }, script: { type: ["string", "null"] }, scriptProbe: { anyOf: [{ type: "null" }, { $ref: "#/definitions/StatusScriptProbe" }] }, pendingDecisions: { type: "array", items: { $ref: "#/definitions/StatusDecision" } }, reasonCode: { type: "string" }, reasonParams: { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }] } }, onlineOverrideUntil: { type: ["string", "null"] }, recentDecisions: { type: "array", items: { $ref: "#/definitions/StatusDecision" } } } }, StatusBadge: { type: "object", required: ["enabled", "style"], properties: { enabled: { type: "boolean" }, style: { type: "string", enum: ["emoji", "minimal", "text"] } } }, StatusWorktreeDiff: { type: "object", required: ["worktreePath", "scope", "files", "added", "deleted"], properties: { worktreePath: { type: "string", minLength: 1 }, scope: { type: "string", enum: ["working", "branch", "clean"] }, files: { type: "integer", minimum: 0 }, added: { type: "integer", minimum: 0 }, deleted: { type: "integer", minimum: 0 } } }, StatusHotspotFile: { type: "object", required: ["file", "casesCount", "findingsCount", "blockerCount"], properties: { file: { type: "string" }, casesCount: { type: "number" }, findingsCount: { type: "number" }, blockerCount: { type: "number" } } }, StatusRubricStat: { type: "object", required: ["rubricId", "total", "overruled", "effectiveFalsePositiveRate"], properties: { rubricId: { type: "string" }, total: { type: "number" }, overruled: { type: "number" }, effectiveFalsePositiveRate: { type: "number" } } }, StatusProjectReport: { type: "object", required: ["repo", "repoRoot", "worktreePath", "worktreePaths", "windowDays", "reviewedCases", "firstPassCount", "averageRounds", "medianRoundDurationMs", "multiRoundBlockers", "hotspotFiles", "rubricStats"], properties: { repo: { type: "string" }, repoRoot: { type: ["string", "null"] }, worktreePath: { type: "string" }, worktreePaths: { type: "array", items: { type: "string" } }, windowDays: { type: "number" }, reviewedCases: { type: "number" }, firstPassCount: { type: "number" }, averageRounds: { type: ["number", "null"] }, medianRoundDurationMs: { type: ["number", "null"] }, multiRoundBlockers: { type: "number" }, hotspotFiles: { type: "array", items: { $ref: "#/definitions/StatusHotspotFile" } }, rubricStats: { type: "array", items: { $ref: "#/definitions/StatusRubricStat" } } } }, StatusRubric: { type: "object", required: ["id", "namespace", "version", "description", "roles", "stages", "paths", "defaultEnforcement", "estimatedTokens", "sourcePath", "hasPrecheck", "preview"], properties: { id: { type: "string", minLength: 1 }, namespace: { type: "string", enum: ["owlgate", "user", "repo"] }, version: { type: "number" }, description: { type: "string" }, roles: { type: "array", items: { type: "string", enum: ["reviewer", "oracle"] } }, stages: { type: "array", items: { type: "string", enum: ["review", "plan", "decide", "arbitrate"] } }, paths: { type: "array", items: { type: "string" } }, defaultEnforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, estimatedTokens: { type: "number" }, sourcePath: { type: "string" }, hasPrecheck: { type: "boolean" }, preview: { type: "string" } } } } });
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -8929,16 +8929,31 @@ function parseStored(raw) {
     return null;
   }
 }
-var strings = (v) => Array.isArray(v) ? v.flatMap((id) => nonEmptyString(id) ?? []) : null, decodeRuling = (o) => ({ findingId: nonEmptyString(o.finding_id ?? o.findingId) ?? "", ruling: nonEmptyString(o.ruling) ?? "", reason: nonEmptyString(o.reason) ?? "" }), waitsForConfirmation = (p, effective) => effective === "CONFIRM" || effective === "ASK_OWNER" && p.confirm_pending === !0 && p.owner_question_kind === "confirm_plan";
+var strings = (v) => Array.isArray(v) ? v.flatMap((id) => nonEmptyString(id) ?? []) : null, decodeRuling = (o) => ({ findingId: nonEmptyString(o.finding_id ?? o.findingId) ?? "", ruling: nonEmptyString(o.ruling) ?? "", reason: nonEmptyString(o.reason) ?? "" }), waitsForConfirmation = (p, effective) => effective === "CONFIRM" || effective === "ASK_OWNER" && p.confirm_pending === !0 && p.owner_question_kind === "confirm_plan", oneLine = (v) => typeof v == "string" ? nonEmptyString(v.replace(/[\s\p{Cc}]+/gu, " ")) : null;
+function decodeOption(o) {
+  let id = oneLine(o.id);
+  return id ? [{ id, label: oneLine(o.label) ?? id, tradeoffs: nonEmptyString(o.tradeoffs) ?? "", reversible: o.reversible === !0 }] : [];
+}
+function decodeOwnerQuestion(p, result) {
+  let options = result === "ASK_OWNER" || result === "ESCALATE_HUMAN" ? (objects(p.owner_options) ?? []).flatMap(decodeOption) : [];
+  return options.length === 0 ? null : {
+    options,
+    reason: nonEmptyString(p.ask_owner_reason),
+    recommendation: oneLine(p.recommendation),
+    confidence: nonEmptyString(p.confidence),
+    ifNoDecision: nonEmptyString(p.if_no_decision),
+    ledger: nonEmptyString(p.ledger)
+  };
+}
 function decodeRoundOutcome(raw) {
   let p = parseStored(raw);
   if (!p) return null;
-  let { verdict, attention, project_source: source } = p, result = nonEmptyString(p.result), effective = nonEmptyString(p.effective_result), confirmPending = waitsForConfirmation(p, effective), maxRounds = p.plan_max_rounds, attempts = p.attempts;
+  let { verdict, attention, project_source: source } = p, result = nonEmptyString(p.result), effective = nonEmptyString(p.effective_result), confirmPending = waitsForConfirmation(p, effective), effectiveResult = confirmPending ? "CONFIRM" : effective ?? result, maxRounds = p.plan_max_rounds, attempts = p.attempts;
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
     verdictText: nonEmptyString(verdict),
     result,
-    effectiveResult: confirmPending ? "CONFIRM" : effective ?? result,
+    effectiveResult,
     optionId: nonEmptyString(p.option_id),
     summary: nonEmptyString(p.summary),
     rationale: nonEmptyString(p.rationale),
@@ -8949,6 +8964,7 @@ function decodeRoundOutcome(raw) {
     carryReason: nonEmptyString(p.carry_reason),
     recoveredFrom: nonEmptyString(p.recovered_from),
     attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
+    ownerQuestion: decodeOwnerQuestion(p, effectiveResult),
     interruptedDigest: nonEmptyString(p.interrupted_digest),
     softLanded: p.soft_landed === !0,
     confirmPending,
@@ -9784,58 +9800,56 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_demo_weekend_label: ["Minimal example", "\u6781\u7B80\u793A\u4F8B"],
   delegation_demo_weekend_summary: ["Delegate all day on weekends; follow quiet window on weekdays", "\u5468\u672B\u5168\u5929\u6258\u7BA1\uFF0C\u5DE5\u4F5C\u65E5\u6309\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5"],
   delegation_drawer_close: ["Close delegation drawer", "\u5173\u95ED\u6258\u7BA1\u62BD\u5C49"],
-  delegation_drawer_hint: ["Returns to online automatically on expiry; L2 red lines are never delegated", "\u5230\u671F\u81EA\u52A8\u5207\u56DE\u5728\u7EBF\uFF0CL2 \u7EA2\u7EBF\u6C38\u4E0D\u6258\u7BA1"],
-  delegation_drawer_repo_disabled_hint: ["Delegation is disabled in this repo; only host-wide leases are available", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF0C\u4EC5\u53EF\u7B7E\u53D1\u5F53\u524D\u4E3B\u673A\u5168\u90E8\u4ED3\u5E93\u7684\u79DF\u7EA6"],
-  delegation_drawer_title: ["Grant delegation lease", "\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6"],
+  delegation_drawer_hint: ["Ends by itself when the time is up. It can settle up to {max} small decisions for you. High-risk changes still wait for you.", "\u5230\u65F6\u95F4\u81EA\u52A8\u7ED3\u675F\u3002\u6700\u591A\u66FF\u4F60\u5B9A {max} \u4EF6\u5C0F\u4E8B\uFF0C\u9AD8\u98CE\u9669\u6539\u52A8\u4ECD\u7136\u7B49\u4F60\u3002"],
+  delegation_drawer_repo_disabled_hint: ["Delegation is off in this repo, so you can only start it for all repos on this host.", "\u5F53\u524D\u4ED3\u5E93\u5173\u95ED\u4E86\u6258\u7BA1\uFF0C\u53EA\u80FD\u5BF9\u5F53\u524D\u4E3B\u673A\u7684\u5168\u90E8\u4ED3\u5E93\u5F00\u59CB\u6258\u7BA1\u3002"],
+  delegation_drawer_title: ["Start delegation", "\u5F00\u59CB\u6258\u7BA1"],
   delegation_err_invalid_tz: ["Invalid timezone: {tz} (use an IANA timezone such as Asia/Shanghai)", "\u65F6\u533A\u65E0\u6548\uFF1A{tz}\uFF08\u8BF7\u4F7F\u7528 IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09"],
   delegation_err_window_format: ["Quiet window must be HH:MM-HH:MM (e.g. 23:00-08:30)", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u683C\u5F0F\u5FC5\u987B\u4E3A HH:MM-HH:MM\uFF08\u5982 23:00-08:30\uFF09"],
   delegation_err_window_range: ["Quiet window hours must be 00-23 and minutes 00-59", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u7684\u5C0F\u65F6\u8303\u56F4\u662F 00-23\uFF0C\u5206\u949F\u8303\u56F4\u662F 00-59"],
   delegation_err_window_same: ["Quiet window start and end cannot be identical", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u7684\u8D77\u6B62\u65F6\u95F4\u4E0D\u80FD\u76F8\u540C"],
   delegation_fill_path: ["Use path", "\u586B\u5165\u8DEF\u5F84"],
   delegation_footer_btn: ["Delegate", "\u6258\u7BA1"],
-  delegation_footer_btn_tip: ["Grant a time-bounded delegation lease", "\u7B7E\u53D1\u5E26\u8FC7\u671F\u65F6\u95F4\u7684\u6258\u7BA1\u79DF\u7EA6"],
+  delegation_footer_btn_tip: ["Let the agents settle small decisions for a while", "\u8BA9 Agent \u5728\u4E00\u6BB5\u65F6\u95F4\u91CC\u66FF\u4F60\u5B9A\u5C0F\u4E8B"],
   delegation_footer_disabled_tip: ["Delegation is disabled by policy", "\u7B56\u7565\u5DF2\u5173\u95ED\u6258\u7BA1"],
-  delegation_footer_go_online: ["Go online", "\u5207\u56DE\u5728\u7EBF"],
-  delegation_footer_go_online_tip: ["Delegated; click to return online", "\u6258\u7BA1\u4E2D\uFF0C\u70B9\u51FB\u5207\u56DE\u5728\u7EBF"],
-  delegation_footer_revoke: ["Revoke lease", "\u64A4\u9500\u79DF\u7EA6"],
-  delegation_footer_revoke_tip: ["Active lease; click to revoke and return online", "\u6258\u7BA1\u79DF\u7EA6\u751F\u6548\u4E2D\uFF0C\u70B9\u51FB\u64A4\u9500\u5E76\u5207\u56DE\u5728\u7EBF"],
-  delegation_footer_revoking: ["Revoking\u2026", "\u64A4\u9500\u4E2D\u2026"],
-  delegation_grant_btn: ["Grant lease", "\u7B7E\u53D1\u79DF\u7EA6"],
-  delegation_grant_failed: ["Failed to grant delegation lease", "\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25"],
-  delegation_granted: ["Delegation lease granted", "\u5DF2\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6"],
-  delegation_granting: ["Granting\u2026", "\u7B7E\u53D1\u4E2D\u2026"],
+  delegation_footer_revoke: ["End delegation", "\u7ED3\u675F\u6258\u7BA1"],
+  delegation_footer_revoke_tip: ["Delegated now. Click to end it, so every decision waits for you again", "\u6B63\u5728\u6258\u7BA1\u3002\u70B9\u51FB\u7ED3\u675F\uFF0C\u4E4B\u540E\u7684\u51B3\u5B9A\u90FD\u7B49\u4F60"],
+  delegation_footer_revoking: ["Ending\u2026", "\u6B63\u5728\u7ED3\u675F\u2026"],
+  delegation_grant_btn: ["Start delegation", "\u5F00\u59CB\u6258\u7BA1"],
+  delegation_grant_failed: ["Could not start the delegation", "\u6CA1\u80FD\u5F00\u59CB\u6258\u7BA1"],
+  delegation_granted: ["Delegation started", "\u5DF2\u5F00\u59CB\u6258\u7BA1"],
+  delegation_granting: ["Starting\u2026", "\u6B63\u5728\u5F00\u59CB\u2026"],
   delegation_pending_count: ["{count}", "{count} \u9879"],
   delegation_pending_title: ["Pending delegated decisions", "\u5F85\u5BA1\u9605\u6258\u7BA1\u51B3\u7B56"],
   delegation_quiet_window_label: ["Quiet window", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5"],
   delegation_qw_hint_disabled_in_repo: ["Delegation is disabled in the active repo; this global window applies to other enabled repos.", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF0C\u6B64\u9ED8\u8BA4\u65F6\u6BB5\u4EC5\u5BF9\u5DF2\u5F00\u542F\u6258\u7BA1\u7684\u4ED3\u5E93\u751F\u6548\u3002"],
-  delegation_qw_hint_lease: ["Temporary delegation lease is active and takes precedence over quiet window and script.", "\u4E34\u65F6\u6258\u7BA1\u79DF\u7EA6\u751F\u6548\u4E2D\uFF0C\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u4E0E\u81EA\u5B9A\u4E49\u811A\u672C\u3002"],
-  delegation_qw_hint_online_override: ["Manual online override is active; quiet window is suppressed until it expires.", "\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
-  delegation_qw_hint_online_override_active: ["Inside quiet window now, but manual online override keeps this host online until it expires.", "\u5F53\u524D\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u4ECD\u4FDD\u6301\u5728\u7EBF\u3002"],
-  delegation_qw_hint_paused: ["OwlGate dispatch is paused; quiet window will not activate until resumed.", "OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\uFF0C\u6062\u590D\u524D\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
-  delegation_qw_hint_script_online: ["Custom script currently returns online and takes precedence over quiet window; return default to defer to this window.", "\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u5224\u5B9A\u5728\u7EBF\u4E14\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD\u3002"],
-  delegation_qw_hint_script_online_conflict: ["Inside quiet window now, but custom script returns online and overrides it; return default from the script to use this window.", "\u5F53\u524D\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u5E76\u8986\u76D6\u4E86\u5B83\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u9ED8\u8BA4\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
+  delegation_qw_hint_lease: ["A delegation that you started is running. Until it ends, it counts before this window and the script.", "\u4F60\u5F00\u59CB\u7684\u6258\u7BA1\u8FD8\u6CA1\u7ED3\u675F\u3002\u7ED3\u675F\u524D\uFF0C\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u548C\u81EA\u5B9A\u4E49\u811A\u672C\u90FD\u4E0D\u8D77\u4F5C\u7528\u3002"],
+  delegation_qw_hint_online_override: ["You ended the delegation by hand. Until that runs out, this window does not start.", "\u4F60\u624B\u52A8\u7ED3\u675F\u4E86\u6258\u7BA1\u3002\u5728\u8FD9\u6B21\u5230\u671F\u524D\uFF0C\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u4E0D\u4F1A\u89E6\u53D1\u3002"],
+  delegation_qw_hint_online_override_active: ["This is inside the window, but you ended the delegation by hand, so nothing is delegated until that runs out.", "\u73B0\u5728\u5728\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u4F60\u624B\u52A8\u7ED3\u675F\u4E86\u6258\u7BA1\uFF0C\u6240\u4EE5\u8FD9\u6B21\u5230\u671F\u524D\u4E0D\u4F1A\u6258\u7BA1\u3002"],
+  delegation_qw_hint_paused: ["Reviews are paused, so this window does not start until you resume them.", "\u5BA1\u67E5\u5DF2\u6682\u505C\uFF0C\u7EE7\u7EED\u4E4B\u524D\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u4E0D\u4F1A\u89E6\u53D1\u3002"],
+  delegation_qw_hint_script_online: ["The custom script returns online (not delegated) and counts before this window. Return default to use the window.", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE online\uFF08\u4E0D\u6258\u7BA1\uFF09\uFF0C\u5B83\u5148\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF1B\u8FD4\u56DE default \u65F6\u624D\u6309\u65F6\u6BB5\u5224\u65AD\u3002"],
+  delegation_qw_hint_script_online_conflict: ["This is inside the window, but the custom script returns online, so nothing is delegated. Return default to use the window.", "\u73B0\u5728\u5728\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE online\uFF0C\u6240\u4EE5\u6CA1\u6709\u6258\u7BA1\uFF1B\u8FD4\u56DE default \u65F6\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
   delegation_qw_hint_script_resting: ["Custom script currently delegates and takes precedence over quiet window; return default to defer to this window.", "\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u89E6\u53D1\u6258\u7BA1\u4E14\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD\u3002"],
   delegation_reason_disabled_in_repo: ["Delegation is disabled in this repository (delegation.enabled = false).", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF08delegation.enabled = false\uFF09\u3002"],
-  delegation_reason_lease_active: ["Matched active delegation lease {leaseId} ({remaining}/{max} decisions left).", "\u547D\u4E2D\u751F\u6548\u4E2D\u7684\u6258\u7BA1\u79DF\u7EA6 {leaseId}\uFF08\u5269\u4F59 {remaining}/{max} \u6B21\uFF09\u3002"],
-  delegation_reason_lease_budget_exhausted: ["Delegation lease {leaseId} decision limit reached ({used}/{max}).", "\u6258\u7BA1\u79DF\u7EA6 {leaseId} \u51B3\u7B56\u6B21\u6570\u5DF2\u7528\u5C3D\uFF08{used}/{max}\uFF09\u3002"],
-  delegation_reason_online_default: ["Online; L1 decisions require human confirmation.", "\u5F53\u524D\u5728\u7EBF\uFF1BL1 \u51B3\u7B56\u9700\u4EBA\u5DE5\u786E\u8BA4\u3002"],
-  delegation_reason_online_override: ["Returned online manually (until {expiresAt}).", "\u5DF2\u624B\u52A8\u5207\u56DE\u5728\u7EBF\uFF08\u81F3 {expiresAt}\uFF09\u3002"],
-  delegation_reason_paused: ["OwlGate dispatch is paused.", "OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\u3002"],
+  delegation_reason_lease_active: ["Delegated ({leaseId}, {remaining}/{max} decisions left).", "\u6258\u7BA1\u4E2D\uFF08{leaseId}\uFF0C\u8FD8\u80FD\u66FF\u4F60\u5B9A {remaining}/{max} \u4EF6\uFF09\u3002"],
+  delegation_reason_lease_budget_exhausted: ["This delegation ({leaseId}) has used all its decisions ({used}/{max}).", "\u8FD9\u6B21\u6258\u7BA1\uFF08{leaseId}\uFF09\u80FD\u5B9A\u7684\u4EF6\u6570\u5DF2\u7528\u5B8C\uFF08{used}/{max}\uFF09\u3002"],
+  delegation_reason_online_default: ["Not delegated; L1 decisions require human confirmation.", "\u6CA1\u6709\u6258\u7BA1\uFF1BL1 \u51B3\u7B56\u9700\u4EBA\u5DE5\u786E\u8BA4\u3002"],
+  delegation_reason_online_override: ["You ended the delegation by hand (until {expiresAt}).", "\u4F60\u624B\u52A8\u7ED3\u675F\u4E86\u6258\u7BA1\uFF08\u5230 {expiresAt}\uFF09\u3002"],
+  delegation_reason_paused: ["Reviews are paused.", "\u5BA1\u67E5\u5DF2\u6682\u505C\u3002"],
   delegation_reason_pep_blocked: ["Policy check blocked auto-decision.", "\u7B56\u7565\u6821\u9A8C\u62D2\u7EDD\u81EA\u52A8\u51B3\u7B56\u3002"],
   delegation_reason_pep_invalid_path: ["Path validation failed: {detail}", "\u8DEF\u5F84\u6821\u9A8C\u672A\u901A\u8FC7\uFF1A{detail}"],
   delegation_reason_pep_l2_risk: ["Matched L2 red line ({rules}); escalated to human.", "\u547D\u4E2D L2 \u7EA2\u7EBF\uFF08{rules}\uFF09\uFF0C\u8F6C\u4EBA\u5DE5\u5904\u7406\u3002"],
   delegation_reason_pep_outside_allowed_paths: ["Affected paths outside delegation.allowed_paths: {paths}", "\u6539\u52A8\u8DEF\u5F84\u8D85\u51FA delegation.allowed_paths \u8303\u56F4\uFF1A{paths}"],
   delegation_reason_quiet_window: ["Within default quiet window ({start}-{end} {timezone}).", "\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF08{start}-{end} {timezone}\uFF09\u3002"],
-  delegation_reason_script_online: ["Custom script selected online mode.", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u6A21\u5F0F\u3002"],
-  delegation_reason_script_online_detail: ["Custom script selected online: {detail}", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u6A21\u5F0F\uFF1A{detail}"],
+  delegation_reason_script_online: ["Custom script returned online, so nothing is delegated.", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE online\uFF0C\u4E0D\u6258\u7BA1\u3002"],
+  delegation_reason_script_online_detail: ["Custom script returned online, so nothing is delegated: {detail}", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE online\uFF0C\u4E0D\u6258\u7BA1\uFF1A{detail}"],
   delegation_reason_script_resting: ["Custom script selected resting mode.", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u6258\u7BA1\u6A21\u5F0F\u3002"],
   delegation_reason_script_resting_detail: ["Custom script selected resting: {detail}", "\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u6258\u7BA1\u6A21\u5F0F\uFF1A{detail}"],
-  delegation_repo_hint: ["Window and script inherit from global; disabling escalates all repo decisions to human. L2 red lines are never delegated.", "\u65F6\u6BB5\u4E0E\u811A\u672C\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E\uFF1B\u5173\u95ED\u540E\u672C\u4ED3\u5E93\u6240\u6709\u51B3\u7B56\u8F6C\u4EBA\u5DE5\u3002L2 \u7EA2\u7EBF\u6C38\u4E0D\u6258\u7BA1\u3002"],
+  delegation_repo_hint: ["Window and script inherit from global; turning this off sends all repo decisions to you. High-risk changes always wait for you.", "\u65F6\u6BB5\u4E0E\u811A\u672C\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E\uFF1B\u5173\u95ED\u540E\u672C\u4ED3\u5E93\u6240\u6709\u51B3\u7B56\u90FD\u7B49\u4F60\u3002\u9AD8\u98CE\u9669\u6539\u52A8\u4E00\u76F4\u90FD\u7B49\u4F60\u3002"],
   delegation_review_accept_ok: ["Decision accepted", "\u5DF2\u786E\u8BA4\u91C7\u7EB3\u8BE5\u51B3\u7B56"],
   delegation_review_failed: ["Failed to submit decision review", "\u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25"],
   delegation_review_rollback_ok: ["Decision rolled back", "\u5DF2\u63A8\u7FFB\u5E76\u56DE\u6EDA\u8BE5\u51B3\u7B56"],
-  delegation_revoke_failed: ["Failed to revoke delegation lease", "\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25"],
-  delegation_revoked: ["Delegation lease revoked; back online", "\u5DF2\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F"],
+  delegation_revoke_failed: ["Could not end the delegation", "\u6CA1\u80FD\u7ED3\u675F\u6258\u7BA1"],
+  delegation_revoked: ["Delegation ended", "\u5DF2\u7ED3\u675F\u6258\u7BA1"],
   delegation_rollback: ["Roll back", "\u63A8\u7FFB\u5E76\u56DE\u6EDA"],
   delegation_rollback_tip: ["Marks decision rolled back and runs its recorded rollback step", "\u5C06\u8BE5\u51B3\u7B56\u6807\u4E3A\u5DF2\u56DE\u6EDA\uFF0C\u5E76\u6267\u884C\u5DF2\u8BB0\u5F55\u7684\u56DE\u6EDA\u6B65\u9AA4"],
   delegation_rolled_back: ["Rolled back", "\u5DF2\u63A8\u7FFB\u5E76\u56DE\u6EDA"],
@@ -9847,20 +9861,20 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_script_ok: ["Script OK \xB7 {state}", "\u811A\u672C\u6B63\u5E38 \xB7 {state}"],
   delegation_script_ok_reason: ["Script OK \xB7 {state} ({reason})", "\u811A\u672C\u6B63\u5E38 \xB7 {state}\uFF08{reason}\uFF09"],
   delegation_script_state_default: ["Fall back to quiet window", "\u56DE\u9000\u9ED8\u8BA4\u65F6\u6BB5"],
-  delegation_script_state_online: ["Online", "\u5F53\u524D\u5728\u7EBF"],
+  delegation_script_state_online: ["Not delegated", "\u4E0D\u6258\u7BA1"],
   delegation_script_state_resting: ["Delegated", "\u6258\u7BA1\u4E2D"],
   delegation_script_test_failed: ["Script test failed", "\u811A\u672C\u68C0\u6D4B\u5931\u8D25"],
   delegation_script_testing: ["Testing script\u2026", "\u6B63\u5728\u6D4B\u8BD5\u811A\u672C\u2026"],
   delegation_script_unconfigured: ["Overrides quiet window when set; uses quiet window otherwise", "\u914D\u7F6E\u540E\u8986\u76D6\u9ED8\u8BA4\u65F6\u6BB5\uFF1B\u672A\u914D\u7F6E\u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD"],
   delegation_script_untested: ["Not tested \xB7 outputs online / resting / default", "\u5C1A\u672A\u6D4B\u8BD5 \xB7 \u8FD4\u56DE online / resting / default"],
   delegation_section_title: ["Delegation", "\u6258\u7BA1"],
-  delegation_still_resting: ["Host is still in delegated mode ({route}); upgrade remote CLI to override quiet window or custom script", "\u4E3B\u673A\u4ECD\u5904\u4E8E\u6258\u7BA1\u6A21\u5F0F\uFF08{route}\uFF09\uFF1B\u5982\u9700\u8986\u76D6\u9ED8\u8BA4\u65F6\u6BB5\u6216\u811A\u672C\uFF0C\u8BF7\u5347\u7EA7\u8FDC\u7AEF CLI"],
+  delegation_still_resting: ["The host is still delegated ({route}); upgrade the remote CLI to end it against the quiet window or the script", "\u4E3B\u673A\u4ECD\u5728\u6258\u7BA1\uFF08{route}\uFF09\uFF1B\u8981\u76D6\u8FC7\u9ED8\u8BA4\u65F6\u6BB5\u6216\u811A\u672C\uFF0C\u8BF7\u5347\u7EA7\u8FDC\u7AEF CLI"],
   delegation_summary_custom_script: ["Custom script", "\u81EA\u5B9A\u4E49\u811A\u672C"],
   delegation_summary_no_window: ["No quiet window", "\u672A\u8BBE\u9ED8\u8BA4\u65F6\u6BB5"],
   delegation_summary_repo_allowed_inherit: ["Allowed \xB7 inherits global", "\u5DF2\u5141\u8BB8 \xB7 \u7EE7\u627F\u5168\u5C40"],
   delegation_summary_repo_allowed_window: ["Allowed \xB7 {window}", "\u5DF2\u5141\u8BB8 \xB7 {window}"],
   delegation_summary_repo_disabled: ["Disabled in repo", "\u672C\u4ED3\u5E93\u5DF2\u5173\u95ED"],
-  delegation_summary_temp_lease: ["Temporary lease active", "\u4E34\u65F6\u79DF\u7EA6\u751F\u6548\u4E2D"],
+  delegation_summary_temp_lease: ["Temporary delegation running", "\u4E34\u65F6\u6258\u7BA1\u4E2D"],
   delegation_ttl_2h: ["2h", "2 \u5C0F\u65F6"],
   delegation_ttl_4h: ["4h", "4 \u5C0F\u65F6"],
   delegation_ttl_8h: ["8h", "8 \u5C0F\u65F6"],
@@ -9868,8 +9882,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_tz_current: ["{label} (current)", "{label}\uFF08\u5F53\u524D\uFF09"],
   delegation_tz_label: ["Timezone", "\u65F6\u533A"],
   delegation_tz_local: ["{label} (system)", "{label}\uFF08\u672C\u673A\uFF09"],
-  footer_pause_dispatch: ["Pause dispatch", "\u6682\u505C\u6D3E\u53D1"],
-  footer_resume_dispatch: ["Resume dispatch", "\u6062\u590D\u6D3E\u53D1"],
+  footer_pause_dispatch: ["Pause reviews", "\u6682\u505C\u5BA1\u67E5"],
+  footer_resume_dispatch: ["Resume reviews", "\u7EE7\u7EED\u5BA1\u67E5"],
   gate_notify_carry_forward_body: ["Branch source patch matches passed review {caseId} ({sha7}), allowed through. If remote requires checks, run `owlgate review` after pushing to sync owlgate/review instantly.", "\u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 {caseId}\uFF08{sha7}\uFF09\u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\u3002\u82E5\u8FDC\u7AEF\u542F\u7528\u4E86\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u53EF\u8FD0\u884C `owlgate review` \u7ACB\u5373\u540C\u6B65 owlgate/review \u72B6\u6001\u3002"],
   gate_notify_carry_forward_title: ["owlgate: Carried forward review pass from {sha7}", "owlgate\uFF1A\u6CBF\u7528 {sha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55"],
   gate_notify_delegation_conflict_blocking_title: ["owlgate: Repo delegation override conflicts with global policy (review still expected)", "owlgate\uFF1A\u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u4ECD\u9700\u5BA1\u67E5\uFF09"],
@@ -9957,7 +9971,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   header_refresh_tip: ["Refresh current host status", "\u5237\u65B0\u5F53\u524D\u4E3B\u673A\u72B6\u6001"],
   header_settings_back_tip: ["Back to timeline", "\u8FD4\u56DE\u65F6\u95F4\u7EBF"],
   header_settings_open_tip: ["Open settings", "\u6253\u5F00\u8BBE\u7F6E"],
-  header_status_active: ["Active", "\u8FD0\u884C\u4E2D"],
+  header_status_active: ["Ready", "\u6B63\u5E38"],
   header_status_cached: ["Cached", "\u7F13\u5B58"],
   header_status_connecting: ["Connecting", "\u8FDE\u63A5\u4E2D"],
   header_status_delegated: ["Delegated", "\u6258\u7BA1\u4E2D"],
@@ -9995,29 +10009,30 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   notice_host_switch_paused: ["Unsaved settings; auto host switch paused.", "\u8BBE\u7F6E\u9875\u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u5DF2\u6682\u505C\u81EA\u52A8\u5207\u4E3B\u673A\uFF1B\u8BF7\u5148\u4FDD\u5B58\u6216\u653E\u5F03\u4FEE\u6539"],
   notice_jump_failed: ["Failed to jump to session", "\u8DF3\u8F6C\u4F1A\u8BDD\u5931\u8D25"],
   notice_load_error_title: ["Unable to load OwlGate status", "\u65E0\u6CD5\u52A0\u8F7D OwlGate \u72B6\u6001"],
-  notice_load_failed: ["Failed to load OwlGate status; refresh to retry", "\u52A0\u8F7D OwlGate \u72B6\u6001\u5931\u8D25\uFF0C\u70B9\u5237\u65B0\u91CD\u8BD5"],
+  notice_load_failed: ["The status of this host could not be read", "\u6CA1\u6709\u8BFB\u5230\u8FD9\u53F0\u4E3B\u673A\u7684\u72B6\u6001"],
   notice_models_failed: ["Failed to load model catalog; refresh to retry", "\u8BFB\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF0C\u70B9\u5237\u65B0\u91CD\u8BD5"],
   notice_open_file_failed: ["Failed to open file", "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6"],
   notice_orca_cli_missing: ["Orca CLI not found", "\u627E\u4E0D\u5230 Orca CLI"],
   notice_orca_cli_setup: ["To see remote hosts, go to Orca Settings \u2192 General \u2192 Orca CLI, select Register, then retry.", "\u8981\u67E5\u770B\u8FDC\u7A0B\u4E3B\u673A\uFF0C\u8BF7\u5728 Orca \u8BBE\u7F6E \u2192 \u901A\u7528 \u2192 Orca CLI \u4E2D\u70B9\u51FB\u300C\u6CE8\u518C\u300D\uFF0C\u7136\u540E\u91CD\u8BD5\u3002"],
   notice_partial_save_failed: ["Some config edits failed ({detail}); unsaved edits kept in draft", "\u90E8\u5206\u914D\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF08{detail}\uFF09\uFF0C\u672A\u4FDD\u5B58\u7684\u6539\u52A8\u5DF2\u4FDD\u7559\u5728\u8349\u7A3F\u4E2D"],
   notice_pause_failed: ["Failed to toggle pause state", "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25"],
-  notice_paused_off: ["Dispatch resumed", "\u5DF2\u6062\u590D\u6D3E\u53D1"],
-  notice_paused_on: ["Dispatch paused", "\u5DF2\u6682\u505C\u6D3E\u53D1"],
+  notice_paused_off: ["Reviews resumed", "\u5DF2\u7EE7\u7EED\u5BA1\u67E5"],
+  notice_paused_on: ["Reviews paused", "\u5DF2\u6682\u505C\u5BA1\u67E5"],
   notice_plugin_update_failed: ["Plugin update failed", "\u66F4\u65B0\u63D2\u4EF6\u5931\u8D25"],
   notice_plugin_updating_reloading: ["Plugin update started; reloading OwlGate\u2026", "\u63D2\u4EF6\u66F4\u65B0\u5DF2\u89E6\u53D1\uFF0C\u6B63\u5728\u91CD\u8F7D OwlGate\u2026"],
   notice_policy_error_title: ["Policy config error", "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF"],
+  notice_save_failed_kept: ["Not saved. Your edits are still here, so you can save again", "\u6CA1\u6709\u4FDD\u5B58\u6210\u529F\uFF0C\u4F60\u7684\u4FEE\u6539\u8FD8\u5728\uFF0C\u53EF\u4EE5\u518D\u5B58\u4E00\u6B21"],
   notice_saved: ["Configuration saved", "\u914D\u7F6E\u5DF2\u4FDD\u5B58"],
   notice_saved_overwrite: ["Configuration overwritten and saved", "\u914D\u7F6E\u5DF2\u8986\u76D6\u4FDD\u5B58"],
-  notice_saved_quiet_window_overridden_online: ["Saved, but a manual online override is active, so this quiet window stays suppressed until it expires.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u9ED8\u8BA4\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
-  notice_saved_quiet_window_overridden_script: ["Saved, but the custom script currently returns online and overrides this quiet window; return default from the script to defer to it.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u8FD4\u56DE\u5728\u7EBF\u5E76\u8986\u76D6\u4E86\u9ED8\u8BA4\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u9ED8\u8BA4\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
-  notice_saved_quiet_window_paused: ["Saved, but OwlGate dispatch is paused, so this quiet window will not activate until resumed.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46 OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\uFF0C\u6062\u590D\u524D\u9ED8\u8BA4\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
+  notice_saved_quiet_window_overridden_online: ["Saved. You ended the delegation by hand, so this window does not start until that runs out.", "\u5DF2\u4FDD\u5B58\u3002\u4F60\u624B\u52A8\u7ED3\u675F\u4E86\u6258\u7BA1\uFF0C\u5728\u8FD9\u6B21\u5230\u671F\u524D\u9ED8\u8BA4\u65F6\u6BB5\u4E0D\u4F1A\u89E6\u53D1\u3002"],
+  notice_saved_quiet_window_overridden_script: ["Saved, but the custom script returns online now and counts before this window; return default from the script to use it.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u73B0\u5728\u8FD4\u56DE online\uFF0C\u5148\u4E8E\u9ED8\u8BA4\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u9ED8\u8BA4\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
+  notice_saved_quiet_window_paused: ["Saved, but reviews are paused, so this window does not start until you resume them.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u5BA1\u67E5\u5DF2\u6682\u505C\uFF0C\u7EE7\u7EED\u4E4B\u524D\u9ED8\u8BA4\u65F6\u6BB5\u4E0D\u4F1A\u89E6\u53D1\u3002"],
   notice_saved_quiet_window_repo_disabled: ["Saved globally, but delegation is disabled in the active repo; this quiet window applies to other enabled repos.", "\u5168\u5C40\u9ED8\u8BA4\u65F6\u6BB5\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF1B\u8BE5\u65F6\u6BB5\u4EC5\u5BF9\u5DF2\u5F00\u542F\u6258\u7BA1\u7684\u4ED3\u5E93\u751F\u6548\u3002"],
   notice_stale_title_never: ["Not updated \xB7 never connected", "\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
-  notice_stale_title_prior: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
+  notice_stale_title_prior: ["Last synced {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   notice_update_check_done: ["Update check complete", "\u68C0\u67E5\u5B8C\u6210"],
   notice_update_check_failed: ["Update check failed", "\u68C0\u67E5\u66F4\u65B0\u5931\u8D25"],
-  panel_no_snapshot_body: ["Snapshot unavailable; click Refresh in the top bar to retry.", "\u6682\u672A\u83B7\u53D6\u5230\u72B6\u6001\u5FEB\u7167\uFF0C\u8BF7\u70B9\u9876\u680F\u5237\u65B0\u91CD\u8BD5\u3002"],
+  panel_no_snapshot_body: ["Reviews show here once the status is loaded.", "\u8BFB\u5230\u72B6\u6001\u540E\uFF0C\u5BA1\u67E5\u8BB0\u5F55\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002"],
   policy_action_deep_effort: ["Deep \xB7 {effort}", "\u6DF1\u5EA6\u5BA1\u67E5 \xB7 {effort}"],
   policy_action_fast_effort: ["Fast \xB7 {effort}", "\u5FEB\u901F\u5BA1\u67E5 \xB7 {effort}"],
   policy_action_human: ["Human", "\u4EBA\u5DE5\u786E\u8BA4"],
@@ -10058,7 +10073,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   policy_kind_alias: ["Latest", "\u8DDF\u968F\u6700\u65B0"],
   policy_kind_group: ["Router", "\u8DEF\u7531\u7EC4"],
   quota_degraded_hint: ["{window} {pct}%, skip preferred", "{window} {pct}%\uFF0C\u4F18\u5148\u8DF3\u8FC7"],
-  quota_exhausted_hint: ["Quota exhausted", "\u989D\u5EA6\u5DF2\u8017\u5C3D"],
+  quota_exhausted_hint: ["Quota exhausted, skipped for now", "\u989D\u5EA6\u5DF2\u8017\u5C3D\uFF0C\u5148\u8DF3\u8FC7"],
   quota_line_5h: ["5h left {pct}%{tag}", "5 \u5C0F\u65F6\u5269 {pct}%{tag}"],
   quota_line_monthly: ["Monthly left {pct}%{tag}", "\u6708\u5269 {pct}%{tag}"],
   quota_line_weekly: ["Weekly left {pct}%{tag}", "\u5468\u5269 {pct}%{tag}"],
@@ -10093,19 +10108,20 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   review_diag_empty: ["No reviews in this window. Try another time or scope above.", "\u8FD9\u6BB5\u65F6\u95F4\u6CA1\u6709\u5BA1\u67E5\u8BB0\u5F55\u3002\u53EF\u8C03\u6574\u65F6\u95F4\u6216\u9876\u90E8\u8303\u56F4\u3002"],
   review_diag_event: ["Event {number}", "\u4E8B\u4EF6 {number}"],
   review_diag_excerpt: ["Copy selected excerpt with trace", "\u590D\u5236\u8F68\u8FF9\u548C\u9009\u4E2D\u7247\u6BB5"],
-  review_diag_host: ["Copy machine summary", "\u590D\u5236\u673A\u5668\u6C47\u603B"],
+  review_diag_host: ["Copy host summary", "\u590D\u5236\u4E3B\u673A\u6C47\u603B"],
   review_diag_limit: ["Local scan limit reached. Only basic stats are available.", "\u8D85\u51FA\u672C\u5730\u8BFB\u53D6\u4E0A\u9650\uFF0C\u4EC5\u63D0\u4F9B\u57FA\u7840\u7EDF\u8BA1\u3002"],
   review_diag_list: ["Browse rounds ({count})", "\u67E5\u770B\u5168\u90E8 {count} \u8F6E"],
   review_diag_loading: ["Reading review evidence\u2026", "\u6B63\u5728\u8BFB\u53D6\u5BA1\u67E5\u8BB0\u5F55\u2026"],
   review_diag_more: ["Next", "\u4E0B\u4E00\u9875"],
   review_diag_noText: ["Counts only. No conversation text.", "\u53EA\u542B\u7EDF\u8BA1\uFF0C\u4E0D\u542B\u4F1A\u8BDD\u539F\u6587\u3002"],
   review_diag_none: ["No shareable status lines.", "\u672C\u8F6E\u6CA1\u6709\u53EF\u5206\u4EAB\u7684\u72B6\u6001\u7247\u6BB5\u3002"],
+  review_diag_open: ["Review stats", "\u8BCA\u65AD"],
   review_diag_partial: ["Partial trace \xB7 {count} events. Token values are per request.", "\u90E8\u5206\u8F68\u8FF9 \xB7 {count} \u4E2A\u4E8B\u4EF6\u3002\u7528\u91CF\u6309\u8BF7\u6C42\u8BB0\u5F55\u3002"],
   review_diag_period: ["Review window", "\u5BA1\u67E5\u65F6\u6BB5"],
   review_diag_prev: ["Previous", "\u4E0A\u4E00\u9875"],
   review_diag_preview: ["Preview copy", "\u9884\u89C8\u5185\u5BB9"],
   review_diag_project: ["Copy project summary", "\u590D\u5236\u9879\u76EE\u6C47\u603B"],
-  review_diag_remote: ["Visible snapshot only. Open the source machine for traces.", "\u4EC5\u7EDF\u8BA1\u53EF\u89C1\u5FEB\u7167\u3002\u67E5\u770B\u6267\u884C\u8F68\u8FF9\u8BF7\u5728\u6E90\u673A\u64CD\u4F5C\u3002"],
+  review_diag_remote: ["Visible snapshot only. Open it on that host for traces.", "\u4EC5\u7EDF\u8BA1\u53EF\u89C1\u5FEB\u7167\u3002\u67E5\u770B\u6267\u884C\u8F68\u8FF9\u8BF7\u5230\u90A3\u53F0\u4E3B\u673A\u4E0A\u64CD\u4F5C\u3002"],
   review_diag_round: ["Round {round} \xB7 {agent} \xB7 {time}", "\u7B2C {round} \u8F6E \xB7 {agent} \xB7 {time}"],
   review_diag_summary: ["Rounds {total} \xB7 Verdicts {valid}", "\u5BA1\u67E5 {total} \u8F6E \xB7 \u6709\u7ED3\u8BBA {valid} \u8F6E"],
   review_diag_time: ["Median {time} \xB7 {count} timed", "\u8017\u65F6\u4E2D\u4F4D\u6570 {time} \xB7 \u6709\u8017\u65F6 {count} \u8F6E"],
@@ -10171,8 +10187,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   rubrics_unknown_role: ["Unknown role", "\u89D2\u8272\u672A\u77E5"],
   rubrics_usage: ["Usage details", "\u7528\u91CF\u8BE6\u60C5"],
   rubrics_usage_note: ["Over the limit, advisory rubrics may be skipped. Blocking rubrics stay active.", "\u8D85\u8FC7\u4E0A\u9650\u65F6\uFF0C\u7CFB\u7EDF\u4F1A\u4FDD\u7559\u963B\u65AD\u51C6\u5219\uFF0C\u90E8\u5206\u63D0\u9192\u51C6\u5219\u53EF\u80FD\u4E0D\u751F\u6548\u3002"],
-  scope_host: ["Host", "\u673A\u5668"],
+  scope_host: ["Host", "\u4E3B\u673A"],
   scope_project: ["Project", "\u9879\u76EE"],
+  scope_tabs: ["View", "\u67E5\u770B\u8303\u56F4"],
   scope_worktree: ["Worktree", "worktree"],
   settings_add_candidate: ["Add candidate", "\u6DFB\u52A0\u5019\u9009"],
   settings_back_timeline: ["\u2190 Timeline", "\u2190 \u65F6\u95F4\u7EBF"],
@@ -10209,6 +10226,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   settings_cand_unavail_host: ["Not installed on host", "\u5F53\u524D\u4E3B\u673A\u672A\u5B89\u88C5"],
   settings_cand_unavail_renewal: ["Login renewal due", "\u767B\u5F55\u51ED\u8BC1\u9700\u5237\u65B0"],
   settings_cand_unavail_signed_out: ["Not signed in", "\u672A\u767B\u5F55"],
+  settings_clear_lost: ["This also removes {keys} from the policy file, and that cannot be undone here.", "\u8FD9\u4F1A\u628A\u7B56\u7565\u6587\u4EF6\u91CC\u7684 {keys} \u4E5F\u5220\u6389\uFF0C\u8FD9\u51E0\u9879\u4E0D\u80FD\u5728\u8FD9\u91CC\u64A4\u9500\u3002"],
   settings_clear_overrides: ["Clear overrides", "\u6E05\u9664\u8986\u76D6"],
   settings_confirm_plans_cli_old: ["Upgrade the CLI on {host} to change this here.", "{host} \u7684 CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u5347\u7EA7\u540E\u624D\u80FD\u5728\u8FD9\u91CC\u5207\u6362\u3002"],
   settings_confirm_plans_desc: ['Agents show you each plan and wait for your approval before editing. You can also say "show me the plan first" in the conversation.', "\u4EE3\u7406\u6539\u4EE3\u7801\u524D\uFF0C\u65B9\u6848\u5148\u4EA4\u7ED9\u4F60\u786E\u8BA4\u3002\u4E5F\u53EF\u4EE5\u5728\u5BF9\u8BDD\u91CC\u8BF4\u201C\u5148\u51FA\u65B9\u6848\u201D\u6765\u5F00\u5173\u3002"],
@@ -10241,6 +10259,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   settings_picker_stale_token: ["{agent} login token expired. Run {cmd} once in a terminal, then refresh.", "{agent} \u77ED\u671F\u767B\u5F55\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u5728\u7EC8\u7AEF\u8FD0\u884C\u4E00\u6B21 {cmd} \u540E\u70B9\u5237\u65B0\u5373\u53EF\u6062\u590D"],
   settings_picker_unavail_hint: ["Catalog unavailable; refresh to retry.", "\u6A21\u578B\u76EE\u5F55\u6682\u4E0D\u53EF\u7528\uFF1B\u70B9\u5237\u65B0\u91CD\u8BD5"],
   settings_promoted_ok: ["Promoted to global default and cleared repo override", "\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6"],
+  settings_readonly_failed: ["You can look but not edit until the host answers.", "\u8FDE\u4E0A\u4E3B\u673A\u4E4B\u524D\u53EA\u80FD\u770B\uFF0C\u4E0D\u80FD\u6539\u3002"],
+  settings_readonly_syncing: ["Syncing. You can edit when it is done.", "\u6B63\u5728\u540C\u6B65\uFF0C\u5B8C\u6210\u540E\u624D\u80FD\u4FEE\u6539\u3002"],
+  settings_readonly_syncing_from: ["Syncing. You can edit when it is done. This data is from {clock}.", "\u6B63\u5728\u540C\u6B65\uFF0C\u5B8C\u6210\u540E\u624D\u80FD\u4FEE\u6539\u3002\u5F53\u524D\u6570\u636E\uFF1A{clock}"],
   settings_repo_label: ["This repo", "\u672C\u4ED3\u5E93"],
   settings_repo_named: ["Repo {name}", "\u672C\u4ED3\u5E93 {name}"],
   settings_repo_override_badge: ["Override \u21BA", "\u4ED3\u5E93\u8986\u76D6 \u21BA"],
@@ -10256,6 +10277,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   settings_title: ["Settings", "\u8BBE\u7F6E"],
   settings_title_dirty: ["Settings \u2022", "\u8BBE\u7F6E \u2022"],
   settings_unset_ok: ["Restored global inheritance", "\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E"],
+  settings_unset_undo: ["Undo", "\u64A4\u9500"],
+  settings_unset_undone: ["Undone. The repo has its own values again", "\u5DF2\u64A4\u9500\uFF0C\u6062\u590D\u4E86\u672C\u4ED3\u5E93\u7684\u8BBE\u7F6E"],
   status_approve: ["Approve", "\u6279\u51C6"],
   status_block: ["Block", "\u62E6\u622A"],
   status_decided: ["Decided", "\u5DF2\u51B3\u7B56"],
@@ -10263,6 +10286,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   status_error: ["Error", "\u51FA\u9519"],
   status_human: ["Human", "\u9700\u4EBA\u5DE5"],
   status_idle: ["No runs", "\u65E0\u8BB0\u5F55"],
+  status_not_worth: ["Not worth it", "\u4E0D\u503C\u5F97\u505A"],
   status_pass: ["Pass", "\u653E\u884C"],
   status_revise: ["Revise", "\u6253\u56DE"],
   status_ruled: ["Ruled", "\u5DF2\u88C1\u51B3"],
@@ -10275,15 +10299,15 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   statusbar_delegation_off: ["OwlGate \xB7 Delegation off", "OwlGate \xB7 \u6258\u7BA1\u5DF2\u5173"],
   statusbar_disconnected: ["OwlGate \xB7 Disconnected", "OwlGate \xB7 \u672A\u8FDE\u63A5"],
   statusbar_offline: ["OwlGate \xB7 Offline", "OwlGate \xB7 \u5DF2\u79BB\u7EBF"],
-  statusbar_online: ["OwlGate \xB7 Online", "OwlGate \xB7 \u5728\u7EBF"],
-  statusbar_online_next: ["OwlGate \xB7 Online \xB7 next {start}", "OwlGate \xB7 \u5728\u7EBF \xB7 {start} \u6258\u7BA1"],
+  statusbar_online: ["OwlGate \xB7 Not delegated", "OwlGate \xB7 \u672A\u6258\u7BA1"],
+  statusbar_online_next: ["OwlGate \xB7 Not delegated \xB7 from {start}", "OwlGate \xB7 \u672A\u6258\u7BA1 \xB7 {start} \u5F00\u59CB"],
   statusbar_paused: ["OwlGate \xB7 Paused", "OwlGate \xB7 \u5DF2\u6682\u505C"],
   statusbar_tip_cli_missing: ["OwlGate ({host}): CLI not installed \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1ACLI \u672A\u5B89\u88C5 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_click_footer: ["Click to toggle sidebar", "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_default: ["OwlGate: click to toggle sidebar", "OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_delegated: ["OwlGate ({host}): Delegated{detail}", "OwlGate\uFF08{host}\uFF09\uFF1A\u6258\u7BA1\u4E2D{detail}"],
-  statusbar_tip_delegated_lease: [" ({rem} left, {remaining}/{max} decisions left)", "\uFF08\u5269 {rem}\uFF0C\u79DF\u7EA6\u5269\u4F59 {remaining}/{max} \u6B21\uFF09"],
-  statusbar_tip_delegated_lease_exhausted: [" ({rem} left, decision limit reached)", "\uFF08\u5269 {rem}\uFF0C\u79DF\u7EA6\u6B21\u6570\u5DF2\u7528\u5C3D\uFF09"],
+  statusbar_tip_delegated_lease: [" ({rem} left, {remaining}/{max} decisions left)", "\uFF08\u5269 {rem}\uFF0C\u8FD8\u80FD\u66FF\u4F60\u5B9A {remaining}/{max} \u4EF6\uFF09"],
+  statusbar_tip_delegated_lease_exhausted: [" ({rem} left, decision limit reached)", "\uFF08\u5269 {rem}\uFF0C\u80FD\u5B9A\u7684\u4EF6\u6570\u5DF2\u7528\u5B8C\uFF09"],
   statusbar_tip_delegated_rem: [" ({rem} left)", "\uFF08\u5269 {rem}\uFF09"],
   statusbar_tip_delegated_script: [" (custom script)", "\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
   statusbar_tip_delegated_window: [" ({rem} left, quiet window {start}-{end})", "\uFF08\u5269 {rem}\uFF0C\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
@@ -10294,11 +10318,12 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   statusbar_tip_gates_summary: ["Gates: {parts}", "\u95E8\u7981\uFF1A{parts}"],
   statusbar_tip_inline_toggle: ["{head} \u2014 click to toggle sidebar", "{head} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_offline: ["OwlGate ({host}): Host offline \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_online: ["OwlGate ({host}): Online", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF"],
-  statusbar_tip_online_override: ["OwlGate ({host}): Online (manual override, {rem} left)", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u5DF2\u624B\u52A8\u5207\u56DE\u5728\u7EBF\uFF0C\u5269 {rem}\uFF09"],
-  statusbar_tip_online_script: ["OwlGate ({host}): Online (custom script)", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
-  statusbar_tip_online_window: ["OwlGate ({host}): Online (quiet window {start}-{end})", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
-  statusbar_tip_paused: ["OwlGate ({host}): Dispatch paused", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1"],
+  statusbar_tip_online: ["OwlGate ({host}): Not delegated", "OwlGate\uFF08{host}\uFF09\uFF1A\u672A\u6258\u7BA1"],
+  statusbar_tip_online_override: ["OwlGate ({host}): Not delegated (you ended it by hand, {rem} left)", "OwlGate\uFF08{host}\uFF09\uFF1A\u672A\u6258\u7BA1\uFF08\u4F60\u624B\u52A8\u7ED3\u675F\u4E86\u6258\u7BA1\uFF0C\u5269 {rem}\uFF09"],
+  statusbar_tip_online_script: ["OwlGate ({host}): Not delegated (custom script)", "OwlGate\uFF08{host}\uFF09\uFF1A\u672A\u6258\u7BA1\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
+  statusbar_tip_online_window: ["OwlGate ({host}): Not delegated (quiet window {start}-{end})", "OwlGate\uFF08{host}\uFF09\uFF1A\u672A\u6258\u7BA1\uFF08\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
+  statusbar_tip_paused: ["OwlGate ({host}): Reviews paused", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u5BA1\u67E5"],
+  statusbar_waiting: ["{count} waiting for you", "{count} \u4EF6\u7B49\u4F60"],
   step_arbitrate: ["Arbitrate", "\u4EF2\u88C1"],
   step_decide: ["Decide", "\u51B3\u7B56"],
   step_plan: ["Plan", "\u65B9\u6848"],
@@ -10315,13 +10340,13 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_checking_update: ["Checking\u2026", "\u68C0\u67E5\u4E2D\u2026"],
   system_cli_auto_update_deferred: ["Deferred while a review or Oracle run is active", "\u68C0\u6D4B\u5230\u5728\u9014\u4EFB\u52A1\uFF0C\u7A7A\u95F2\u540E\u81EA\u52A8\u66F4\u65B0 CLI"],
   system_cli_auto_update_env_disabled: ["Disabled by OWLGATE_AUTO_UPDATE_CLI environment variable", "\u5DF2\u7531\u73AF\u5883\u53D8\u91CF OWLGATE_AUTO_UPDATE_CLI \u7981\u7528"],
-  system_cli_auto_update_hint: ["Automatically update managed CLI on local and paired hosts when idle after plugin updates.", "\u63D2\u4EF6\u66F4\u65B0\u540E\uFF0C\u7A7A\u95F2\u65F6\u81EA\u52A8\u66F4\u65B0\u672C\u673A\u4E0E\u914D\u5BF9\u670D\u52A1\u5668\u7684\u6258\u7BA1 CLI\u3002"],
+  system_cli_auto_update_hint: ["Automatically update the CLI that OwlGate installed on local and paired hosts when idle after plugin updates.", "\u63D2\u4EF6\u66F4\u65B0\u540E\uFF0C\u7A7A\u95F2\u65F6\u81EA\u52A8\u66F4\u65B0\u672C\u673A\u4E0E\u914D\u5BF9\u670D\u52A1\u5668\u4E0A\u7531 OwlGate \u5B89\u88C5\u7684 CLI\u3002"],
   system_cli_auto_update_hint_plugin: ["After updating the plugin, local and paired host CLIs will update to v{version} when idle.", "\u66F4\u65B0\u63D2\u4EF6\u540E\uFF0C\u5C06\u81EA\u52A8\u628A\u672C\u673A\u4E0E\u914D\u5BF9\u670D\u52A1\u5668 CLI \u540C\u6B65\u81F3 v{version}\u3002"],
   system_cli_auto_update_info_label: ["Auto-update CLI help", "\u81EA\u52A8\u66F4\u65B0 CLI \u8BF4\u660E"],
   system_cli_auto_update_label: ["Auto-update CLI", "\u81EA\u52A8\u66F4\u65B0 CLI"],
   system_cli_auto_update_syncing: ["Auto-updating CLI\u2026", "\u6B63\u5728\u81EA\u52A8\u66F4\u65B0 CLI\u2026"],
   system_cli_auto_update_tripped: ["Auto-update paused after failure ({detail}); use manual upgrade to retry", "\u81EA\u52A8\u66F4\u65B0\u5DF2\u7194\u65AD\uFF08{detail}\uFF09\uFF0C\u8BF7\u624B\u52A8\u5347\u7EA7\u91CD\u8BD5"],
-  system_cli_auto_update_unmanaged: ["Auto-update skipped: existing CLI is unmanaged or shadowed in PATH", "\u5DF2\u8DF3\u8FC7\u81EA\u52A8\u66F4\u65B0\uFF1A\u5F53\u524D CLI \u4E3A\u975E\u6258\u7BA1\u5B89\u88C5\u6216\u88AB PATH \u906E\u853D"],
+  system_cli_auto_update_unmanaged: ["Auto-update skipped: existing CLI is unmanaged or shadowed in PATH", "\u5DF2\u8DF3\u8FC7\u81EA\u52A8\u66F4\u65B0\uFF1A\u5F53\u524D CLI \u4E0D\u662F OwlGate \u5B89\u88C5\u7684\uFF0C\u6216\u88AB PATH \u906E\u853D"],
   system_cli_newer_badge: ["CLI newer", "CLI \u8F83\u65B0"],
   system_cli_newer_text: ["v{cli} (newer than plugin v{plugin})", "v{cli}\uFF08\u9AD8\u4E8E\u63D2\u4EF6 v{plugin}\uFF09"],
   system_cli_not_installed: ["Not installed", "\u672A\u5B89\u88C5"],
@@ -10343,7 +10368,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_conn_ping_failed: ["Ping failed", "\u6D4B\u901F\u5931\u8D25"],
   system_conn_ping_failed_detail: ["Ping failed: {detail}", "\u6D4B\u901F\u5931\u8D25\uFF1A{detail}"],
   system_conn_pinging: ["Pinging\u2026", "\u6D4B\u901F\u4E2D\u2026"],
-  system_conn_stale_last: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
+  system_conn_stale_last: ["Last synced {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   system_conn_stale_never: ["Not updated \xB7 never connected", "\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
   system_conn_title: ["Connection", "\u8FDE\u63A5"],
   system_diag_clear_aria: ["Clear logs", "\u6E05\u7A7A\u65E5\u5FD7"],
@@ -10383,8 +10408,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_footer_upgrade_tip: ["Upgrade CLI to v{version}", "\u5347\u7EA7 CLI \u81F3 v{version}"],
   system_install_cli: ["Install CLI", "\u5B89\u88C5 CLI"],
   system_path_label: ["CLI path", "CLI \u8DEF\u5F84"],
-  system_plugin_approval_copied: ["Plugin approval command copied", "\u63D2\u4EF6\u5BA1\u6279\u547D\u4EE4\u5DF2\u590D\u5236"],
-  system_plugin_approval_copy_aria: ["Copy plugin approval command", "\u590D\u5236\u63D2\u4EF6\u5BA1\u6279\u547D\u4EE4"],
+  system_plugin_approval_copied: ["Copied. Run it in a terminal to finish the update", "\u5DF2\u590D\u5236\uFF0C\u5728\u7EC8\u7AEF\u8FD0\u884C\u540E\u5B8C\u6210\u66F4\u65B0"],
+  system_plugin_approval_copy_btn: ["Copy approval command", "\u590D\u5236\u5BA1\u6279\u547D\u4EE4"],
   system_plugin_approval_hint: ["New permissions need approval. Run this command in terminal:", "\u65B0\u7248\u7533\u8BF7\u4E86\u989D\u5916\u6743\u9650\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u6267\u884C\u4EE5\u4E0B\u547D\u4EE4\u786E\u8BA4\uFF1A"],
   system_plugin_cmd_copied: ["Plugin update command copied", "\u63D2\u4EF6\u66F4\u65B0\u547D\u4EE4\u5DF2\u590D\u5236"],
   system_plugin_cmd_copy_aria: ["Copy plugin update command", "\u590D\u5236\u63D2\u4EF6\u66F4\u65B0\u547D\u4EE4"],
@@ -10392,7 +10417,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_plugin_label: ["Plugin", "\u63D2\u4EF6"],
   system_plugin_outdated_badge: ["Plugin update", "\u63D2\u4EF6\u53EF\u66F4\u65B0"],
   system_plugin_update_btn: ["Update plugin to v{version}", "\u66F4\u65B0\u63D2\u4EF6\u81F3 v{version}"],
-  system_plugin_update_short: ["Update plugin", "\u66F4\u65B0\u63D2\u4EF6"],
+  system_plugin_update_short: ["Update to v{version}", "\u66F4\u65B0\u5230 v{version}"],
   system_plugin_update_tip: ["Update OwlGate plugin to v{version}", "\u66F4\u65B0 OwlGate \u63D2\u4EF6\u81F3 v{version}"],
   system_plugin_updating: ["Updating plugin\u2026", "\u66F4\u65B0\u63D2\u4EF6\u4E2D\u2026"],
   system_reinstall_cli: ["Reinstall CLI", "\u91CD\u88C5 CLI"],
@@ -10401,6 +10426,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_upgrade_cmd_copy_aria: ["Copy upgrade command", "\u590D\u5236\u5347\u7EA7\u547D\u4EE4"],
   system_upgrade_to: ["Upgrade to v{version}", "\u5347\u7EA7\u81F3 v{version}"],
   system_version_title: ["Version", "\u7248\u672C"],
+  time_yesterday: ["yesterday {clock}", "\u6628\u5929 {clock}"],
   timeline_advisories_count: ["{count} tip(s)", "{count} \u6761\u5EFA\u8BAE"],
   timeline_all_pass: ["All passed", "\u5168\u90E8\u653E\u884C"],
   timeline_brief_open: ["{step} \xB7 {state} \xB7 {open} left", "{step} \xB7 {state} \xB7 {open} \u5F85\u4FEE"],
@@ -10422,22 +10448,18 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_diff_label: ["Diff", "\u6539\u52A8"],
   timeline_diff_working: ["Uncommitted", "\u672A\u63D0\u4EA4"],
   timeline_dispute_prefix: ["Dispute: {text}", "\u4E89\u8BAE\uFF1A{text}"],
-  timeline_empty_bounds: ["See the rule and candidates without starting a review or publishing a status.", "\u53EA\u67E5\u770B\u89C4\u5219\u548C\u5019\u9009\u6A21\u578B\uFF0C\u4E0D\u53D1\u8D77\u5BA1\u67E5\uFF0C\u4E5F\u4E0D\u5199\u5165\u5E73\u53F0\u72B6\u6001\u3002"],
-  timeline_empty_delegate: ["For routine decisions while away, choose Delegate. High-risk decisions stay with you.", "\u4F11\u606F\u524D\u53EF\u7528\u300C\u6258\u7BA1\u300D\u6388\u6743\u5C0F\u51B3\u5B9A\u3002\u9AD8\u98CE\u9669\u51B3\u5B9A\u4ECD\u7531\u4F60\u786E\u8BA4\u3002"],
-  timeline_empty_hint_plan: ["Before schema or protocol edits, run", "\u6539\u534F\u8BAE\u6216\u8868\u7ED3\u6784\u524D\uFF0C\u5148\u8DD1"],
+  timeline_empty_how: ["A push only reminds you. To start a review, commit your changes and run this in the repository:", "push \u53EA\u4F1A\u63D0\u9192\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u5F00\u59CB\u5BA1\u67E5\u3002\u63D0\u4EA4\u6539\u52A8\u540E\uFF0C\u5728\u8FD9\u4E2A\u4ED3\u5E93\u91CC\u8FD0\u884C\uFF1A"],
   timeline_empty_open_policy: ["View policy \u203A", "\u67E5\u770B\u7B56\u7565 \u203A"],
-  timeline_empty_preview_human: ["Next push requires human review", "\u4E0B\u6B21 push \u9700\u4EBA\u5DE5\u786E\u8BA4"],
-  timeline_empty_preview_label: ["Preview for current diff", "\u6309\u5F53\u524D\u6539\u52A8\u9884\u6F14"],
-  timeline_empty_preview_review: ["Next push triggers code review", "\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u5BA1\u67E5"],
-  timeline_empty_preview_review_warn: ["Next push triggers high-risk code review", "\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u9AD8\u98CE\u9669\u5BA1\u67E5"],
-  timeline_empty_preview_skip: ["Next push skips code review", "\u4E0B\u6B21 push \u4F1A\u8DF3\u8FC7\u5BA1\u67E5"],
-  timeline_empty_title: ["No gate runs yet", "\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55"],
-  timeline_empty_try: ["Preview in this repository", "\u5728\u5F53\u524D\u4ED3\u5E93\u8BD5\u8DD1"],
-  timeline_empty_verify: ["After committing, run", "\u63D0\u4EA4\u6539\u52A8\u540E\uFF0C\u8FD0\u884C"],
+  timeline_empty_paused: ["Reviews are paused. Resume them to start one.", "\u5BA1\u67E5\u5DF2\u6682\u505C\uFF0C\u7EE7\u7EED\u540E\u624D\u80FD\u5F00\u59CB\u3002"],
+  timeline_empty_preview_human: ["A review now would wait for you", "\u73B0\u5728\u9001\u5BA1\u8981\u4F60\u5148\u786E\u8BA4"],
+  timeline_empty_preview_review: ["A review now would run on {reviewer}", "\u73B0\u5728\u9001\u5BA1\u4F1A\u7531 {reviewer} \u5BA1\u67E5"],
+  timeline_empty_preview_review_warn: ["A review now would run on {reviewer}. High risk.", "\u73B0\u5728\u9001\u5BA1\u4F1A\u7531 {reviewer} \u5BA1\u67E5\uFF0C\u5C5E\u4E8E\u9AD8\u98CE\u9669"],
+  timeline_empty_preview_skip: ["A review now would be skipped", "\u73B0\u5728\u9001\u5BA1\u4F1A\u8DF3\u8FC7"],
+  timeline_empty_title: ["No reviews yet", "\u8FD8\u6CA1\u6709\u5BA1\u67E5\u8BB0\u5F55"],
   timeline_evidence_prefix: ["Evidence: {text}", "\u4F9D\u636E\uFF1A{text}"],
   timeline_filter_all: ["All {count}", "\u5168\u90E8 {count}"],
-  timeline_filter_attention: ["Needs attention {count}", "\u5F85\u5904\u7406 {count}"],
-  timeline_filter_empty: ["No worktrees need attention in this list.", "\u5F53\u524D\u5217\u8868\u6CA1\u6709\u5F85\u5904\u7406\u7684\u5DE5\u4F5C\u6811\u3002"],
+  timeline_filter_attention: ["Not passed {count}", "\u672A\u901A\u8FC7 {count}"],
+  timeline_filter_empty: ["Nothing here is blocked or waiting for you.", "\u8FD9\u91CC\u6CA1\u6709\u88AB\u62E6\u4E0B\u6216\u7B49\u4F60\u5904\u7406\u7684 worktree\u3002"],
   timeline_finding_advisory: ["Note", "\u53C2\u8003"],
   timeline_finding_overruled: ["Overruled", "\u5DF2\u9A73\u56DE"],
   timeline_finding_resolved_round: ["Fixed R{round}", "R{round} \u5DF2\u4FEE"],
@@ -10445,7 +10467,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_fix_criteria_prefix: ["Fix criteria: {text}", "\u4FEE\u590D\u6761\u4EF6\uFF1A{text}"],
   timeline_fixed_badge: ["Fixed", "\u5DF2\u4FEE"],
   timeline_fixed_heading: ["Verified {count} fix(es) this round", "\u672C\u8F6E\u786E\u8BA4\u4FEE\u590D {count} \u9879"],
-  timeline_host_empty: ["No gate runs yet; the next push or plan review shows here.", "\u6682\u65E0\u95E8\u7981\u8BB0\u5F55\uFF0C\u4E0B\u6B21 push \u6216\u65B9\u6848\u8BC4\u5BA1\u540E\u663E\u793A\u5728\u8FD9\u91CC\u3002"],
+  timeline_host_empty: ["No gate runs yet. Plan and code reviews show here.", "\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55\u3002\u65B9\u6848\u8BC4\u5BA1\u548C\u4EE3\u7801\u5BA1\u67E5\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002"],
   timeline_host_subtitle: ["{projects} project(s) \xB7 {worktrees} worktree(s)", "{projects} \u4E2A\u9879\u76EE \xB7 {worktrees} \u4E2A worktree"],
   timeline_inline_advisories: ["No blockers \xB7 {count} tip(s)", "\u65E0\u963B\u65AD \xB7 {count} \u5EFA\u8BAE"],
   timeline_inline_all_fixed: ["{count} fixed", "\u4FEE {count}"],
@@ -10455,6 +10477,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_last_update: ["Last update", "\u4E0A\u6B21\u66F4\u65B0"],
   timeline_list_project_aria: ["Project {name}", "\u9879\u76EE {name}"],
   timeline_list_step_aria: ["Step {label}", "\u6B65\u9AA4 {label}"],
+  timeline_look_again: ["Look again when: {when}", "\u4EC0\u4E48\u65F6\u5019\u518D\u770B\uFF1A{when}"],
   timeline_next_arbitrate: ["Review the rulings and resolve remaining disputes.", "\u8BF7\u67E5\u770B\u88C1\u51B3\uFF0C\u786E\u8BA4\u4ECD\u6709\u4E89\u8BAE\u7684\u95EE\u9898\u3002"],
   timeline_next_blockers: ["Review the remaining findings and decide how to fix them.", "\u8BF7\u6838\u5BF9\u5269\u4F59\u95EE\u9898\uFF0C\u51B3\u5B9A\u5982\u4F55\u4FEE\u590D\u3002"],
   timeline_next_confirm: ["The plan awaits your confirmation. Reply in the original conversation to continue or request changes.", "\u65B9\u6848\u5F85\u4F60\u786E\u8BA4\u3002\u8BF7\u5728\u539F\u5BF9\u8BDD\u4E2D\u56DE\u590D\u662F\u5426\u7EE7\u7EED\u3002"],
@@ -10468,9 +10491,21 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_next_review: ["Review this round\u2019s details and decide how to proceed.", "\u8BF7\u67E5\u770B\u672C\u8F6E\u8BE6\u60C5\uFF0C\u786E\u8BA4\u5982\u4F55\u5904\u7406\u3002"],
   timeline_open_file_line_tip: ["Open {loc} (line {line}) in editor", "\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 {loc}\uFF08\u7B2C {line} \u884C\uFF09"],
   timeline_open_file_tip: ["Open {loc} in editor", "\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 {loc}"],
-  timeline_pill_block: ["{short} Block", "{short} \u62E6\u622A"],
+  timeline_owner_answer: ["On the question of {caseId}: I choose \u201C{label}\u201D ({id}).", "{caseId} \u7684\u63D0\u95EE\uFF0C\u6211\u9009\u300C{label}\u300D\uFF08{id}\uFF09\u3002"],
+  timeline_owner_copied: ["Copied. Paste it into the original conversation.", "\u5DF2\u590D\u5236\uFF0C\u8D34\u56DE\u539F\u5BF9\u8BDD"],
+  timeline_owner_copy: ["Copy answer", "\u590D\u5236\u7B54\u590D"],
+  timeline_owner_hint: ["Paste the answer into the original conversation, and the agent continues.", "\u628A\u7B54\u590D\u8D34\u56DE\u539F\u5BF9\u8BDD\uFF0CAgent \u4F1A\u63A5\u7740\u505A\u3002"],
+  timeline_owner_if_silent: ["Without an answer: {what}", "\u4E0D\u7B54\u590D\u7684\u8BDD\uFF1A{what}"],
+  timeline_owner_irreversible: ["Cannot be undone", "\u505A\u4E86\u5C31\u6536\u4E0D\u56DE\u6765"],
+  timeline_owner_recommended: ["Recommended", "\u63A8\u8350"],
+  timeline_owner_why: ["Why you decide: {why}", "\u4E3A\u4EC0\u4E48\u8981\u4F60\u5B9A\uFF1A{why}"],
+  timeline_owner_why_low_confidence: ["Oracle is not sure", "Oracle \u6CA1\u6709\u628A\u63E1"],
+  timeline_owner_why_new_responsibility: ["it adds something to maintain from now on", "\u4F1A\u591A\u51FA\u4E00\u9879\u4EE5\u540E\u90FD\u8981\u7BA1\u7684\u4E8B"],
+  timeline_owner_why_red_line: ["it touches a high-risk rule", "\u78B0\u5230\u4E86\u9AD8\u98CE\u9669\u89C4\u5219"],
+  timeline_owner_why_scope_change: ["it goes beyond the scope that you approved", "\u4F1A\u8D85\u51FA\u4F60\u786E\u8BA4\u8FC7\u7684\u8303\u56F4"],
+  timeline_owner_why_user_cost: ["it costs the users something", "\u4F1A\u7ED9\u7528\u6237\u589E\u52A0\u6210\u672C"],
   timeline_pill_block_count: ["{short} \xB7 {count} blocked", "{short} \u62E6 {count}"],
-  timeline_project_empty: ["No gate runs in this project yet; the next push shows here.", "\u8BE5\u9879\u76EE\u6682\u65E0\u95E8\u7981\u8BB0\u5F55\uFF0C\u4E0B\u6B21 push \u540E\u663E\u793A\u5728\u8FD9\u91CC\u3002"],
+  timeline_project_empty: ["No gate runs in this project yet. Plan and code reviews show here.", "\u8BE5\u9879\u76EE\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55\u3002\u65B9\u6848\u8BC4\u5BA1\u548C\u4EE3\u7801\u5BA1\u67E5\u4F1A\u663E\u793A\u5728\u8FD9\u91CC\u3002"],
   timeline_project_hotfile_counts: ["{cases} reviews \xB7 {findings} item(s)", "{cases} \u6B21\u5BA1\u67E5 \xB7 {findings} \u9879"],
   timeline_project_hotfiles_heading: ["Frequent files", "\u9AD8\u9891\u6587\u4EF6"],
   timeline_project_kpi_avg_rounds: ["Avg rounds", "\u5E73\u5747\u8F6E\u6570"],
@@ -10487,7 +10522,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_remaining_heading: ["{count} remaining", "\u5F85\u4FEE {count} \u9879"],
   timeline_repro_label: ["Repro:", "\u590D\u73B0\uFF1A"],
   timeline_return_current: ["Active worktree", "\u5F53\u524D\u5DE5\u4F5C\u6811"],
-  timeline_return_host: ["Back to host", "\u8FD4\u56DE\u673A\u5668\u5217\u8868"],
+  timeline_return_host: ["Back to host", "\u8FD4\u56DE\u4E3B\u673A\u5217\u8868"],
   timeline_return_project: ["Back to project", "\u8FD4\u56DE\u9879\u76EE\u5217\u8868"],
   timeline_risk_block_heading: ["L2 hard-block rules", "\u547D\u4E2D\u7684 L2 \u7EA2\u7EBF\u89C4\u5219"],
   timeline_risk_files_label: ["Matched files:", "\u547D\u4E2D\u6587\u4EF6\uFF1A"],
@@ -10504,7 +10539,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_snippet_fixed_found: ["{resolved} fixed \xB7 {raised} found", "\u4FEE {resolved} \xB7 \u53D1\u73B0 {raised}"],
   timeline_snippet_found: ["{count} found", "\u53D1\u73B0 {count}"],
   timeline_stale_never: ["Waiting for first sync", "\u7B49\u5F85\u9996\u6B21\u540C\u6B65"],
-  timeline_stale_prior: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
+  timeline_stale_prior: ["Last synced {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   timeline_sync_seconds: ["{seconds}s ago", "{seconds} \u79D2\u524D"],
   timeline_sync_unknown: ["Sync time unavailable", "\u540C\u6B65\u65F6\u95F4\u672A\u77E5"],
   timeline_totals_issues: ["Issues", "\u95EE\u9898"],
@@ -10517,6 +10552,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_totals_tokens: ["Tokens", "\u6D88\u8017"],
   timeline_trigger_prefix: ["Trigger: {text}", "\u89E6\u53D1\uFF1A{text}"],
   timeline_ungrouped: ["Ungrouped", "\u672A\u5206\u7EC4"],
+  timeline_waiting_title: ["Waiting for you", "\u7B49\u4F60\u5904\u7406"],
   timeline_why_copied: ["Copied {cmd}", "\u5DF2\u590D\u5236 {cmd}"],
   timeline_why_label: ["Inspect:", "\u6392\u67E5\uFF1A"],
   timeline_why_remote_label: ["On {host}:", "\u5728 {host} \u8FD0\u884C\uFF1A"],
@@ -10579,13 +10615,13 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   worker_guidance_uninstall_agent: ["Removed Agent setup for {agent}", "\u5DF2\u79FB\u9664 {agent} \u63A5\u5165"],
   worker_guidance_uninstall_all: ["Removed Agent setup", "\u5DF2\u79FB\u9664 Agent \u63A5\u5165"],
   worker_host_unreachable: ["Cannot reach host {envName}", "\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A {envName}"],
-  worker_lease_remote_failed: ["Failed to grant remote delegation lease", "\u7B7E\u53D1\u8FDC\u7AEF\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25"],
+  worker_lease_remote_failed: ["Could not start the delegation on the remote host", "\u6CA1\u80FD\u5728\u8FDC\u7AEF\u4E3B\u673A\u5F00\u59CB\u6258\u7BA1"],
   worker_open_file_failed: ["Failed to open file: {detail}", "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A{detail}"],
   worker_open_file_invalid_path: ["Invalid file path or outside worktree", "\u6587\u4EF6\u8DEF\u5F84\u65E0\u6548\u6216\u8D85\u51FA\u5DE5\u4F5C\u533A\u8303\u56F4"],
   worker_open_file_no_ws: ["Matching Orca workspace not found; open it in the left sidebar first", "\u672A\u627E\u5230\u5BF9\u5E94\u7684 Orca \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728\u5DE6\u4FA7\u6253\u5F00\u8BE5\u5DE5\u4F5C\u533A"],
   worker_open_file_unsupported: ["This Orca host does not support opening files in editor", "\u5F53\u524D Orca \u73AF\u5883\u4E0D\u652F\u6301\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u6587\u4EF6"],
-  worker_pause_off: ["Resumed Reviewer & Oracle dispatch", "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1"],
-  worker_pause_on: ["Paused new Reviewer & Oracle dispatch", "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1"],
+  worker_pause_off: ["Resumed. New reviews and Oracle runs can start", "\u5DF2\u7EE7\u7EED\uFF0C\u65B0\u7684\u5BA1\u67E5\u548C Oracle \u53EF\u4EE5\u5F00\u59CB"],
+  worker_pause_on: ["Paused. No new review or Oracle run starts", "\u5DF2\u6682\u505C\uFF0C\u4E0D\u4F1A\u5F00\u59CB\u65B0\u7684\u5BA1\u67E5\u548C Oracle"],
   worker_plugin_up_to_date: ["OwlGate plugin is already up to date", "OwlGate \u63D2\u4EF6\u5DF2\u662F\u6700\u65B0\u7248\u672C"],
   worker_plugin_update_approval_required: ["New plugin permissions require approval; run the copied command in terminal", "\u65B0\u7248\u63D2\u4EF6\u9700\u8981\u6743\u9650\u5BA1\u6279\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u6267\u884C\u5DF2\u63D0\u4F9B\u7684\u5BA1\u6279\u547D\u4EE4"],
   worker_plugin_update_dev_install: ["OwlGate is loaded as a dev plugin; pull and rebuild locally instead", "\u5F53\u524D\u4E3A\u672C\u5730\u5F00\u53D1\u63D2\u4EF6\uFF0C\u8BF7\u672C\u5730\u62C9\u53D6\u4EE3\u7801\u5E76\u6784\u5EFA\u66F4\u65B0"],
@@ -13555,7 +13591,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.2.12", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14798,7 +14834,12 @@ function describeConclusion(outcome, status) {
   return (result === "DECIDE" ? outcome?.optionId : null) ?? result ?? outcome?.verdictText ?? (status.toUpperCase() || null);
 }
 function describeQuestion({ kind, round }, r, outcome, isWaiting) {
-  return isWaiting && r.round === round && (kind === "review" || kind === "plan") && outcome?.attention ? { attention: outcome.attention } : {};
+  if (!isWaiting || r.round !== round || !outcome) return {};
+  let { attention, ownerQuestion: asked } = outcome;
+  return {
+    ...attention && (kind === "review" || kind === "plan") ? { attention } : {},
+    ...asked ? { ownerQuestion: { reason: asked.reason, recommendation: asked.recommendation, options: asked.options, ifNoDecision: asked.ifNoDecision } } : {}
+  };
 }
 function summarize({ caseRecord: { role }, findings }, r, verdict, isLast) {
   return role !== "reviewer" ? extractOracleSummary(r, isLast ? findings : []) : extractReviewerSummary(r) ?? ((verdict === "skipped" || verdict === "human") && r.reason.trim() || null);
@@ -17640,25 +17681,30 @@ function syncBadge(locale, host, error, refreshing) {
 
 // src/apps/plugin/status-bar/text.ts
 var show = ({ text: text4, tone, tip }) => ({ id: "owlgate", icon: "gauge", text: text4, tone, tooltip: tip });
-function describeStatusBar(snap, locale = DEFAULT_LOCALE, nowMs) {
+function describeStatusBar(snap, locale = DEFAULT_LOCALE, nowMs, isSyncing = !1) {
   let o = { locale };
   if (!snap) return show({ text: "OwlGate", tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   let current = snap.hosts.find(({ hostId }) => hostId === snap.hostId), host = formatLocalHostLabel(snap.hostId, current?.label, locale);
   if (snap.cliMissing) return show({ text: m.statusbar_disconnected({}, o), tone: "danger", tip: m.statusbar_tip_cli_missing({ host }, o) });
   if (snap.dataStale || current?.stale || snap.persistPruned) {
-    if (isDisconnected(current, snap.hostError)) return show({ text: m.statusbar_offline({}, o), tone: "warning", tip: m.statusbar_tip_offline({ host }, o) });
-    let badge = syncBadge(locale, current, snap.hostError, !1);
+    if (!isSyncing && isDisconnected(current, snap.hostError)) return show({ text: m.statusbar_offline({}, o), tone: "warning", tip: m.statusbar_tip_offline({ host }, o) });
+    let badge = syncBadge(locale, current, snap.hostError, isSyncing);
     return show({ text: `OwlGate \xB7 ${badge.text}`, tone: badge.tone, tip: `${host} \xB7 ${badge.text}` });
   }
-  let entry = snap.paused ? { text: m.statusbar_paused({}, o), tone: "warning", tip: m.statusbar_tip_paused({ host }, o) } : describeDelegation(readDelegation2(snap, nowMs), host, o), gates = countGates(snap, o);
-  return show({ ...entry, tip: gates ? [entry.tip, gates, m.statusbar_tip_click_footer({}, o)].join(`
+  let gates = countGates(snap), entry = snap.paused ? { text: m.statusbar_paused({}, o), tone: "warning", tip: m.statusbar_tip_paused({ host }, o) } : describeOpen(readDelegation2(snap, nowMs), host, gates.human, o), summary = summarizeGates(gates, o);
+  return show({ ...entry, tip: summary ? [entry.tip, summary, m.statusbar_tip_click_footer({}, o)].join(`
 `) : m.statusbar_tip_inline_toggle({ head: entry.tip }, o) });
 }
-function countGates({ pipelines }, o) {
-  let states = (pipelines ?? []).map((pipeline) => {
-    let attention = classifyPipelineAttention(pipeline);
-    return attention === "human" || attention === "error" ? attention : pipeline.state;
-  }), countOf2 = (state) => states.filter((other) => other === state).length, [running2, human, error] = [countOf2("running"), states.filter((s) => s === "human").length, countOf2("error")], parts = [...running2 ? [m.statusbar_tip_gates_running({ count: running2 }, o)] : [], ...human ? [m.statusbar_tip_gates_human({ count: human }, o)] : [], ...error ? [m.statusbar_tip_gates_error({ count: error }, o)] : []];
+function describeOpen(state, host, waiting, o) {
+  let entry = describeDelegation(state, host, o), count2 = m.statusbar_waiting({ count: waiting }, o);
+  return waiting === 0 ? entry : { ...entry, text: `${state.kind.startsWith("delegated") ? entry.text : "OwlGate"} \xB7 ${count2}` };
+}
+function countGates({ pipelines }) {
+  let states = (pipelines ?? []).map((pipeline) => classifyPipelineAttention(pipeline) ?? pipeline.state), countOf2 = (state) => states.filter((other) => other === state).length;
+  return { running: countOf2("running"), human: countOf2("human"), error: countOf2("error") };
+}
+function summarizeGates({ running: running2, human, error }, o) {
+  let parts = [...running2 ? [m.statusbar_tip_gates_running({ count: running2 }, o)] : [], ...human ? [m.statusbar_tip_gates_human({ count: human }, o)] : [], ...error ? [m.statusbar_tip_gates_error({ count: error }, o)] : []];
   return parts.length > 0 ? m.statusbar_tip_gates_summary({ parts: parts.join(" \xB7 ") }, o) : null;
 }
 function describeDelegation(state, host, o) {
@@ -17708,10 +17754,12 @@ var StatusBar = class {
   parts;
   shown = "";
   timer;
+  /** The hosts for which the panel waits now, one entry for each request. */
+  waiting = [];
   draw(snap = this.known(this.parts.session.activeHost)) {
     let { orca, session, now } = this.parts, nowMs = now();
     if (this.stop(), !orca.host.has?.("statusBar.update")) return;
-    let entry = describeStatusBar(snap, session.locale, nowMs), key = JSON.stringify(entry);
+    let entry = describeStatusBar(snap, session.locale, nowMs, snap !== null && this.waiting.includes(snap.hostId)), key = JSON.stringify(entry);
     key !== this.shown && callHost(orca.host, "statusBar.update", entry).catch(() => {
     }), this.shown = key;
     let { delayMs, kind, refreshScript } = computeNextStatusBarTick(snap, nowMs);
@@ -17719,6 +17767,15 @@ var StatusBar = class {
   }
   stop() {
     clearTimeout(this.timer);
+  }
+  /** The header of the panel says that it syncs until this answer arrives. */
+  async during(hostId, answer) {
+    this.waiting.push(hostId), this.draw();
+    try {
+      return await answer;
+    } finally {
+      this.waiting.splice(this.waiting.indexOf(hostId), 1), this.draw();
+    }
   }
   known(hostId) {
     return this.parts.snapshots.current(hostId) ?? null;
@@ -17789,17 +17846,31 @@ var REPLY_MS = 85e3, MAX_HOSTS_AT_START = 8, CliUpdater = class {
 
 // src/apps/plugin/updates/plugin-updater.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var PluginUpdater = class {
+var HOUR_MS = 60 * 6e4, PluginUpdater = class {
   constructor(parts) {
     this.parts = parts;
   }
   parts;
   running = null;
-  /** Tells the owner at the start when there is a newer plugin. */
-  async checkAtStart() {
+  timer;
+  /** The newer version that the panel shows already. */
+  told = null;
+  /** Orca can stay open for days, so looking once at the start is not enough. The answer of GitHub is used for six hours. */
+  async watch() {
+    this.timer = setInterval(() => {
+      this.tellIfNewer().catch(() => {
+      });
+    }, HOUR_MS).unref(), await this.tellIfNewer();
+  }
+  stop() {
+    clearInterval(this.timer);
+  }
+  async tellIfNewer() {
     let { session, updates, board } = this.parts;
     updates.isLatestFresh || await this.lookUp().catch(() => {
-    }), !(session.isDisposed || updates.targetVersion === PLUGIN_VERSION) && (await this.learnPlugin(), board.repost(session.activeHost));
+    });
+    let { targetVersion } = updates;
+    session.isDisposed || targetVersion === PLUGIN_VERSION || targetVersion === this.told || (this.told = targetVersion, await this.learnPlugin(), board.repost(session.activeHost));
   }
   async lookUp() {
     let { session, updates, fetchTag } = this.parts, { ok, tag, error } = await fetchTag(), version = ok && tag ? normalizeVersion(tag) : null;
@@ -20664,12 +20735,13 @@ function shorten(text4, max) {
   return !text4 || max === void 0 || text4.length <= max ? text4 : `${text4.slice(0, Math.max(1, max - 1))}\u2026`;
 }
 function trimStep(s, max) {
-  let { risk, rulings, trigger } = s, short3 = (text4) => shorten(text4, max);
+  let { risk, rulings, trigger, ownerQuestion: asked } = s, short3 = (text4) => shorten(text4, max);
   return {
     ...s,
     summary: shorten(s.summary, max),
     trigger: { ...trigger, reason: short3(trigger.reason) },
     ...rulings ? { rulings: rulings.map((r) => ({ ...r, reason: short3(r.reason) })) } : {},
+    ...asked ? { ownerQuestion: { ...asked, ifNoDecision: shorten(asked.ifNoDecision, max), options: asked.options.map((o) => ({ ...o, label: short3(o.label), tradeoffs: short3(o.tradeoffs) })) } } : {},
     ...risk ? { risk: { ...risk, reasons: risk.reasons.map(short3), matches: risk.matches.map((m2) => ({ ...m2, reason: short3(m2.reason) })) } } : {}
   };
 }
@@ -21327,7 +21399,7 @@ function answerPanel({ panels }, parts) {
   on("v1.workspaceHost", () => locator.locate()), on("v1.activeHost.set", ({ hostId, repoRoot }) => ({ ok: !0, hostId: showHost(hostId, repoRoot) })), on("v1.setLocale", ({ preference, locale }) => {
     let chosen = session.setLocale(isLocalePreference(preference) ? preference : "auto", locale);
     return statusBar.draw(), { ok: !0, locale: chosen };
-  }), on("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs }) => cachedOnly ? reader.known(session.hostOf(hostId), repoRoot) : (showHost(hostId, repoRoot), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs }))), on("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId))), on("v1.models.list", async (request3) => (await whenRead(), models.list(listOf2(request3)))), on("v1.quotas.list", (request3) => quotas.list(listOf2(request3))), on("v1.guidance.status", (request3) => guidance.status(listOf2(request3))), on("v1.guidance.action", ({ action, agent, ...request3 }) => guidance.change({ hostId: session.hostOf(request3.hostId), action, agent, locale: session.localeOf(request3) })), on("v1.config.show", async (request3) => (await whenRead(), editor.show(request3))), on("v1.config.save", (request3) => editor.save(request3)), on("v1.config.unset", (request3) => editor.unset(request3)), on("v1.config.promote", (request3) => editor.promote(request3)), on("v1.policyTest", async (request3) => {
+  }), on("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs }) => cachedOnly ? reader.known(session.hostOf(hostId), repoRoot) : (showHost(hostId, repoRoot), statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs })))), on("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId))), on("v1.models.list", async (request3) => (await whenRead(), models.list(listOf2(request3)))), on("v1.quotas.list", (request3) => quotas.list(listOf2(request3))), on("v1.guidance.status", (request3) => guidance.status(listOf2(request3))), on("v1.guidance.action", ({ action, agent, ...request3 }) => guidance.change({ hostId: session.hostOf(request3.hostId), action, agent, locale: session.localeOf(request3) })), on("v1.config.show", async (request3) => (await whenRead(), editor.show(request3))), on("v1.config.save", (request3) => editor.save(request3)), on("v1.config.unset", (request3) => editor.unset(request3)), on("v1.config.promote", (request3) => editor.promote(request3)), on("v1.policyTest", async (request3) => {
     let { hostId, force } = listOf2(request3), repoRoot = await locator.repoFor(hostId, request3.repoRoot);
     return repoRoot ? tests.run(hostId, repoRoot, force) : { ok: !1, error: m.worker_config_missing_repo({}, { locale: session.locale }) };
   }), on("v1.pause.set", (request3) => presence.setPaused({ ...request3, paused: !!request3.paused })), on("v1.worktreeBadge.set", (request3) => presence.setBadge(request3)), on("v1.delegation.grantLease", (request3) => presence.grant(request3)), on("v1.delegation.revokeLease", (request3) => presence.revoke(request3)), on("v1.delegation.reviewDecision", (request3) => presence.review(request3)), on("v1.delegation.testScript", async ({ script, timezone, quietWindow, ...request3 }) => (await parts.ping.clients.for(session.hostOf(request3.hostId), session.localeOf(request3))).testScript({ script, timezone, quietWindow })), on("v1.installCli", (request3) => updates.cli.install(session.hostOf(request3.hostId), { repoRoot: request3.repoRoot, locale: session.localeOf(request3) })), on("v1.cliAutoUpdate.set", (request3) => switchUpdates(updates, log, session.hostOf(request3.hostId), !!request3.enabled, session.localeOf(request3))), on("v1.updatePlugin", (request3) => updates.plugin.update(request3)), on("v1.checkUpdate", (request3) => updates.plugin.check(request3)), on("v1.jump", (request3) => navigator2.jump(request3)), on("v1.openFile", (request3) => navigator2.openFile(request3)), on("v1.rubrics.createTemplate", (request3) => navigator2.createRubric(request3)), on("diagnostics.list", ({ hostId }) => report.list(session.hostOf(hostId))), on("diagnostics.copy", ({ text: text4 }) => report.copy(text4)), on("diagnostics.export", ({ hostId, text: text4 }) => report.export(session.hostOf(hostId), text4)), on("diagnostics.clear", async ({ hostId }) => (await log.clear(hostId), { ok: !0 }));
@@ -23025,7 +23097,7 @@ function createPluginWorker(given = {}) {
       updates: { state: updates, cli, shim, plugin, board, reader, syncsHosts: deps.autoSyncCli === !0 },
       whenRead
     }), running.add(async () => {
-      for (let part of [live, events, statusBar]) part.stop();
+      for (let part of [live, events, statusBar, plugin]) part.stop();
       clearDelegationProbeCache();
       for (let disposable of disposables.reverse()) try {
         disposable.dispose();
@@ -23043,7 +23115,7 @@ function createPluginWorker(given = {}) {
     }), inBackground(async () => {
       await updates.readSwitch(), await shim.run();
     }), deps.autoCheckLatestRelease && inBackground(async () => {
-      await whenRead(), session.isDisposed || await plugin.checkAtStart();
+      await whenRead(), session.isDisposed || await plugin.watch();
     }), orca.host.has?.("statusBar.update") && inBackground(async () => {
       await Promise.all([whenShown, whenRead()]), !session.isDisposed && (statusBar.draw(), session.activeHost === "local" && await reader.read({ maxAgeMs: 1500 }).catch(() => {
       }));

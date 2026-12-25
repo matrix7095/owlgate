@@ -1,5 +1,26 @@
 # Changelog
 
+## 5.3.0
+
+### Minor Changes
+
+- 4d5769c: When Oracle needs your decision, the panel now shows the question itself: what to decide, why it is yours, every option with its trade-offs, which one Oracle recommends and what happens without an answer. "Copy answer" puts your choice on the clipboard, ready to paste into the original conversation. `owlgate why <case>` prints the same question. A paired host with an older CLI keeps the short pointer until it is updated.
+- 274ed3e: The panel uses one word for one thing. "Active" in the header is now "Ready", because it only means that the host answers. "Online" is now "Not delegated". Granting and revoking a "lease" is now starting and ending the delegation, and the drawer says how many small decisions the agents may settle, from your own setting. "Pause dispatch" is now "Pause reviews". In Chinese, 「机器」 and 「主机」 are both 「主机」.
+  
+  Clearing the overrides of a repository can be undone from the receipt, and the button says first when something cannot come back. A save that fails keeps your edits, so you can save again.
+- db82df7: The three scopes and the two settings pages are real tabs now, so the arrow keys and screen readers know them, and your theme color stays for what you can do. The gear is neutral too.
+  
+  A worktree without reviews names one command, `owlgate review`, and says who would review your changes now. A project row says each state once. "Review stats" in the footer opens the review data, which used to hide behind the version number, and its list shows local times.
+
+### Patch Changes
+
+- 92462d9: Clarify that project-improve posts qualifying Issues or evidence directly when permitted and skips other findings without drafting them.
+- 78e8b42: The panel no longer says things that are not so. A push only reminds, so an empty worktree now says what a review would do. A plan that Oracle finds not worth doing reads "Not worth it", with the whole reason and when to look again, and no longer looks passed. Old data of a host that cannot be reached shows no spinner. A failed first load names one way on. In the settings, the button that drops unsaved changes looks like a button, and two fields side by side stay level when one shows an error.
+- 942a1bd: The settings say why they cannot be changed: "Syncing. You can edit when it is done", with the day of the data, or that the host has to answer first. Model names stay readable meanwhile. A model without quota reads "skipped for now", also when it is the first one. A new candidate starts with a model that is not in the list yet. The update button names the version, and copies the approval command when the new version needs one. The plugin looks for a new version every six hours while Orca runs, not only at the start. The status bar says "Syncing" when the panel does. In English, old data reads "Last synced", with the day when it is not from today.
+- a413826: The host view lists what waits for you on top, with the project and the reason, so it no longer hides at the end of a long list. The filter "Needs attention" is now called "Not passed", because it also shows blocks that the agents fix themselves. The status bar says how many wait for you instead of "Online".
+- 9e4bcba: Reject impossible calendar dates and ambiguous non-ISO input in `report --since` so the report cannot silently start on a different day.
+- a2ccd63: The plugin page shows the panel as it looks now, with eight hours selected for the overnight delegation. In the README and on the site, every command and sentence of the quick start has a copy button.
+
 ## 5.2.12
 
 ### Patch Changes
