@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`review diagnostics > uses a bare version label, the existing scope, and a separate copy action 1`] = `
+exports[`review diagnostics > has a button of its own, the existing scope, and a separate copy action 1`] = `
 "Box
   Box
     Row
