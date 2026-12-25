@@ -30,10 +30,25 @@ orca plugin install matrix7095/owlgate
 
 需要 Node.js 24+，以及装好编程 Agent 的 Orca 1.4.292+，例如 Claude Code、Codex 或 Antigravity。
 
-1. 运行 `orca plugin install matrix7095/owlgate`。Orca 会显示来源、申请的权限和指纹。核对后如果信任，就运行 Orca 给出的批准命令。
+1. 安装插件。Orca 会显示来源、申请的权限和指纹。核对后如果信任，就运行 Orca 给出的批准命令。
+
+   ```sh
+   orca plugin install matrix7095/owlgate
+   ```
+
 2. 按 `Mod+Alt+G` 打开 OwlGate。面板提示时点「安装 CLI」，再到「设置 → 主机与系统 → Agent 接入」点「一键安装」。
-3. 在你的仓库里对 Agent 说：*用 owlgate 技能为这个项目设置 OwlGate。* 它先只读检查项目，再和你一起起草项目定位。你同意之前，它不写入任何文件。
-4. 然后说：*用 OwlGate 改进这个项目，做到 PR 审查通过就停。* 它选一个改进点，完成后留下 PR 等你合并。如果没有值得做的改动，它会直接说明。
+
+3. 在你的仓库里，对 Agent 说下面这句。它先只读检查项目，再和你一起起草项目定位。你同意之前，它不写入任何文件。
+
+   ```text
+   用 owlgate 技能为这个项目设置 OwlGate。
+   ```
+
+4. 再说这一句。它选一个改进点，完成后留下 PR 等你合并。如果没有值得做的改动，它会直接说明。
+
+   ```text
+   用 OwlGate 改进这个项目，做到 PR 审查通过就停。
+   ```
 
 <details>
 <summary>只装 CLI，或固定版本</summary>

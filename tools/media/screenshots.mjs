@@ -8,7 +8,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FOOTER = 84;
 const SHOTS = {
   review: { panel: "fix", title: ["See what the", "reviewer caught"], body: ["See where these issues are", "and what a fix must do."] },
-  attention: { panel: "attention", title: ["See only what", "needs you"], body: ["Filter every worktree on the host", "down to the ones waiting for you."] },
+  attention: { panel: "attention", title: ["See only what", "needs you"], body: ["What waits for you stands on top,", "with the project and the reason."] },
   delegation: { panel: "lease", title: ["Set limits", "before you leave"], body: ["Choose the hours and the repository.", "High-risk decisions still wait for you."] },
 };
 

@@ -23,12 +23,12 @@
     },
     {
       "path": "assets/screenshots/attention.png",
-      "alt": "OwlGate Host view filtered to the one worktree out of three that needs a person.",
+      "alt": "OwlGate Host view. The one worktree out of three that needs a person stands on top, with the reason.",
       "caption": "Only the worktrees that need you"
     },
     {
       "path": "assets/screenshots/delegation.png",
-      "alt": "OwlGate delegation settings with four hours and the current repository selected.",
+      "alt": "OwlGate delegation settings with eight hours and the current repository selected.",
       "caption": "Hours and repository limits for overnight delegation"
     }
   ],

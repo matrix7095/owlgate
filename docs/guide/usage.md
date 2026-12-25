@@ -10,14 +10,18 @@ You need Node.js 24 or later, Orca 1.4.292 or later and a configured coding agen
 
 **Already installed?** Run `owlgate version`. `owlgate policy test --explain` shows which rule your current changes match and which models could review them. This is a preview: it starts no review and publishes no status to your Git host.
 
-**New installation.** Install the plugin as shown in the [README](../../README.md#quick-start). This gives you the CLI and the [Orca sidebar](#orca-plugin-panel). For the CLI alone, install it [from npm](https://www.npmjs.com/package/owlgate) and check the version:
+**New installation.** The plugin brings the [Orca sidebar](#orca-plugin-panel), and **Install CLI** in the sidebar installs the CLI:
+
+```sh
+orca plugin install matrix7095/owlgate
+```
+
+**Only the CLI.** Install it [from npm](https://www.npmjs.com/package/owlgate) and check the version. To stay on one version, pick a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest):
 
 ```sh
 npm install -g owlgate
 owlgate version
 ```
-
-For a pinned install, use the release command in the [README](../../README.md#quick-start) or a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest).
 
 **Set up your agents.** Run this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Each detected agent gets the OwlGate skill (its instructions) and a reminder when a session starts:
 

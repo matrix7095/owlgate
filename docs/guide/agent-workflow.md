@@ -182,7 +182,7 @@ The empty Worktree view shows `owlgate review` with a copy button, and says who 
 
 ## 1. Plan review before coding
 
-The paths in steps 1 to 3 assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
+The sample commands for plan review, code review and overnight delegation use paths of an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. These commands dispatch agents and record results.
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.
 

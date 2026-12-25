@@ -30,10 +30,25 @@ orca plugin install matrix7095/owlgate
 
 Needs Node.js 24+ and Orca 1.4.292+ with a coding agent, such as Claude Code, Codex or Antigravity.
 
-1. Run `orca plugin install matrix7095/owlgate`. Orca shows the source, the access OwlGate asks for and a fingerprint. If you trust it, run the approval command Orca prints.
+1. Install the plugin. Orca shows the source, the access OwlGate asks for and a fingerprint. If you trust it, run the approval command Orca prints.
+
+   ```sh
+   orca plugin install matrix7095/owlgate
+   ```
+
 2. Press `Mod+Alt+G` to open OwlGate. Press **Install CLI** if the panel asks for it, then **Install all** under **Settings → Host & System → Agent Setup**.
-3. In your repository, tell your agent: *Use the owlgate skill to set up OwlGate in this project.* It inspects the project without changing it, then drafts the project scope with you. It writes nothing until you agree.
-4. Then: *Improve this project with OwlGate and stop at a reviewed pull request.* It picks one improvement and leaves a pull request for you to merge, or reports that no change is worth making.
+
+3. In your repository, say this to your agent. It inspects the project without changing it, then drafts the project scope with you. It writes nothing until you agree.
+
+   ```text
+   Use the owlgate skill to set up OwlGate in this project.
+   ```
+
+4. Then say this. It picks one improvement and leaves a pull request for you to merge, or reports that no change is worth making.
+
+   ```text
+   Improve this project with OwlGate and stop at a reviewed pull request.
+   ```
 
 <details>
 <summary>Only the CLI, or a pinned release</summary>

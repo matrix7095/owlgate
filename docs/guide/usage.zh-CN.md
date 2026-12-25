@@ -10,14 +10,18 @@
 
 **已安装。** 运行 `owlgate version` 查看版本。`owlgate policy test --explain` 会显示当前改动命中哪条规则、可能由哪个模型审查。这只是预览，不会启动审查，也不会向代码平台写入状态。
 
-**首次安装。** 按 [README](../../README.zh-CN.md#快速开始) 安装插件，会同时装好 CLI 和 [Orca 侧栏](#orca-插件面板)。只需要 CLI，就从 [npm 安装](https://www.npmjs.com/package/owlgate)，再确认版本：
+**首次安装。** 装插件会同时装好 [Orca 侧栏](#orca-插件面板)，CLI 由侧栏的「安装 CLI」装好：
+
+```sh
+orca plugin install matrix7095/owlgate
+```
+
+**只装 CLI。** 从 [npm 安装](https://www.npmjs.com/package/owlgate)，再确认版本。想固定版本，就在 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest)挑一个：
 
 ```sh
 npm install -g owlgate
 owlgate version
 ```
-
-如果想固定版本，可以用 [README](../../README.zh-CN.md#快速开始) 里的发布包命令，或去 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest)。
 
 **配置 Agent。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装上 OwlGate skill（给 Agent 的使用说明），新会话开始时会收到提醒：
 
