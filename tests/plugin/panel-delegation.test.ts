@@ -461,12 +461,12 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(collectText(h.Panel())).toContain("方案中 💡");
     expect(badgeCalls).toHaveLength(0);
 
-    const badgeSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已开启")[0]!;
+    const badgeSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "工作区状态图标" && n.props["checked"] === true)[0]!;
     (badgeSwitch.props["onChange"] as (v: boolean) => void)(false);
     await flush();
     expect(badgeCalls).toEqual([expect.objectContaining({ hostId: "local", repoRoot: "/repo", enabled: false, locale: "zh-CN" })]);
     expect("style" in (badgeCalls[0] as Record<string, unknown>)).toBe(false);
-    expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已关闭")).toHaveLength(1);
+    expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "工作区状态图标" && n.props["checked"] === false)).toHaveLength(1);
 
     badgeState = { enabled: true, style: "minimal" };
     const hMin = mountPanel(

@@ -183,7 +183,13 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
         displayName: "owlgate",
         branch: "feat/v1",
       },
-      "v1.snapshot": snap,
+      "v1.snapshot": {
+        ...snap,
+        pipelines: [...snap.pipelines, {
+          ...snap.pipelines[0], worktreePath: "/repo/waiting", state: "human",
+          steps: [{ ...snap.pipelines[0].steps[0], caseId: "rev-2", key: "rev-2#1", verdict: "human", conclusion: "ESCALATE_HUMAN" }],
+        }],
+      },
       "v1.models.list": {
         ok: true,
         hostId: "local",
@@ -296,17 +302,34 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
     await settle(p);
     assertClean(p, "timeline worktree");
 
-    const projBtn = p.find({ type: "Button", text: /^项目$/ });
-    assert.ok(projBtn, "timeline project scope button should exist");
-    await p.press(projBtn);
+    const projectTabs = p.find({ type: "Tabs" });
+    assert.ok(projectTabs, "timeline scope tabs should exist");
+    await p.select(projectTabs, "project");
     await settle(p);
     assertClean(p, "timeline project");
 
-    const hostBtn = p.find({ type: "Button", text: /^主机$/ });
-    assert.ok(hostBtn, "timeline host scope button should exist");
-    await p.press(hostBtn);
+    const hostTabs = p.find({ type: "Tabs" });
+    assert.ok(hostTabs, "timeline scope tabs should exist");
+    await p.select(hostTabs, "host");
     await settle(p);
     assertClean(p, "timeline host");
+
+    const filter = p.find({ type: "Button", text: "未通过 1" });
+    assert.ok(filter);
+    await p.press(filter);
+    await settle(p);
+    assert.ok(!p.find({ type: "ListItem", text: /repo/ }));
+    const waiting = p.find({ type: "ListItem", text: /waiting/ });
+    assert.ok(waiting);
+    await p.press(waiting);
+    await settle(p);
+    const back = p.find({ type: "Button", text: "返回主机列表" });
+    assert.ok(back);
+    await p.press(back);
+    await settle(p);
+    assert.ok(p.find({ type: "ListItem", text: /waiting/ }));
+    assert.ok(!p.find({ type: "ListItem", text: /repo/ }));
+    assertClean(p, "filtered host after returning");
 
     const gearBtn = p.find({ type: "IconButton", label: "设置" });
     assert.ok(gearBtn, "settings button should exist");
@@ -351,9 +374,9 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
     assertClean(p, "rubric usage");
     assert.ok(p.find({ type: "Text", text: /260\/800 tok/ }));
 
-    const sysBtn = p.find({ type: "Button", text: /^主机与系统$/ });
-    assert.ok(sysBtn, "settings host & system tab button should exist");
-    await p.press(sysBtn);
+    const systemTabs = p.find({ type: "Tabs" });
+    assert.ok(systemTabs, "settings tabs should exist");
+    await p.select(systemTabs, "system");
     await settle(p);
     assertClean(p, "settings system");
   } finally {

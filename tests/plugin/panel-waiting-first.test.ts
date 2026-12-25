@@ -43,6 +43,21 @@ describe("the host view", () => {
     expect(collectText(panel.render("opened"))).not.toContain("wt-docs");
   });
 
+  it.each(["timeline_host", "timeline_project"])("%s accounts for passed and skipped worktrees together", async (name) => {
+    const snap = snapOf(name), passed = snap.pipelines[1]!;
+    const pipelines = Array.from({ length: 13 }, (_, i) => ({
+      ...passed, worktreePath: i ? `/repo/wt-${i}` : passed.worktreePath,
+      steps: i < 11 ? passed.steps : [{ ...passed.steps[0]!, verdict: "skipped" as const }],
+    }));
+    const tree = (await show(name, { ...snap, pipelines })).render("mixed");
+    expect(collectText(tree)).toContain("11 已放行");
+    expect(collectText(tree)).toContain("2 已跳过");
+    expect(collectText(tree)).not.toContain("全部放行");
+    if (name === "timeline_host") {
+      expect(findNodes(tree, (n) => n.type === "Collapsible")[0]!.props["description"]).toBe("13 · 11 已放行 · 2 已跳过");
+    }
+  });
+
   it("has no such block when nothing waits, and an error of a worker is not one", async () => {
     const snap = manyProjects(), passed = snap.pipelines.slice(0, 4), failed = { ...snap.pipelines[4]!, steps: [{ ...snap.pipelines[4]!.steps[0]!, verdict: "error" as const, conclusion: "ERROR" }] };
     for (const pipelines of [passed, [...passed, failed]]) expect(collectText((await show("timeline_host", { ...snap, pipelines })).render("quiet"))).not.toContain("等你处理");

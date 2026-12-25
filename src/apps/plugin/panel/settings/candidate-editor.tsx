@@ -27,13 +27,13 @@ function CandidateRow(props: CandidateProps) {
   return (
     <>
       <HRow>
-        <Text size="xs" muted weight={isFirst ? "semibold" : "regular"}>{index + 1}</Text>
+        <Text size="xs" muted weight="regular">{index + 1}</Text>
         <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
           <List label={m.settings_cand_list_aria({ role: title, index: String(index + 1) }, lo)}>
             {/* A row that is only read is not pale. */}
             <ListItem current={isOpen} {...(isLocked ? {} : { onPress: () => togglePicker(role, index, candidate.agent) })}>
               <IconTitleRow
-                icon={modelIconPath(candidate.agent, candidate.model, isDark) ?? OWLGATE_ICON_PATH} title={name} {...(isFirst ? { badge: m.settings_cand_primary({}, lo), badgeTone: isOpen ? "accent" : "neutral" } : {})}
+                icon={modelIconPath(candidate.agent, candidate.model, isDark) ?? OWLGATE_ICON_PATH} title={name} titleSize="xs" titleWeight="medium" {...(isFirst ? { badge: m.settings_cand_primary({}, lo), badgeTone: isOpen ? "accent" : "neutral" } : {})}
                 meta={meta} warnMeta={warning} right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null}
               />
             </ListItem>
@@ -59,7 +59,7 @@ export function CandidateEditor({ view, role }: { readonly view: SettingsView; r
         <SourceReset view={view} keys={[`roles.${role}`, `cross_family.${role}`]} />
       </SplitRow>
       <SplitRow>
-        <Grow><Muted truncate>{m.settings_cand_subtitle({}, lo)}</Muted></Grow>
+        <Grow><Muted>{m.settings_cand_subtitle({}, lo)}</Muted></Grow>
         <Box maxWidth={152} shrink={false}><Select label={m.settings_cand_family_aria({ role: title }, lo)} labelHidden value={draft[family]} options={families} disabled={isLocked} onChange={(value: string) => patchDraft({ [family]: normalizeFamilyMode(value) })} /></Box>
       </SplitRow>
       {draft[role].map((candidate, index) => <Stack key={`${role}-${index}`} gap="xs"><CandidateRow view={view} role={role} title={title} index={index} candidate={candidate} info={describeCandidate(view, candidate)} picker={picker} /></Stack>)}

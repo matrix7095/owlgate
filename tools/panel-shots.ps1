@@ -130,19 +130,19 @@ $rawActs = if ($Locale -eq 'en') {
   @{
     'timeline_worktree' = $null
     'timeline_worktree_empty' = $null
-    'timeline_project' = '[{"press":{"type":"Button","text":"Project"}}]'
-    'timeline_host' = '[{"press":{"type":"Button","text":"Host"}}]'
+    'timeline_project' = '[{"select":{"type":"Tabs"},"value":"project"}]'
+    'timeline_host' = '[{"select":{"type":"Tabs"},"value":"host"}]'
     'settings_policy' = '[{"press":{"type":"IconButton","label":"Settings"}}]'
-    'settings_system' = '[{"press":{"type":"IconButton","label":"Settings"}},{"press":{"type":"Button","text":"Host & System"}}]'
+    'settings_system' = '[{"press":{"type":"IconButton","label":"Settings"}},{"select":{"type":"Tabs"},"value":"system"}]'
   }
 } else {
   @{
     'timeline_worktree' = $null
     'timeline_worktree_empty' = $null
-    'timeline_project' = '[{"press":{"type":"Button","text":"\u9879\u76ee"}}]'
-    'timeline_host' = '[{"press":{"type":"Button","text":"\u673a\u5668"}}]'
+    'timeline_project' = '[{"select":{"type":"Tabs"},"value":"project"}]'
+    'timeline_host' = '[{"select":{"type":"Tabs"},"value":"host"}]'
     'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
-    'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"press":{"type":"Button","text":"\u4e3b\u673a\u4e0e\u7cfb\u7edf"}}]'
+    'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"select":{"type":"Tabs"},"value":"system"}]'
   }
 }
 $acts = @{}

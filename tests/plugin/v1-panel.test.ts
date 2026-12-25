@@ -202,6 +202,11 @@ function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" 
   if (backBtn) (backBtn.props["onPress"] as () => void)();
 }
 
+function shownHost(tree: unknown): string | undefined {
+  const select = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "主机")[0]!;
+  return (select.props["options"] as { value: string; label: string }[]).find((option) => option.value === select.props["value"])?.label;
+}
+
 function pickHostOption(panel: () => unknown, match: (o: { value: string; label: string }) => boolean): void {
   const sel = findNodes(panel(), (n) => n.type === "Select" && n.props["label"] === "主机")[0]!;
   const option = (sel.props["options"] as { value: string; label: string }[]).find(match);
@@ -3135,7 +3140,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       selectTimelineScope(wt1Tree, "host");
       await flush();
       const expandedText = collectText(h.Panel());
-      expect(expandedText).toContain("Gcp");
+      expect(shownHost(h.Panel())).toBe("Gcp");
       expect(expandedText).toContain("wt1");
       expect(expandedText).toContain("wt2");
 
@@ -3274,7 +3279,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       selectTimelineScope(h.Panel(), "host");
       await flush();
-      expect(collectText(h.Panel())).toContain("Gcp");
+      expect(shownHost(h.Panel())).toBe("Gcp");
 
       const presenceResolvers: Array<(r: unknown) => void> = [];
       const hDoubleToggle = loadV1PanelHarness({
@@ -7334,7 +7339,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectTimelineScope(h.Panel(), "host");
     await flush();
     const hostText = collectText(h.Panel());
-    expect(hostText).toContain("Gcp");
+    expect(shownHost(h.Panel())).toBe("Gcp");
     expect(hostText).toContain("other-proj");
     expect(hostText).toContain("仲裁");
 
@@ -11031,11 +11036,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
     selectWt("blocking");
     await flush();
-    expect(collectText(h.Panel())).toContain("问题 剩 2 · 修 1");
+    expect(collectText(h.Panel())).toContain("问题 剩 2 · 已修复 1");
 
     selectWt("all-fixed");
     await flush();
-    expect(collectText(h.Panel())).toContain("问题 修 3");
+    expect(collectText(h.Panel())).toContain("问题 已修复 3");
 
     selectWt("clean-pass");
     await flush();

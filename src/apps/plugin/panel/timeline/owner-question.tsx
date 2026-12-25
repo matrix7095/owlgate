@@ -15,7 +15,7 @@ function Option({ t: { locale, actions }, step: { caseId }, question: { recommen
   return (
     <Box background="muted" radius="md" padding="sm" gap="xs">
       <SplitRow align="start">
-        <Grow><HRow wrap><Text size="sm" weight="semibold">{label}</Text>{id === recommendation ? <Chip label={m.timeline_owner_recommended({}, lo)} background="card" /> : null}</HRow></Grow>
+        <Grow><HRow wrap><Text size="sm" weight="medium">{label}</Text>{id === recommendation ? <Chip label={m.timeline_owner_recommended({}, lo)} background="card" /> : null}</HRow></Grow>
         <NoShrink><Button variant="outline" size="xs" icon="copy" onPress={() => actions.copyAnswer(m.timeline_owner_answer({ caseId, label, id }, lo))}>{m.timeline_owner_copy({}, lo)}</Button></NoShrink>
       </SplitRow>
       {tradeoffs ? <Text size="xs" muted>{tradeoffs}</Text> : null}
@@ -29,7 +29,7 @@ export function OwnerQuestion(props: QuestionProps) {
   return (
     <Stack gap="sm">
       <Stack gap="xs">
-        {summary ? <Text size="md" weight="semibold">{summary}</Text> : null}
+        {summary ? <Text size="sm" weight="semibold">{summary}</Text> : null}
         {why ? <Text size="xs" muted>{m.timeline_owner_why({ why: why({}, lo) }, lo)}</Text> : null}
       </Stack>
       {options.map((option) => <Option key={option.id} {...props} option={option} />)}

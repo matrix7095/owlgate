@@ -35,7 +35,7 @@ export const IconTitleRow = ({ icon, title, titleSize = "sm", titleWeight = "sem
         <BrandIcon src={icon} />
         <Grow>
           <Stack gap="none">
-            <HRow><Text size={titleSize} weight={titleWeight} truncate>{title}</Text>{badge ? <Badge tone={badgeTone}>{badge}</Badge> : null}</HRow>
+            <HRow wrap><Text size={titleSize} weight={titleWeight} truncate>{title}</Text>{badge ? <Badge tone={badgeTone}>{badge}</Badge> : null}</HRow>
             {warnMeta ? <HRow><Muted truncate>{meta ?? ""}</Muted><NoShrink><Text size="xs" tone="warning">{`· ${warnMeta}`}</Text></NoShrink></HRow> : meta ? <Muted truncate>{meta}</Muted> : null}
           </Stack>
         </Grow>

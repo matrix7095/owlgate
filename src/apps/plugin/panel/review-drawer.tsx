@@ -106,7 +106,7 @@ export function ReviewDrawer(props: DrawerProps) {
   };
   return (
     <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border shrink={false} maxHeight={280}>
-      <SplitRow><Text size="xs" weight="semibold">{m.review_diag_title({}, lo)}</Text><GhostIcon icon="close" label={m.common_close({}, lo)} onPress={closeReviewDrawer} /></SplitRow>
+      <SplitRow><Text size="sm" weight="semibold">{m.review_diag_title({}, lo)}</Text><GhostIcon icon="close" label={m.common_close({}, lo)} onPress={closeReviewDrawer} /></SplitRow>
       <SplitRow><Grow><Muted truncate>{name}</Muted></Grow><Select label={m.review_diag_period({}, lo)} labelHidden value={session.period} options={periods} onChange={choosePeriod} /></SplitRow>
       <Box direction="column" gap="xs" grow minHeight={0} scroll="y">
         {isLimited ? <Muted>{m.review_diag_remote({}, lo)}</Muted> : null}

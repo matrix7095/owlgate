@@ -33,12 +33,13 @@ function StepRow({ t: { locale, localePref, models, expandedStepKey, isCurrent, 
           <Grow>
             <HRow>
               <Text size="xs" tone={tone}>●</Text>
-              <NoShrink><Text size="sm" weight="semibold">{`${isOpen ? "▾" : "▸"} ${formatStepLabel(step, locale)}`}</Text></NoShrink>
-              {agentModel ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
+              <NoShrink><Text size="sm" weight={isOpen || verdict === "running" ? "semibold" : "medium"}>{`${isOpen ? "▾" : "▸"} ${formatStepLabel(step, locale)}`}</Text></NoShrink>
+              {agentModel && !isOpen ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
             </HRow>
           </Grow>
           <NoShrink><StateIndicator running={isCurrent && verdict === "running" && !unconfirmedSince} tone={tone} label={unconfirmedSince ? m.status_unconfirmed({}, lo) : stepVerdictLabel(verdict, conclusion, locale)} pillForDanger /></NoShrink>
         </SplitRow>
+        {agentModel && isOpen ? <Text size="xs" muted>{agentModel}</Text> : null}
         <SplitRow>
           <Grow><Text size="xs" muted truncate>{unconfirmedSince ? `${caseId} · ${m.timeline_last_update({}, lo)}` : figures}</Text></Grow>
           <NoShrink><RelTime at={unconfirmedSince || step.endedAt || step.startedAt} locale={locale} localePref={localePref} /></NoShrink>

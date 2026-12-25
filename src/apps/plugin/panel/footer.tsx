@@ -40,18 +40,20 @@ function LeaseDrawer({ view: { snap, locale, isBusy, pending }, limits: { isRepo
   const lo = { locale }, { preset, scope } = read(leaseDrawerAtom), canUseRepo = Boolean(curRepo()) && !isRepoOff, close = () => patchLeaseDrawer({ isOpen: false });
   const { delegation } = (scope === "repo" && canUseRepo ? snap?.policy : snap?.globalPolicy) ?? {}, max = String(delegation?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS);
   return (
-    <Box {...CARD}>
+    <Box {...CARD} shrink={false} maxHeight={280}>
       <SplitRow>
-        <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
+        <Text size="sm" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
         <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={close} />
       </SplitRow>
-      <Segmented columns={4} items={getLeaseTtlPresets(locale).map(({ id, label }) => ({ id, label, active: preset === id, disabled: isBusy, onPress: () => patchLeaseDrawer({ preset: id }) }))} />
-      <Segmented columns={1} items={[
-        { id: "repo", label: m.delegation_scope_repo({}, lo), active: scope === "repo" && canUseRepo, disabled: isBusy || !canUseRepo, onPress: () => patchLeaseDrawer({ scope: "repo" }) },
-        { id: "global", label: m.delegation_scope_global({}, lo), active: scope === "global" || !canUseRepo, disabled: isBusy || isGlobalOff, onPress: () => patchLeaseDrawer({ scope: "global" }) },
-      ]} />
-      <Muted>{isRepoOff && !isGlobalOff ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({ max }, lo)}</Muted>
-      <HRow>
+      <Box direction="column" gap="xs" grow minHeight={0} scroll="y">
+        <Segmented columns={4} items={getLeaseTtlPresets(locale).map(({ id, label }) => ({ id, label, active: preset === id, disabled: isBusy, onPress: () => patchLeaseDrawer({ preset: id }) }))} />
+        <Segmented columns={1} items={[
+          { id: "repo", label: m.delegation_scope_repo({}, lo), active: scope === "repo" && canUseRepo, disabled: isBusy || !canUseRepo, onPress: () => patchLeaseDrawer({ scope: "repo" }) },
+          { id: "global", label: m.delegation_scope_global({}, lo), active: scope === "global" || !canUseRepo, disabled: isBusy || isGlobalOff, onPress: () => patchLeaseDrawer({ scope: "global" }) },
+        ]} />
+        <Muted>{isRepoOff && !isGlobalOff ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({ max }, lo)}</Muted>
+      </Box>
+      <HRow wrap>
         <Btn {...accentIf(!hasSaveBar)} disabled={isBusy || isOff} onPress={() => void grantLease()}>{pending === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}</Btn>
         <Btn v="outline" disabled={isBusy} onPress={close}>{m.common_cancel({}, lo)}</Btn>
       </HRow>
