@@ -55,6 +55,19 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.11.t
 
 ## For agents
 
+### Find opportunities with an external agent
+
+Give the agent the [project-improve directory](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve) or paste these two lines with the target repository URL.
+
+```text
+Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
+Explore <repository URL>. Check history now and again before posting. File Issues only with approval and write access. Otherwise return drafts. Stop there.
+```
+
+Discovery works without OwlGate installed. [Install the skill and hand off the findings](./docs/guide/agent-workflow.md#improve-a-project)
+
+### Handle a change in the project
+
 Read the [operator skill](./skills/owlgate/SKILL.md), then follow the procedure that fits:
 
 - **A project you have never seen:** [Set up a project](./docs/guide/agent-workflow.md#set-up-a-project). Start with `owlgate doctor --json`. It changes nothing in the project.

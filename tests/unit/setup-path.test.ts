@@ -145,9 +145,12 @@ describe("reminders ask nothing and quote nothing from the repository (C02)", ()
 });
 
 describe("the guide links that ship with the skill", () => {
-  it("name headings that exist in both language versions", () => {
-    const links = [...readFileSync("skills/owlgate/SKILL.md", "utf8").matchAll(/\(https:\/\/github\.com\/matrix7095\/owlgate\/blob\/main\/(docs\/guide\/agent-workflow(?:\.zh-CN)?\.md)#([^)\s]+)\)/g)];
-    expect(links.map((l) => l[2])).toEqual(["set-up-a-project", "接入一个项目", "improve-a-project", "改进一个项目"]);
+  it.each([
+    ["owlgate", ["set-up-a-project", "接入一个项目", "improve-a-project", "改进一个项目"]],
+    ["project-improve", ["improve-a-project", "改进一个项目"]],
+  ] as const)("%s links to headings in both languages", (skill, anchors) => {
+    const links = [...readFileSync(`skills/${skill}/SKILL.md`, "utf8").matchAll(/\(https:\/\/github\.com\/matrix7095\/owlgate\/blob\/main\/(docs\/guide\/agent-workflow(?:\.zh-CN)?\.md)#([^)\s]+)\)/g)];
+    expect(links.map((l) => l[2])).toEqual(anchors);
     for (const [, file, anchor] of links) {
       const slugs = [...readFileSync(file!, "utf8").matchAll(/^## (.+)$/gm)].map((h) => h[1]!.toLowerCase().replaceAll(" ", "-"));
       expect(slugs).toContain(anchor);

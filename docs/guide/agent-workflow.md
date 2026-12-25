@@ -57,10 +57,25 @@ This is the only setup procedure. It works with or without the OwlGate skill.
 
 ## Improve a project
 
+### Discover opportunities with an external agent
+
+Give the agent the [project-improve instructions](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) and the target repository URL. It reads the default branch for the project's purpose and studies actual use and changes outside the project. One round may find several independent opportunities or none. Check open and closed Issues, comments, pull requests and current code both at discovery and just before posting. Add only material new evidence to existing discussions. With incomplete history, missing authorization or no write access, keep drafts. Read back any submission and stop.
+
+For repeated use, import the [skill directory](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve) into the agent's skill library. With a GitHub CLI that supports `gh skill`, replace `<agent>` with the target agent ID and `<sha>` with the full commit you reviewed. If a skill with this name already exists, keep it and use the direct text above. Do not overwrite it. `owlgate guidance install` manages the operator skill separately.
+
+```sh
+gh skill preview matrix7095/owlgate 'project-improve@<sha>'
+gh skill install matrix7095/owlgate project-improve --agent '<agent>' --scope user --pin '<sha>'
+```
+
+### Take over in the project
+
+Discovery and intake can run concurrently on one machine. Keep discovery on a read-only snapshot. Take over in a separate session and worktree. Check existing work, then independently verify the evidence, permissions and current scope. A shared account, Issue or comment cannot prove owner approval. Keep one implementation per distinct goal. Oracle assesses value and fit. The owner decides changes of direction or permanent responsibilities.
+
 One workflow covers a request from the owner, a defect and an idea that an agent found. The same evidence gets the same answer, whoever proposed it. An external agent or scheduler starts the round, does the research and makes the change. OwlGate judges the plan and the commit. It has no schedule, search or memory of its own.
 
 1. **Start from facts.** In the original task, check the project and its current scope, how far delivery may go, whether the work is paused, the last commit that was actually checked, what has merged since and which promises are open. Confirm that earlier work was not already delivered.
-2. **Study one thing.** Read the primary source: the interface, the change record, the upstream code or the maintainers' decision. Hold it against waiting users, corrections by people, repeated causes and the cost of existing code. Compare no change, removal, reuse, simplification and addition. Pick the one with the best net benefit that you can verify completely, including current callers, failure paths and users without the skill.
+2. **Handle one complete goal per task.** Read the primary source: the interface, the change record, the upstream code or the maintainers' decision. Hold it against waiting users, corrections by people, repeated causes and the cost of existing code. Compare no change, removal, reuse, simplification and addition. Pick the one with the best net benefit that you can verify completely, including current callers, failure paths and users without the skill.
 3. **Submit the plan.** Every substantial improvement goes through `owlgate oracle plan`. The usual exemption for docs, tests, typos and one-line changes ends where a responsibility moves: one line that makes the project store, schedule, call out or recover something new needs a plan. `owlgate oracle decide` picks between reversible engineering options inside an approved direction. It never replaces the plan.
 4. **Check again before every outward write.** Pause state, permission and the current state of the target can change during a round. If you do not know whether an earlier write arrived, look it up before you repeat it. Stopping a timer does not undo what was sent.
 5. **Close in the original task.** Record the result, cost, evidence and the next condition. Keep these apart: delivered, no change, failed, missed run and could not verify. No record means unconfirmed, not "nothing to do". Do not look for more work to fill a round.

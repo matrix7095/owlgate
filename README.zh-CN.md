@@ -55,6 +55,19 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.2.11.t
 
 ## 给 Agent
 
+### 让外部 Agent 寻找改进机会
+
+把 [project-improve 目录](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve)或下面两行交给外部 Agent。把占位符换成目标仓库地址。
+
+```text
+阅读 https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
+探索 <仓库地址>。先查历史，提交前再查一次。仅在获准且有权限时提交 Issue，否则返回草稿。到此结束。
+```
+
+探索无需安装 OwlGate。[安装发现技能与接手工单](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)
+
+### 在项目中处理改动
+
 先读 [Agent 使用指引](./skills/owlgate/SKILL.md)，再按手上的事选一套步骤：
 
 - **没见过的项目**：[接入一个项目](./docs/guide/agent-workflow.zh-CN.md#接入一个项目)。先运行 `owlgate doctor --json`，它不改项目里的任何东西。
