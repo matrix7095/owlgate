@@ -11,13 +11,13 @@ import { AttentionFilter, HeadlineBadge, PendingDecisions, ScopeHeader, StaleLin
 import { ProjectReport } from "./project-report.js";
 import { ProjectIndex } from "./scope.js";
 
-function StepPill({ step, locale }: { readonly step: PipelineStepView; readonly locale: SupportedLocale }) {
-  const { label, tone } = formatCompactStepPill(step, locale);
+function StepPill({ step, locale, saidState }: { readonly step: PipelineStepView; readonly locale: SupportedLocale; readonly saidState?: string | undefined }) {
+  const { label, tone } = formatCompactStepPill(step, locale, saidState);
   if (tone === "neutral") return <Chip background="card" pill label={label} />;
   return tone === "success" ? <Text size="xs" weight="medium" tone="success">{label}</Text> : <Badge tone={tone}>{label}</Badge>;
 }
 function WorktreeRow({ t: { locale, localePref, isCurrent, worktree, actions }, pipeline }: { readonly t: TimelineContext; readonly pipeline: WorktreePipelineView }) {
-  const lo = { locale }, { worktreePath, state, steps, findings, totals, updatedAt } = pipeline, isShown = Boolean(worktree.key) && normalizeWorktreePath(worktreePath) === worktree.key, tone = pipelineStateTone(state, steps[0]), branch = shortBranchLabel(pipeline.branch);
+  const lo = { locale }, { worktreePath, state, steps, findings, totals, updatedAt } = pipeline, isShown = Boolean(worktree.key) && normalizeWorktreePath(worktreePath) === worktree.key, tone = pipelineStateTone(state, steps[0]), stateText = pipelineStateLabel(state, steps[0], locale, steps), branch = shortBranchLabel(pipeline.branch);
   return (
     <ListItem current={isShown} onPress={() => actions.selectWorktree(worktreePath)}>
       <Stack gap="xs">
@@ -33,9 +33,9 @@ function WorktreeRow({ t: { locale, localePref, isCurrent, worktree, actions }, 
           <NoShrink><RelTime at={updatedAt} locale={locale} localePref={localePref} /></NoShrink>
         </SplitRow>
         <HRow wrap>
-          <StateIndicator running={isCurrent && state === "running" && !unconfirmedActivity(steps)} tone={tone} label={pipelineStateLabel(state, steps[0], locale, steps)} pillForDanger />
+          <StateIndicator running={isCurrent && state === "running" && !unconfirmedActivity(steps)} tone={tone} label={stateText} pillForDanger />
           {steps.length > 0 ? <Text size="xs" muted>·</Text> : null}
-          {steps.slice(0, 4).map((step, index) => <StepPill key={index} step={step} locale={locale} />)}
+          {steps.slice(0, 4).map((step, index) => <StepPill key={index} step={step} locale={locale} saidState={index === 0 ? stateText : undefined} />)}
         </HRow>
         <Text size="xs" muted truncate>{steps.length === 0 ? m.status_idle({}, lo) : formatTotalsInline(totals, findings, steps, locale)}</Text>
       </Stack>

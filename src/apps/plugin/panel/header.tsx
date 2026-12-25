@@ -54,7 +54,7 @@ export function PanelHeader({ view }: { readonly view: HostView }) {
           <HostSelect view={view} />
           <GhostIcon icon="refresh" label={m.common_refresh({}, lo)} tooltip={snap?.cliMissing ? `${refreshTip} (${m.system_footer_cli_missing({}, lo)})` : refreshTip} size="sm" disabled={isRefreshing} onPress={() => void refreshSnapshot(undefined, { isForced: true })} />
           <IconButton
-            icon="settings" label={m.common_settings({}, lo)} tooltip={inSettings ? m.header_settings_back_tip({}, lo) : m.header_settings_open_tip({}, lo)} size="sm" variant={inSettings ? "solid" : "ghost"} tone={inSettings ? "accent" : "neutral"}
+            icon="settings" label={m.common_settings({}, lo)} tooltip={inSettings ? m.header_settings_back_tip({}, lo) : m.header_settings_open_tip({}, lo)} size="sm" variant={inSettings ? "solid" : "ghost"} tone="neutral"
             onPress={() => openTab(inSettings ? "timeline" : "settings")}
           />
         </HRow>

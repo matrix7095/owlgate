@@ -251,12 +251,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           }
           expect(collectText(tree)).toContain("plan-panel-cache.md");
 
-          const projectBtn = mustFind(
-            tree,
-            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_project({}, lo),
-            "Project scope tab",
-          );
-          h.press(projectBtn);
+          h.change(mustFind(tree, (n) => n.type === "Tabs", "scope tabs"), "project");
           await h.flush();
           tree = h.render(`timeline:${locale}:${colorScheme}:project`);
           expect(collectText(tree)).toContain("amphipod");
@@ -274,12 +269,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           tree = h.render(`timeline:${locale}:${colorScheme}:worktree:selected-amphipod`);
           expect(collectText(tree)).toContain("feat/opencode-guidance");
 
-          const hostBtn = mustFind(
-            tree,
-            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_host({}, lo),
-            "Host scope tab",
-          );
-          h.press(hostBtn);
+          h.change(mustFind(tree, (n) => n.type === "Tabs", "scope tabs"), "host");
           await h.flush();
           tree = h.render(`timeline:${locale}:${colorScheme}:host`);
           expect(collectText(tree)).toContain("demo-api");
@@ -874,7 +864,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       await hMissing.flush();
       const missingTree = hMissing.render("edge:cli_missing");
       expect(collectText(missingTree)).toContain("BuildPC");
-      expect(collectText(missingTree)).not.toContain("owlgate policy test --explain");
+      expect(collectText(missingTree)).not.toContain("owlgate review");
     } finally {
       hMissing.dispose();
     }
@@ -885,13 +875,13 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       await hOffline.flush();
       const offlineTree = hOffline.render("edge:offline");
       expect(collectText(offlineTree)).toContain("Gcp");
-      expect(collectText(offlineTree)).not.toContain("owlgate policy test --explain");
+      expect(collectText(offlineTree)).not.toContain("owlgate review");
     } finally {
       hOffline.dispose();
     }
   });
 
-  it("renders high-contrast accent active segmented tabs, accent current badge, and bordered neutral step chips", async () => {
+  it("leaves the accent color to choices and actions, not to the tabs, and draws bordered neutral step chips", async () => {
     const lo = { locale: "zh-CN" as const };
 
     const hWt = mountScenario(scenarios["timeline_worktree"]!, { colorScheme: "light" });
@@ -899,12 +889,8 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hWt.setup();
       await hWt.flush();
       const wtTree = hWt.render("contrast:timeline-worktree");
-      const wtTab = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.scope_worktree({}, lo), "active worktree tab");
-      const projTab = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.scope_project({}, lo), "inactive project tab");
-      expect(wtTab.props["variant"]).toBe("solid");
-      expect(wtTab.props["tone"]).toBe("accent");
-      expect(projTab.props["variant"]).toBe("ghost");
-      expect(projTab.props["tone"]).toBe("neutral");
+      expect(mustFind(wtTree, (n) => n.type === "Tabs", "scope tabs").props["value"]).toBe("worktree");
+      expect(findNodes(wtTree, (n) => n.type === "Button" && collectText(n) === m.scope_project({}, lo))).toHaveLength(0);
 
       const delegateBtn = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.delegation_footer_btn({}, lo), "delegate drawer button");
       hWt.press(delegateBtn);
@@ -951,12 +937,8 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hSet.setup();
       await hSet.flush();
       const setTree = hSet.render("contrast:settings-policy");
-      const policyTab = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_tab_policy({}, lo), "active policy tab");
-      const systemTab = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_tab_system({}, lo), "inactive system tab");
-      expect(policyTab.props["variant"]).toBe("solid");
-      expect(policyTab.props["tone"]).toBe("accent");
-      expect(systemTab.props["variant"]).toBe("ghost");
-      expect(systemTab.props["tone"]).toBe("neutral");
+      expect(mustFind(setTree, (n) => n.type === "Tabs", "settings tabs").props["value"]).toBe("review");
+      expect(mustFind(setTree, (n) => n.type === "IconButton" && n.props["icon"] === "settings", "settings button").props["tone"]).toBe("neutral");
 
       const repoScopeBtn = mustFind(setTree, (n) => n.type === "Button" && collectText(n).startsWith("本仓库"), "active repo scope");
       const globalScopeBtn = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_global_default({}, lo), "inactive global scope");
@@ -1121,13 +1103,13 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hEmpty.render("w2:empty:pure-render-repeat");
       expect(hEmpty.requestsSent.filter((r) => r.method === "v1.policyTest").length).toBe(countBeforeRender);
 
-      expect(collectText(emptyTree)).toContain(m.timeline_empty_bounds({}, lo));
+      expect(collectText(emptyTree)).toContain(m.timeline_empty_how({}, lo));
       const copyPreview = mustFind(emptyTree,
-        (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo), "Copy policy preview");
+        (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo), "Copy the review command");
       const beforeCopy = hEmpty.requestsSent.length;
       hEmpty.press(copyPreview);
       await hEmpty.flush();
-      expect(copied).toEqual(["owlgate policy test --explain"]);
+      expect(copied).toEqual(["owlgate review"]);
       expect(hEmpty.requestsSent.slice(beforeCopy).map((r) => r.method)).toEqual(["diagnostics.copy"]);
       const viewPolicyBtn = mustFind(
         emptyTree,

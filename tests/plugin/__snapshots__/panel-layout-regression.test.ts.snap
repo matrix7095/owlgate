@@ -15,7 +15,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Select[label="主机"]
           IconButton[variant="ghost" label="刷新"]
-          IconButton[tone="accent" variant="solid" label="设置"]
+          IconButton[tone="neutral" variant="solid" label="设置"]
   Box
     Stack
       Row
@@ -23,284 +23,284 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Button[variant="ghost"] "← 时间线"
           Text[weight="semibold"] "设置"
         Row
-      Box[background="muted" radius="md" columns=2]
-        Button[tone="accent" variant="solid"] "策略"
-        Button[tone="neutral" variant="ghost"] "主机与系统"
-      Stack
-        Stack
-          Text[muted] "作用于"
-          Box[background="muted" radius="md" columns=2]
-            Button[tone="accent" variant="solid"] "本仓库 owlgate"
-            Button[tone="neutral" variant="ghost"] "全局默认"
-          Row
-            Text[muted] "本仓库覆盖 3 项，其余继承全局"
-            Button[tone="danger" variant="ghost"] "清除覆盖"
-        Separator
-        Stack
-          Row
-            Row
-              Text[weight="semibold"] "Reviewer"
-              Text[muted] "审查代码"
-            Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
-          Row
-            Box
-              Text[muted truncate] "按顺序选第一个可用的"
-            Box
-              Select[label="Reviewer 跨家族策略"]
+      Tabs[label="设置"]
+        Tab[label="策略"]
           Stack
-            Row
-              Text[muted weight="semibold"] "1"
-              Box
-                List[label="Reviewer 候选 1"]
-                  ListItem
-                    Row
-                      Box
-                        Row
-                          Box
-                            Image[src="assets/icons/openai-light.png"]
-                          Box
-                            Stack
-                              Row
-                                Text[weight="semibold" truncate] "GPT-6.2-Astra"
-                                Badge[tone="neutral"] "首选"
-                              Text[muted truncate] "Codex · high"
-              Box
-                Row
-                  IconButton[variant="ghost" disabled label="上移 Reviewer 候选 1"]
-                  IconButton[variant="ghost" label="下移 Reviewer 候选 1"]
-                  IconButton[variant="ghost" label="删除 Reviewer 候选 1"]
-            Separator
-          Stack
-            Row
-              Text[muted weight="regular"] "2"
-              Box
-                List[label="Reviewer 候选 2"]
-                  ListItem
-                    Row
-                      Box
-                        Row
-                          Box
-                            Image[src="assets/icons/claude.png"]
-                          Box
-                            Stack
-                              Row
-                                Text[weight="semibold" truncate] "Claude Opus 5.5"
-                              Text[muted truncate] "Claude · high"
-              Box
-                Row
-                  IconButton[variant="ghost" label="上移 Reviewer 候选 2"]
-                  IconButton[variant="ghost" disabled label="下移 Reviewer 候选 2"]
-                  IconButton[variant="ghost" label="删除 Reviewer 候选 2"]
-          Row
-            Button[variant="ghost"] "添加候选"
-        Separator
-        Stack
-          Row
-            Row
-              Text[weight="semibold"] "Oracle"
-              Text[muted] "方案 · 决策 · 仲裁"
-            Text[muted] "继承全局"
-          Row
-            Box
-              Text[muted truncate] "按顺序选第一个可用的"
-            Box
-              Select[label="Oracle 跨家族策略"]
-          Stack
-            Row
-              Text[muted weight="semibold"] "1"
-              Box
-                List[label="Oracle 候选 1"]
-                  ListItem
-                    Row
-                      Box
-                        Row
-                          Box
-                            Image[src="assets/icons/claude.png"]
-                          Box
-                            Stack
-                              Row
-                                Text[weight="semibold" truncate] "Claude Opus 5.5"
-                                Badge[tone="neutral"] "首选"
-                              Text[muted truncate] "Claude · xhigh"
-              Box
-                Row
-                  IconButton[variant="ghost" disabled label="上移 Oracle 候选 1"]
-                  IconButton[variant="ghost" label="下移 Oracle 候选 1"]
-                  IconButton[variant="ghost" label="删除 Oracle 候选 1"]
-            Separator
-          Stack
-            Row
-              Text[muted weight="regular"] "2"
-              Box
-                List[label="Oracle 候选 2"]
-                  ListItem
-                    Row
-                      Box
-                        Row
-                          Box
-                            Image[src="assets/icons/openai-light.png"]
-                          Box
-                            Stack
-                              Row
-                                Text[weight="semibold" truncate] "GPT-6.2-Astra"
-                              Text[muted truncate] "Codex · xhigh"
-              Box
-                Row
-                  IconButton[variant="ghost" label="上移 Oracle 候选 2"]
-                  IconButton[variant="ghost" disabled label="下移 Oracle 候选 2"]
-                  IconButton[variant="ghost" label="删除 Oracle 候选 2"]
-          Row
-            Button[variant="ghost"] "添加候选"
-        Separator
-        Collapsible[title="准则"]
-          Stack
-            Box[background="muted" radius="md" columns=3]
-              Button[tone="accent" variant="solid"] "Reviewer"
-              Button[tone="neutral" variant="ghost"] "Oracle"
-              Button[tone="neutral" variant="ghost"] "共用"
-            Text[muted] "审查代码"
             Stack
-              Switch[checked label="减少过度设计"]
-              List[label="rubric:owlgate/reviewer-lean-diff"]
-                ListItem
-                  Row
-                    Box
-                      Text[muted] "挑出死代码、多余封装与重复造轮子"
-                    Box
-                      Row
-                        Text[tone="neutral" muted] "仅提醒"
-                        Text[muted] "▸"
-            Stack
-              Separator
-              Switch[checked label="清理多余注释"]
-              List[label="rubric:owlgate/reviewer-new-comments"]
-                ListItem
-                  Row
-                    Box
-                      Text[muted] "挑出废话、过时说明与掩盖隐患的新增注释"
-                    Box
-                      Row
-                        Text[tone="neutral" muted] "仅提醒"
-                        Text[muted] "▸"
+              Text[muted] "作用于"
+              Box[background="muted" radius="md" columns=2]
+                Button[tone="accent" variant="solid"] "本仓库 owlgate"
+                Button[tone="neutral" variant="ghost"] "全局默认"
+              Row
+                Text[muted] "本仓库覆盖 3 项，其余继承全局"
+                Button[tone="danger" variant="ghost"] "清除覆盖"
             Separator
-            List[label="用量详情"]
-              ListItem
+            Stack
+              Row
                 Row
+                  Text[weight="semibold"] "Reviewer"
+                  Text[muted] "审查代码"
+                Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
+              Row
+                Box
+                  Text[muted truncate] "按顺序选第一个可用的"
+                Box
+                  Select[label="Reviewer 跨家族策略"]
+              Stack
+                Row
+                  Text[muted weight="semibold"] "1"
                   Box
+                    List[label="Reviewer 候选 1"]
+                      ListItem
+                        Row
+                          Box
+                            Row
+                              Box
+                                Image[src="assets/icons/openai-light.png"]
+                              Box
+                                Stack
+                                  Row
+                                    Text[weight="semibold" truncate] "GPT-6.2-Astra"
+                                    Badge[tone="neutral"] "首选"
+                                  Text[muted truncate] "Codex · high"
                   Box
-                    Text[muted]
-                      "用量详情"
-                      "▸"
-            Button[variant="ghost"] "+ 新建准则模板"
-        Separator
-        Collapsible[title="托管"]
-          Stack
-            Row
-              Switch[checked label="允许本仓库托管"]
-              Box
+                    Row
+                      IconButton[variant="ghost" disabled label="上移 Reviewer 候选 1"]
+                      IconButton[variant="ghost" label="下移 Reviewer 候选 1"]
+                      IconButton[variant="ghost" label="删除 Reviewer 候选 1"]
+                Separator
+              Stack
+                Row
+                  Text[muted weight="regular"] "2"
+                  Box
+                    List[label="Reviewer 候选 2"]
+                      ListItem
+                        Row
+                          Box
+                            Row
+                              Box
+                                Image[src="assets/icons/claude.png"]
+                              Box
+                                Stack
+                                  Row
+                                    Text[weight="semibold" truncate] "Claude Opus 5.5"
+                                  Text[muted truncate] "Claude · high"
+                  Box
+                    Row
+                      IconButton[variant="ghost" label="上移 Reviewer 候选 2"]
+                      IconButton[variant="ghost" disabled label="下移 Reviewer 候选 2"]
+                      IconButton[variant="ghost" label="删除 Reviewer 候选 2"]
+              Row
+                Button[variant="ghost"] "添加候选"
+            Separator
+            Stack
+              Row
+                Row
+                  Text[weight="semibold"] "Oracle"
+                  Text[muted] "方案 · 决策 · 仲裁"
                 Text[muted] "继承全局"
-            Text[muted] "时段与脚本继承全局设置；关闭后本仓库所有决策都等你。高风险改动一直都等你。"
-        Separator
-        Collapsible[title="额度保底"]
-          Stack
-            Row
-              Box
-                Text[muted] "任一窗口低于所设阈值时，跳过该 Agent"
-              Box
+              Row
+                Box
+                  Text[muted truncate] "按顺序选第一个可用的"
+                Box
+                  Select[label="Oracle 跨家族策略"]
+              Stack
                 Row
-                  Text[muted] "继承全局"
-                  IconButton[variant="ghost" label="刷新额度"]
-            Stack
+                  Text[muted weight="semibold"] "1"
+                  Box
+                    List[label="Oracle 候选 1"]
+                      ListItem
+                        Row
+                          Box
+                            Row
+                              Box
+                                Image[src="assets/icons/claude.png"]
+                              Box
+                                Stack
+                                  Row
+                                    Text[weight="semibold" truncate] "Claude Opus 5.5"
+                                    Badge[tone="neutral"] "首选"
+                                  Text[muted truncate] "Claude · xhigh"
+                  Box
+                    Row
+                      IconButton[variant="ghost" disabled label="上移 Oracle 候选 1"]
+                      IconButton[variant="ghost" label="下移 Oracle 候选 1"]
+                      IconButton[variant="ghost" label="删除 Oracle 候选 1"]
+                Separator
+              Stack
+                Row
+                  Text[muted weight="regular"] "2"
+                  Box
+                    List[label="Oracle 候选 2"]
+                      ListItem
+                        Row
+                          Box
+                            Row
+                              Box
+                                Image[src="assets/icons/openai-light.png"]
+                              Box
+                                Stack
+                                  Row
+                                    Text[weight="semibold" truncate] "GPT-6.2-Astra"
+                                  Text[muted truncate] "Codex · xhigh"
+                  Box
+                    Row
+                      IconButton[variant="ghost" label="上移 Oracle 候选 2"]
+                      IconButton[variant="ghost" disabled label="下移 Oracle 候选 2"]
+                      IconButton[variant="ghost" label="删除 Oracle 候选 2"]
+              Row
+                Button[variant="ghost"] "添加候选"
+            Separator
+            Collapsible[title="准则"]
+              Stack
+                Box[background="muted" radius="md" columns=3]
+                  Button[tone="accent" variant="solid"] "Reviewer"
+                  Button[tone="neutral" variant="ghost"] "Oracle"
+                  Button[tone="neutral" variant="ghost"] "共用"
+                Text[muted] "审查代码"
+                Stack
+                  Switch[checked label="减少过度设计"]
+                  List[label="rubric:owlgate/reviewer-lean-diff"]
+                    ListItem
+                      Row
+                        Box
+                          Text[muted] "挑出死代码、多余封装与重复造轮子"
+                        Box
+                          Row
+                            Text[tone="neutral" muted] "仅提醒"
+                            Text[muted] "▸"
+                Stack
+                  Separator
+                  Switch[checked label="清理多余注释"]
+                  List[label="rubric:owlgate/reviewer-new-comments"]
+                    ListItem
+                      Row
+                        Box
+                          Text[muted] "挑出废话、过时说明与掩盖隐患的新增注释"
+                        Box
+                          Row
+                            Text[tone="neutral" muted] "仅提醒"
+                            Text[muted] "▸"
+                Separator
+                List[label="用量详情"]
+                  ListItem
+                    Row
+                      Box
+                      Box
+                        Text[muted]
+                          "用量详情"
+                          "▸"
+                Button[variant="ghost"] "+ 新建准则模板"
+            Separator
+            Collapsible[title="托管"]
+              Stack
+                Row
+                  Switch[checked label="允许本仓库托管"]
+                  Box
+                    Text[muted] "继承全局"
+                Text[muted] "时段与脚本继承全局设置；关闭后本仓库所有决策都等你。高风险改动一直都等你。"
+            Separator
+            Collapsible[title="额度保底"]
               Stack
                 Row
                   Box
-                    Image[src="assets/icons/claude.png"]
-                  Text[weight="medium" truncate] "Claude"
+                    Text[muted] "任一窗口低于所设阈值时，跳过该 Agent"
+                  Box
+                    Row
+                      Text[muted] "继承全局"
+                      IconButton[variant="ghost" label="刷新额度"]
                 Stack
-                  Text[muted truncate] "5 小时剩 96% · 周剩 13%"
-              Row
-                Box
-                  Select[label="Claude 5 小时额度阈值"]
-                Box
-                  Select[label="Claude 周额度阈值"]
-            Stack
-              Separator
+                  Stack
+                    Row
+                      Box
+                        Image[src="assets/icons/claude.png"]
+                      Text[weight="medium" truncate] "Claude"
+                    Stack
+                      Text[muted truncate] "5 小时剩 96% · 周剩 13%"
+                  Row
+                    Box
+                      Select[label="Claude 5 小时额度阈值"]
+                    Box
+                      Select[label="Claude 周额度阈值"]
+                Stack
+                  Separator
+                  Stack
+                    Row
+                      Box
+                        Image[src="assets/icons/openai-light.png"]
+                      Text[weight="medium" truncate] "Codex"
+                    Stack
+                      Text[muted truncate] "周剩 100%"
+                  Row
+                    Box
+                      Select[label="Codex 5 小时额度阈值"]
+                    Box
+                      Select[label="Codex 周额度阈值"]
+                Stack
+                  Separator
+                  Stack
+                    Row
+                      Box
+                        Image[src="assets/icons/antigravity.png"]
+                      Text[weight="medium" truncate] "Antigravity"
+                    Stack
+                      Text[muted truncate] "Gemini 5h 剩 97% · 周剩 53%"
+                      Text[muted truncate] "Claude/GPT 5h 剩 100% · 周剩 100%"
+                  Row
+                    Box
+                      Select[label="Antigravity 5 小时额度阈值"]
+                    Box
+                      Select[label="Antigravity 周额度阈值"]
+                Stack
+                  Separator
+                  Stack
+                    Row
+                      Box
+                        Image[src="assets/icons/opencode-light.png"]
+                      Text[weight="medium" truncate] "OpenCode"
+                    Stack
+                      Text[muted truncate] "暂无额度数据，不会因额度跳过"
+                  Row
+                    Box
+                      Select[label="OpenCode 5 小时额度阈值"]
+                    Box
+                      Select[label="OpenCode 周额度阈值"]
+                Stack
+                  Separator
+                  Stack
+                    Row
+                      Box
+                        Image[src="assets/icons/pi-light.png"]
+                      Text[weight="medium" truncate] "Pi"
+                    Stack
+                      Text[muted truncate] "暂无额度数据，不会因额度跳过"
+                  Row
+                    Box
+                      Select[label="Pi 5 小时额度阈值"]
+                    Box
+                      Select[label="Pi 周额度阈值"]
+            Separator
+            Collapsible[title="循环与轮换"]
               Stack
                 Row
                   Box
-                    Image[src="assets/icons/openai-light.png"]
-                  Text[weight="medium" truncate] "Codex"
-                Stack
-                  Text[muted truncate] "周剩 100%"
-              Row
-                Box
-                  Select[label="Codex 5 小时额度阈值"]
-                Box
-                  Select[label="Codex 周额度阈值"]
-            Stack
-              Separator
-              Stack
-                Row
+                    Text[muted] "连续拦截 3 轮后交 Oracle 仲裁，最多 6 轮；每 3 轮或 400.0K Token 轮换会话。"
+                  Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
+                Box[columns=2]
                   Box
-                    Image[src="assets/icons/antigravity.png"]
-                  Text[weight="medium" truncate] "Antigravity"
-                Stack
-                  Text[muted truncate] "Gemini 5h 剩 97% · 周剩 53%"
-                  Text[muted truncate] "Claude/GPT 5h 剩 100% · 周剩 100%"
-              Row
-                Box
-                  Select[label="Antigravity 5 小时额度阈值"]
-                Box
-                  Select[label="Antigravity 周额度阈值"]
-            Stack
-              Separator
-              Stack
-                Row
+                    Field[label="自动仲裁（轮）"]
+                      Input[label="自动仲裁（轮）"]
                   Box
-                    Image[src="assets/icons/opencode-light.png"]
-                  Text[weight="medium" truncate] "OpenCode"
-                Stack
-                  Text[muted truncate] "暂无额度数据，不会因额度跳过"
-              Row
-                Box
-                  Select[label="OpenCode 5 小时额度阈值"]
-                Box
-                  Select[label="OpenCode 周额度阈值"]
-            Stack
-              Separator
-              Stack
-                Row
+                    Field[label="轮数上限（轮）"]
+                      Input[label="轮数上限（轮）"]
+                Box[columns=2]
                   Box
-                    Image[src="assets/icons/pi-light.png"]
-                  Text[weight="medium" truncate] "Pi"
-                Stack
-                  Text[muted truncate] "暂无额度数据，不会因额度跳过"
-              Row
-                Box
-                  Select[label="Pi 5 小时额度阈值"]
-                Box
-                  Select[label="Pi 周额度阈值"]
-        Separator
-        Collapsible[title="循环与轮换"]
-          Stack
-            Row
-              Box
-                Text[muted] "连续拦截 3 轮后交 Oracle 仲裁，最多 6 轮；每 3 轮或 400.0K Token 轮换会话。"
-              Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
-            Box[columns=2]
-              Box
-                Field[label="自动仲裁（轮）"]
-                  Input[label="自动仲裁（轮）"]
-              Box
-                Field[label="轮数上限（轮）"]
-                  Input[label="轮数上限（轮）"]
-            Box[columns=2]
-              Box
-                Field[label="轮换间隔（轮）"]
-                  Input[label="轮换间隔（轮）"]
-              Box
-                Field[label="轮换 Token"]
-                  Input[label="轮换 Token"]
+                    Field[label="轮换间隔（轮）"]
+                      Input[label="轮换间隔（轮）"]
+                  Box
+                    Field[label="轮换 Token"]
+                      Input[label="轮换 Token"]
+        Tab[label="主机与系统"]
   Box
     Separator
     Row
@@ -329,7 +329,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Box
             Select[label="Host"]
           IconButton[variant="ghost" label="Refresh"]
-          IconButton[tone="accent" variant="solid" label="Settings"]
+          IconButton[tone="neutral" variant="solid" label="Settings"]
   Box
     Stack
       Row
@@ -337,172 +337,172 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Button[variant="ghost"] "← Timeline"
           Text[weight="semibold"] "Settings"
         Row
-      Box[background="muted" radius="md" columns=2]
-        Button[tone="neutral" variant="ghost"] "Policy"
-        Button[tone="accent" variant="solid"] "Host & System"
-      Stack
-        Box[background="card" border radius="md"]
-          Row
-            Text[weight="semibold"] "Connection"
-            Box
-              Box[background="success" border="success" radius="full"]
-                Text[tone="success" weight="medium"] "Healthy"
-          Row
-            Box
-              Text[muted] "Host"
-            Box
-              Text[truncate] "Local"
-          Row
-            Box
-              Text[muted] "Latency"
-            Box
-              Text "Local"
-          Row
-            Box
-              Text[muted] "Last sync"
-            Box
-              Text[muted] "—"
-          Row
-            Box
-              Text[muted] "Channel"
-            Box
-              Text[truncate] "Local CLI"
-          Separator
-          Row
-            Box
-              Text[muted] "Language"
-            Box
-              Select[label="Language"]
-        Box[background="card" border radius="md"]
-          Row
-            Text[weight="semibold"] "Agent Setup"
-            Box
+      Tabs[label="Settings"]
+        Tab[label="Policy"]
+        Tab[label="Host & System"]
+          Stack
+            Box[background="card" border radius="md"]
               Row
-                Box[background="warning" border="warning" radius="full"]
-                  Text[tone="warning" weight="medium"] "1/4 ready"
-                IconButton[variant="ghost" label="Refresh Agent setup status"]
-          Text[muted] "Installs the OwlGate skill and session reminders so agents know how and when to use it. Never blocks actions."
-          Stack
-            Switch[checked label="Enable auto-guidance"]
-            Row
-              Button[variant="solid"] "Install all"
-              Button[variant="ghost"] "Remove all"
-            Stack
+                Text[weight="semibold"] "Connection"
+                Box
+                  Box[background="success" border="success" radius="full"]
+                    Text[tone="success" weight="medium"] "Healthy"
+              Row
+                Box
+                  Text[muted] "Host"
+                Box
+                  Text[truncate] "Local"
+              Row
+                Box
+                  Text[muted] "Latency"
+                Box
+                  Text "Local"
+              Row
+                Box
+                  Text[muted] "Last sync"
+                Box
+                  Text[muted] "—"
+              Row
+                Box
+                  Text[muted] "Channel"
+                Box
+                  Text[truncate] "Local CLI"
+              Separator
+              Row
+                Box
+                  Text[muted] "Language"
+                Box
+                  Select[label="Language"]
+            Box[background="card" border radius="md"]
+              Row
+                Text[weight="semibold"] "Agent Setup"
+                Box
+                  Row
+                    Box[background="warning" border="warning" radius="full"]
+                      Text[tone="warning" weight="medium"] "1/4 ready"
+                    IconButton[variant="ghost" label="Refresh Agent setup status"]
+              Text[muted] "Installs the OwlGate skill and session reminders so agents know how and when to use it. Never blocks actions."
+              Stack
+                Switch[checked label="Enable auto-guidance"]
+                Row
+                  Button[variant="solid"] "Install all"
+                  Button[variant="ghost"] "Remove all"
+                Stack
+                  Stack
+                    Row
+                      Row
+                        Box
+                          Image[src="assets/icons/claude.png"]
+                        Text[weight="medium"] "Claude"
+                      Row
+                        Box[background="success" border="success" radius="full"]
+                          Text[tone="success" weight="medium"] "Ready"
+                        Button[variant="ghost"] "Remove"
+                    Text[muted] "Skill is managed by another tool. OwlGate leaves it unchanged."
+                  Stack
+                    Row
+                      Row
+                        Box
+                          Image[src="assets/icons/openai-light.png"]
+                        Text[weight="medium"] "Codex"
+                      Row
+                        Box[background="warning" border="warning" radius="full"]
+                          Text[tone="warning" weight="medium"] "Needs trust"
+                        Button[variant="ghost"] "Remove"
+                    Text[muted] "Run /hooks in Codex to trust the OwlGate hook"
+                  Stack
+                    Row
+                      Row
+                        Box
+                          Image[src="assets/icons/opencode-light.png"]
+                        Text[weight="medium"] "OpenCode"
+                      Row
+                        Box[background="muted" border radius="full"]
+                          Text[tone="neutral" weight="medium"] "Not installed"
+                        Button[variant="ghost"] "Install"
+                  Stack
+                    Row
+                      Row
+                        Box
+                          Image[src="assets/icons/pi-light.png"]
+                        Text[weight="medium"] "Pi"
+                      Row
+                        Box[background="warning" border="warning" radius="full"]
+                          Text[tone="warning" weight="medium"] "Skill missing"
+                        Button[variant="ghost"] "Repair"
+            Box[background="card" border radius="md"]
+              Row
+                Row
+                  Text[weight="medium"] "Worktree status badge"
+                  IconButton[variant="ghost" label="Worktree status badge help"]
+                Box
+                  Switch[checked label="On"]
+            Collapsible[title="Version"]
               Stack
                 Row
-                  Row
-                    Box
-                      Image[src="assets/icons/claude.png"]
-                    Text[weight="medium"] "Claude"
-                  Row
+                  Box
+                    Text[truncate] "Plugin v1.10.5 · CLI v1.10.5"
+                  Box
                     Box[background="success" border="success" radius="full"]
-                      Text[tone="success" weight="medium"] "Ready"
-                    Button[variant="ghost"] "Remove"
-                Text[muted] "Skill is managed by another tool. OwlGate leaves it unchanged."
-              Stack
-                Row
-                  Row
-                    Box
-                      Image[src="assets/icons/openai-light.png"]
-                    Text[weight="medium"] "Codex"
-                  Row
-                    Box[background="warning" border="warning" radius="full"]
-                      Text[tone="warning" weight="medium"] "Needs trust"
-                    Button[variant="ghost"] "Remove"
-                Text[muted] "Run /hooks in Codex to trust the OwlGate hook"
-              Stack
-                Row
-                  Row
-                    Box
-                      Image[src="assets/icons/opencode-light.png"]
-                    Text[weight="medium"] "OpenCode"
-                  Row
-                    Box[background="muted" border radius="full"]
-                      Text[tone="neutral" weight="medium"] "Not installed"
-                    Button[variant="ghost"] "Install"
-              Stack
-                Row
-                  Row
-                    Box
-                      Image[src="assets/icons/pi-light.png"]
-                    Text[weight="medium"] "Pi"
-                  Row
-                    Box[background="warning" border="warning" radius="full"]
-                      Text[tone="warning" weight="medium"] "Skill missing"
-                    Button[variant="ghost"] "Repair"
-        Box[background="card" border radius="md"]
-          Row
-            Row
-              Text[weight="medium"] "Worktree status badge"
-              IconButton[variant="ghost" label="Worktree status badge help"]
-            Box
-              Switch[checked label="On"]
-        Collapsible[title="Version"]
-          Stack
-            Row
-              Box
-                Text[truncate] "Plugin v1.10.5 · CLI v1.10.5"
-              Box
-                Box[background="success" border="success" radius="full"]
-                  Text[tone="success" weight="medium"] "Up to date"
-            Row
-              Box
-                Row
-                  Text[weight="medium" truncate] "Auto-update CLI"
-                  IconButton[variant="ghost" label="Auto-update CLI help"]
-              Box
-                Switch[checked label="On"]
-            Row
-              Button[variant="outline"] "Check updates"
-              Button[variant="ghost"] "Reinstall CLI"
-        Collapsible[title="Diagnostics"]
-          Stack
-            Row
-              Button[variant="outline"] "Export"
-              Button[variant="outline"] "Copy diagnostics"
-              IconButton[variant="ghost" label="Refresh logs"]
-              IconButton[variant="ghost" label="Clear logs"]
-            CodeView
-        Collapsible[title="Environment"]
-          Stack
-            Row
-              Box
-                Text[muted] "Global policy"
-              Box
+                      Text[tone="success" weight="medium"] "Up to date"
                 Row
                   Box
-                    Text[muted truncate] "Unset (built-in default)"
-            Row
-              Box
-                Text[muted] "Repo override"
-              Box
+                    Row
+                      Text[weight="medium" truncate] "Auto-update CLI"
+                      IconButton[variant="ghost" label="Auto-update CLI help"]
+                  Box
+                    Switch[checked label="On"]
+                Row
+                  Button[variant="outline"] "Check updates"
+                  Button[variant="ghost"] "Reinstall CLI"
+            Collapsible[title="Diagnostics"]
+              Stack
+                Row
+                  Button[variant="outline"] "Export"
+                  Button[variant="outline"] "Copy diagnostics"
+                  IconButton[variant="ghost" label="Refresh logs"]
+                  IconButton[variant="ghost" label="Clear logs"]
+                CodeView
+            Collapsible[title="Environment"]
+              Stack
                 Row
                   Box
-                    Text[muted truncate] "No override"
-            Row
-              Box
-                Text[muted] "CLI path"
-              Box
+                    Text[muted] "Global policy"
+                  Box
+                    Row
+                      Box
+                        Text[muted truncate] "Unset (built-in default)"
                 Row
                   Box
-                    Text[truncate] "~/.local/bin/owlgate"
-                  IconButton[variant="ghost" label="Copy CLI path"]
-            Separator
-            Row
-              Box
-                Text[muted] "Models"
-              Box
-                Text[muted] "—"
-            Row
-              Box
-                Text[muted] "Last fetched"
-              Box
-                Text[muted] "—"
-            Row
-              Box
-                Text[muted] "Warnings"
-              Box
-                Text[truncate] "0"
+                    Text[muted] "Repo override"
+                  Box
+                    Row
+                      Box
+                        Text[muted truncate] "No override"
+                Row
+                  Box
+                    Text[muted] "CLI path"
+                  Box
+                    Row
+                      Box
+                        Text[truncate] "~/.local/bin/owlgate"
+                      IconButton[variant="ghost" label="Copy CLI path"]
+                Separator
+                Row
+                  Box
+                    Text[muted] "Models"
+                  Box
+                    Text[muted] "—"
+                Row
+                  Box
+                    Text[muted] "Last fetched"
+                  Box
+                    Text[muted] "—"
+                Row
+                  Box
+                    Text[muted] "Warnings"
+                  Box
+                    Text[truncate] "0"
   Box
     Separator
     Row
@@ -533,102 +533,103 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
-    Stack
-      Box[background="muted" radius="md" columns=3]
-        Button[tone="neutral" variant="ghost"] "Worktree"
-        Button[tone="neutral" variant="ghost"] "Project"
-        Button[tone="accent" variant="solid"] "Host"
-      Stack
+    Tabs[label="View"]
+      Tab[label="Worktree"]
+      Tab[label="Project"]
+      Tab[label="Host"]
         Stack
-          Row
-            Box
-              Row
-                Box
-                  Text[weight="semibold" truncate] "Local"
-                Box
-                  Text[muted truncate] "2 project(s) · 3 worktree(s)"
-            Box
-              Badge[tone="danger"] "1 human"
-          Row
-            Box
-              Stack
-                Text[muted] "Time"
-                Text[weight="semibold" truncate] "36m58s"
-            Box
-              Stack
-                Text[muted] "Tokens"
-                Text[weight="semibold" truncate] "18.1M tok"
-            Box
-              Stack
-                Text[muted] "Issues"
-                Row
-                  Box
-                    Text[weight="semibold"] "3 left ·"
-                  Box
-                    Text[tone="success" weight="semibold" truncate] "3 fixed"
-        Row
-          Text[muted] "1 running"
-          Text[muted] "·"
-          Text[tone="success" weight="medium"] "1 passed"
-        Separator
-        Stack
-          Text[weight="semibold"] "Waiting for you"
-          List[label="Waiting for you"]
-            ListItem
+          Stack
+            Stack
               Row
                 Box
                   Row
-                    Text[tone="danger"] "●"
                     Box
-                      Text[weight="medium" truncate] "krill"
+                      Text[weight="semibold" truncate] "Local"
                     Box
-                      Text[muted truncate] "demo-api"
+                      Text[muted truncate] "2 project(s) · 3 worktree(s)"
                 Box
-                  Text[muted] "40m ago"
-              Text[muted truncate] "Review R3 · No agreement after 3 rounds"
-          Separator
-        Box[background="muted" radius="md" columns=2]
-          Button[tone="accent" variant="solid"] "All 3"
-          Button[tone="neutral" variant="ghost"] "Not passed 1"
-        Stack
-          Collapsible[defaultOpen title="owlgate"]
-            List[label="Project owlgate"]
-              ListItem
-                Row
-                  Text[tone="neutral"] "●"
-                  Box
-                    Text[weight="medium" truncate] "ratfish"
-                  Box
-                    Text[muted truncate] "Review R3 · Running"
-                  Box
-                    Text[muted] "just now"
-              ListItem
-                Row
-                  Text[tone="success"] "●"
-                  Box
-                    Text[weight="medium" truncate] "amphipod"
-                  Box
-                    Text[muted truncate] "Pass · 2 fixed"
-                  Box
-                    Text[muted] "8m ago"
-          Collapsible[defaultOpen title="demo-api"]
-            List[label="Project demo-api"]
-              ListItem
-                Row
-                  Text[tone="danger"] "●"
-                  Box
-                    Text[weight="medium" truncate] "krill"
-                  Box
-                    Text[muted truncate] "Human · Review R3"
-                  Box
-                    Text[muted] "40m ago"
+                  Badge[tone="danger"] "1 human"
+              Row
+                Box
+                  Stack
+                    Text[muted] "Time"
+                    Text[weight="semibold" truncate] "36m58s"
+                Box
+                  Stack
+                    Text[muted] "Tokens"
+                    Text[weight="semibold" truncate] "18.1M tok"
+                Box
+                  Stack
+                    Text[muted] "Issues"
+                    Row
+                      Box
+                        Text[weight="semibold"] "3 left ·"
+                      Box
+                        Text[tone="success" weight="semibold" truncate] "3 fixed"
+            Row
+              Text[muted] "1 running"
+              Text[muted] "·"
+              Text[tone="success" weight="medium"] "1 passed"
+            Separator
+            Stack
+              Text[weight="semibold"] "Waiting for you"
+              List[label="Waiting for you"]
+                ListItem
+                  Row
+                    Box
+                      Row
+                        Text[tone="danger"] "●"
+                        Box
+                          Text[weight="medium" truncate] "krill"
+                        Box
+                          Text[muted truncate] "demo-api"
+                    Box
+                      Text[muted] "40m ago"
+                  Text[muted truncate] "Review R3 · No agreement after 3 rounds"
+              Separator
+            Box[background="muted" radius="md" columns=2]
+              Button[tone="accent" variant="solid"] "All 3"
+              Button[tone="neutral" variant="ghost"] "Not passed 1"
+            Stack
+              Collapsible[defaultOpen title="owlgate"]
+                List[label="Project owlgate"]
+                  ListItem
+                    Row
+                      Text[tone="neutral"] "●"
+                      Box
+                        Text[weight="medium" truncate] "ratfish"
+                      Box
+                        Text[muted truncate] "Review R3 · Running"
+                      Box
+                        Text[muted] "just now"
+                  ListItem
+                    Row
+                      Text[tone="success"] "●"
+                      Box
+                        Text[weight="medium" truncate] "amphipod"
+                      Box
+                        Text[muted truncate] "Pass · 2 fixed"
+                      Box
+                        Text[muted] "8m ago"
+              Collapsible[defaultOpen title="demo-api"]
+                List[label="Project demo-api"]
+                  ListItem
+                    Row
+                      Text[tone="danger"] "●"
+                      Box
+                        Text[weight="medium" truncate] "krill"
+                      Box
+                        Text[muted truncate] "Human · Review R3"
+                      Box
+                        Text[muted] "40m ago"
   Box
     Separator
     Row
       Box
         Row
           Row
-            Button[tone="neutral" variant="ghost"] "v1.10.5"
+            Text[muted truncate] "v1.10.5"
+            Button[tone="neutral" variant="ghost"] "Review stats"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
@@ -652,139 +653,140 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           IconButton[variant="ghost" label="刷新"]
           IconButton[tone="neutral" variant="ghost" label="设置"]
   Box
-    Stack
-      Box[background="muted" radius="md" columns=3]
-        Button[tone="neutral" variant="ghost"] "worktree"
-        Button[tone="accent" variant="solid"] "项目"
-        Button[tone="neutral" variant="ghost"] "主机"
-      Stack
+    Tabs[label="查看范围"]
+      Tab[label="worktree"]
+      Tab[label="项目"]
         Stack
-          Row
-            Box
-              Row
-                Box
-                  Text[weight="semibold" truncate] "owlgate"
-                Box
-                  Text[muted truncate] "2 个 worktree · 今天"
-            Box
-              Row
-                Spinner[label="1 进行中"]
-                Text[tone="neutral" weight="semibold"] "1 进行中"
-          Row
-            Box
-              Stack
-                Text[muted] "耗时"
-                Text[weight="semibold" truncate] "27m58s"
-            Box
-              Stack
-                Text[muted] "消耗"
-                Text[weight="semibold" truncate] "15.0M tok"
-            Box
-              Stack
-                Text[muted] "问题"
-                Row
-                  Box
-                    Text[weight="semibold"] "剩 2 ·"
-                  Box
-                    Text[tone="success" weight="semibold" truncate] "修 3"
-        Separator
-        List[label="项目 owlgate"]
-          ListItem[current]
-            Stack
-              Row
-                Box
-                  Row
-                    Text[tone="neutral"] "●"
-                    Box
-                      Text[weight="semibold" truncate] "ratfish"
-                    Badge[tone="accent"] "当前"
-                    Box
-                      Text[muted truncate] "fix/panel-host-cache"
-                Box
-                  Text[muted] "刚刚"
-              Row
-                Row
-                  Spinner[label="进行中"]
-                  Text[tone="neutral" weight="semibold"] "进行中"
-                Text[muted] "·"
-                Box[background="card" border radius="full"]
-                  Text[tone="neutral" weight="medium"] "R3 进行中"
-                Box[background="card" border radius="full"]
-                  Text[tone="neutral" weight="medium"] "R2 拦截"
-                Box[background="card" border radius="full"]
-                  Text[tone="neutral" weight="medium"] "R1 拦 3"
-                Text[tone="success" weight="medium"] "方案 批准"
-              Text[muted truncate] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
-          ListItem
-            Stack
-              Row
-                Box
-                  Row
-                    Text[tone="success"] "●"
-                    Box
-                      Text[weight="semibold" truncate] "amphipod"
-                    Box
-                      Text[muted truncate] "feat/opencode-guidance"
-                Box
-                  Text[muted] "8分钟前"
-              Row
-                Text[tone="success" weight="semibold"] "放行"
-                Text[muted] "·"
-                Text[tone="success" weight="medium"] "R3 放行"
-              Text[muted truncate] "14m09s · 7.4M tok · 修 2"
-        Separator
-        Collapsible[title="近 30 天审查"]
           Stack
-            Box[columns=3]
-              Stack
-                Text[muted] "完成审查"
-                Text[weight="semibold" truncate] "20"
-              Stack
-                Text[muted] "首轮通过"
-                Text[weight="semibold" truncate] "14 / 20"
-              Stack
-                Text[muted] "平均轮数"
-                Text[weight="semibold" truncate] "1.4"
-            Row
-              Text[muted] "单轮耗时中位数"
-              Text[weight="medium"] "46s"
-            Row
-              Text[muted] "跨轮阻断"
-              Text[weight="medium"] "2"
             Stack
-              Separator
-              Text[muted] "高频文件"
               Row
                 Box
-                  Text[truncate] "src/apps/plugin/panel.tsx"
+                  Row
+                    Box
+                      Text[weight="semibold" truncate] "owlgate"
+                    Box
+                      Text[muted truncate] "2 个 worktree · 今天"
                 Box
-                  Text[muted] "4 次审查 · 5 项"
+                  Row
+                    Spinner[label="1 进行中"]
+                    Text[tone="neutral" weight="semibold"] "1 进行中"
               Row
                 Box
-                  Text[truncate] "src/apps/plugin/v1-panel-service.ts"
+                  Stack
+                    Text[muted] "耗时"
+                    Text[weight="semibold" truncate] "27m58s"
                 Box
-                  Text[muted] "3 次审查 · 3 项"
-            Stack
-              Separator
-              Text[muted] "准则记录"
-              Row
+                  Stack
+                    Text[muted] "消耗"
+                    Text[weight="semibold" truncate] "15.0M tok"
                 Box
-                  Text[truncate] "减少过度设计"
-                Box
-                  Text[muted] "12 条 · 驳回 2"
-              Row
-                Box
-                  Text[truncate] "清理多余注释"
-                Box
-                  Text[muted] "8 条 · 驳回 1"
-              Text[muted] "驳回数仅统计提出仲裁的问题，不代表总体误报率。"
+                  Stack
+                    Text[muted] "问题"
+                    Row
+                      Box
+                        Text[weight="semibold"] "剩 2 ·"
+                      Box
+                        Text[tone="success" weight="semibold" truncate] "修 3"
+            Separator
+            List[label="项目 owlgate"]
+              ListItem[current]
+                Stack
+                  Row
+                    Box
+                      Row
+                        Text[tone="neutral"] "●"
+                        Box
+                          Text[weight="semibold" truncate] "ratfish"
+                        Badge[tone="accent"] "当前"
+                        Box
+                          Text[muted truncate] "fix/panel-host-cache"
+                    Box
+                      Text[muted] "刚刚"
+                  Row
+                    Row
+                      Spinner[label="进行中"]
+                      Text[tone="neutral" weight="semibold"] "进行中"
+                    Text[muted] "·"
+                    Box[background="card" border radius="full"]
+                      Text[tone="neutral" weight="medium"] "R3"
+                    Box[background="card" border radius="full"]
+                      Text[tone="neutral" weight="medium"] "R2 拦截"
+                    Box[background="card" border radius="full"]
+                      Text[tone="neutral" weight="medium"] "R1 拦 3"
+                    Text[tone="success" weight="medium"] "方案 批准"
+                  Text[muted truncate] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
+              ListItem
+                Stack
+                  Row
+                    Box
+                      Row
+                        Text[tone="success"] "●"
+                        Box
+                          Text[weight="semibold" truncate] "amphipod"
+                        Box
+                          Text[muted truncate] "feat/opencode-guidance"
+                    Box
+                      Text[muted] "8分钟前"
+                  Row
+                    Text[tone="success" weight="semibold"] "放行"
+                    Text[muted] "·"
+                    Text[tone="success" weight="medium"] "R3"
+                  Text[muted truncate] "14m09s · 7.4M tok · 修 2"
+            Separator
+            Collapsible[title="近 30 天审查"]
+              Stack
+                Box[columns=3]
+                  Stack
+                    Text[muted] "完成审查"
+                    Text[weight="semibold" truncate] "20"
+                  Stack
+                    Text[muted] "首轮通过"
+                    Text[weight="semibold" truncate] "14 / 20"
+                  Stack
+                    Text[muted] "平均轮数"
+                    Text[weight="semibold" truncate] "1.4"
+                Row
+                  Text[muted] "单轮耗时中位数"
+                  Text[weight="medium"] "46s"
+                Row
+                  Text[muted] "跨轮阻断"
+                  Text[weight="medium"] "2"
+                Stack
+                  Separator
+                  Text[muted] "高频文件"
+                  Row
+                    Box
+                      Text[truncate] "src/apps/plugin/panel.tsx"
+                    Box
+                      Text[muted] "4 次审查 · 5 项"
+                  Row
+                    Box
+                      Text[truncate] "src/apps/plugin/v1-panel-service.ts"
+                    Box
+                      Text[muted] "3 次审查 · 3 项"
+                Stack
+                  Separator
+                  Text[muted] "准则记录"
+                  Row
+                    Box
+                      Text[truncate] "减少过度设计"
+                    Box
+                      Text[muted] "12 条 · 驳回 2"
+                  Row
+                    Box
+                      Text[truncate] "清理多余注释"
+                    Box
+                      Text[muted] "8 条 · 驳回 1"
+                  Text[muted] "驳回数仅统计提出仲裁的问题，不代表总体误报率。"
+      Tab[label="主机"]
   Box
     Separator
     Row
       Box
         Row
           Row
-            Button[tone="neutral" variant="ghost"] "v1.10.5"
+            Text[muted truncate] "v1.10.5"
+            Button[tone="neutral" variant="ghost"] "诊断"
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
@@ -808,51 +810,72 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           IconButton[variant="ghost" label="刷新"]
           IconButton[tone="neutral" variant="ghost" label="设置"]
   Box
-    Stack
-      Box[background="muted" radius="md" columns=3]
-        Button[tone="accent" variant="solid"] "worktree"
-        Button[tone="neutral" variant="ghost"] "项目"
-        Button[tone="neutral" variant="ghost"] "主机"
-      Stack
-        Stack
-          Row
-            Box
-              Row
-                Box
-                  Text[weight="semibold" truncate] "ratfish"
-                Box
-                  Text[muted truncate] "fix/panel-host-cache"
-            Box
-              Row
-                Spinner[label="进行中"]
-                Text[tone="neutral" weight="semibold"] "进行中"
-          Row
-            Box
-              Stack
-                Text[muted] "耗时"
-                Text[weight="semibold" truncate] "13m49s"
-            Box
-              Stack
-                Text[muted] "消耗"
-                Text[weight="semibold" truncate] "7.6M tok"
-            Box
-              Stack
-                Text[muted] "问题"
-                Row
-                  Box
-                    Text[weight="semibold"] "剩 2 ·"
-                  Box
-                    Text[tone="success" weight="semibold" truncate] "修 1"
-          Row
-            Text[muted] "改动"
-            Text[muted] "未提交 · 12 个文件 ·"
-            Text[tone="success" weight="semibold"] "+4,889"
-            Text[tone="danger" weight="semibold"] "-1,659"
-        Separator
+    Tabs[label="查看范围"]
+      Tab[label="worktree"]
         Stack
           Stack
-            Box[background="muted" border radius="sm"]
-              List[label="步骤 审查 R3"]
+            Stack
+              Row
+                Box
+                  Row
+                    Box
+                      Text[weight="semibold" truncate] "ratfish"
+                    Box
+                      Text[muted truncate] "fix/panel-host-cache"
+                Box
+                  Row
+                    Spinner[label="进行中"]
+                    Text[tone="neutral" weight="semibold"] "进行中"
+              Row
+                Box
+                  Stack
+                    Text[muted] "耗时"
+                    Text[weight="semibold" truncate] "13m49s"
+                Box
+                  Stack
+                    Text[muted] "消耗"
+                    Text[weight="semibold" truncate] "7.6M tok"
+                Box
+                  Stack
+                    Text[muted] "问题"
+                    Row
+                      Box
+                        Text[weight="semibold"] "剩 2 ·"
+                      Box
+                        Text[tone="success" weight="semibold" truncate] "修 1"
+              Row
+                Text[muted] "改动"
+                Text[muted] "未提交 · 12 个文件 ·"
+                Text[tone="success" weight="semibold"] "+4,889"
+                Text[tone="danger" weight="semibold"] "-1,659"
+            Separator
+            Stack
+              Stack
+                Box[background="muted" border radius="sm"]
+                  List[label="步骤 审查 R3"]
+                    ListItem
+                      Stack
+                        Row
+                          Box
+                            Row
+                              Text[tone="neutral"] "●"
+                              Box
+                                Text[weight="semibold"] "▸ 审查 R3"
+                              Box
+                                Text[muted truncate] "Codex · gpt-6.2-astra"
+                          Box
+                            Row
+                              Spinner[label="进行中"]
+                              Text[tone="neutral" weight="semibold"] "进行中"
+                        Row
+                          Box
+                            Text[muted truncate] "1m12s · 300.0K · 核对剩余 2 项问题"
+                          Box
+                            Text[muted] "1分钟前"
+                  Box
+                    Row
+                      Button[tone="accent" variant="solid"] "打开终端"
+              List[label="步骤 ratfish"]
                 ListItem
                   Stack
                     Row
@@ -860,80 +883,60 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="semibold"] "▸ 审查 R3"
+                            Text[weight="semibold"] "▸ 审查 R2"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
+                        Text[tone="neutral" weight="semibold"] "拦截"
+                    Row
+                      Box
+                        Text[muted truncate] "3m12s · 修 1 剩 2"
+                      Box
+                        Text[muted] "6分钟前"
+                ListItem
+                  Stack
+                    Row
+                      Box
                         Row
-                          Spinner[label="进行中"]
-                          Text[tone="neutral" weight="semibold"] "进行中"
+                          Text[tone="neutral"] "●"
+                          Box
+                            Text[weight="semibold"] "▸ 审查 R1"
+                          Box
+                            Text[muted truncate] "Codex · gpt-6.2-astra"
+                      Box
+                        Text[tone="neutral" weight="semibold"] "拦截"
                     Row
                       Box
-                        Text[muted truncate] "1m12s · 300.0K · 核对剩余 2 项问题"
+                        Text[muted truncate] "4m49s · 5.1M · 发现 3 项问题"
                       Box
-                        Text[muted] "1分钟前"
-              Box
-                Row
-                  Button[tone="accent" variant="solid"] "打开终端"
-          List[label="步骤 ratfish"]
-            ListItem
-              Stack
-                Row
-                  Box
+                        Text[muted] "11分钟前"
+                ListItem
+                  Stack
                     Row
-                      Text[tone="neutral"] "●"
                       Box
-                        Text[weight="semibold"] "▸ 审查 R2"
+                        Row
+                          Text[tone="success"] "●"
+                          Box
+                            Text[weight="semibold"] "▸ 方案"
+                          Box
+                            Text[muted truncate] "Claude · opus-5-5"
                       Box
-                        Text[muted truncate] "Codex · gpt-6.2-astra"
-                  Box
-                    Text[tone="neutral" weight="semibold"] "拦截"
-                Row
-                  Box
-                    Text[muted truncate] "3m12s · 修 1 剩 2"
-                  Box
-                    Text[muted] "6分钟前"
-            ListItem
-              Stack
-                Row
-                  Box
+                        Text[tone="success" weight="semibold"] "批准"
                     Row
-                      Text[tone="neutral"] "●"
                       Box
-                        Text[weight="semibold"] "▸ 审查 R1"
+                        Text[muted truncate] "4m36s · 2.2M · 附 1 条观察项"
                       Box
-                        Text[muted truncate] "Codex · gpt-6.2-astra"
-                  Box
-                    Text[tone="neutral" weight="semibold"] "拦截"
-                Row
-                  Box
-                    Text[muted truncate] "4m49s · 5.1M · 发现 3 项问题"
-                  Box
-                    Text[muted] "11分钟前"
-            ListItem
-              Stack
-                Row
-                  Box
-                    Row
-                      Text[tone="success"] "●"
-                      Box
-                        Text[weight="semibold"] "▸ 方案"
-                      Box
-                        Text[muted truncate] "Claude · opus-5-5"
-                  Box
-                    Text[tone="success" weight="semibold"] "批准"
-                Row
-                  Box
-                    Text[muted truncate] "4m36s · 2.2M · 附 1 条观察项"
-                  Box
-                    Text[muted] "17分钟前"
+                        Text[muted] "17分钟前"
+      Tab[label="项目"]
+      Tab[label="主机"]
   Box
     Separator
     Row
       Box
         Row
           Row
-            Button[tone="neutral" variant="ghost"] "v1.10.5"
+            Text[muted truncate] "v1.10.5"
+            Button[tone="neutral" variant="ghost"] "诊断"
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
@@ -957,49 +960,43 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
-    Stack
-      Box[background="muted" radius="md" columns=3]
-        Button[tone="accent" variant="solid"] "Worktree"
-        Button[tone="neutral" variant="ghost"] "Project"
-        Button[tone="neutral" variant="ghost"] "Host"
-      Stack
+    Tabs[label="View"]
+      Tab[label="Worktree"]
         Stack
-          Row
-            Box
+          Stack
+            Stack
               Row
                 Box
-                  Text[weight="semibold" truncate] "rorqual"
-            Box
-              Text[muted] "No runs"
-        Separator
-        Stack
-          Text[weight="semibold"] "No gate runs yet"
-          Box[background="muted" radius="md"]
-            Text[muted] "Preview for current diff"
-            Text[weight="medium"] "A review now would run"
-            Text[muted truncate] "Rule #2 · src/** changed · Codex · gpt-6.2-astra"
-          Stack
-            Text[weight="semibold"] "Preview in this repository"
-            Text[muted] "See the rule and candidates without starting a review or publishing a status."
-            Row
-              Code "owlgate policy test --explain"
-              Button[variant="ghost"] "Copy"
-            Row
-              Text[muted] "After committing, run"
-              Code "owlgate review"
-            Text[muted] "For routine decisions while away, choose Delegate. High-risk decisions stay with you."
-          Row
-            Text[muted] "Before schema or protocol edits, run"
-            Code "owlgate oracle plan"
-          Row
-            Button[tone="accent" variant="ghost"] "View policy ›"
+                  Row
+                    Box
+                      Text[weight="semibold" truncate] "rorqual"
+                Box
+                  Text[muted] "No runs"
+            Separator
+            Stack
+              Text[weight="semibold"] "No reviews yet"
+              Stack
+                Text[muted] "A push only reminds you. To start a review, commit your changes and run this in the repository:"
+                Row
+                  Code "owlgate review"
+                  Button[variant="ghost"] "Copy"
+              Box[background="muted" radius="md"]
+                Text[weight="medium"] "A review now would run on Codex · gpt-6.2-astra"
+                Row
+                  Box
+                    Text[muted truncate] "Rule #2 · src/** changed"
+                  Box
+                    Button[variant="ghost"] "View policy ›"
+      Tab[label="Project"]
+      Tab[label="Host"]
   Box
     Separator
     Row
       Box
         Row
           Row
-            Button[tone="neutral" variant="ghost"] "v1.10.5"
+            Text[muted truncate] "v1.10.5"
+            Button[tone="neutral" variant="ghost"] "Review stats"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"

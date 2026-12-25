@@ -178,7 +178,7 @@ owlgate policy test --explain --json
 
 In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes a pre-push reminder. See [Set up a project](./agent-workflow.md#set-up-a-project).
 
-The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
+The empty Worktree view shows `owlgate review` with a copy button, and says who would review your changes now. Commit first, then paste it in the intended checkout on the selected host. Copying never runs the command.
 
 ## 1. Plan review before coding
 

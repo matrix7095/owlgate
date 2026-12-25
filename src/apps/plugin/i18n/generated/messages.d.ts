@@ -375,6 +375,7 @@ export declare const m: {
   readonly review_diag_more: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly review_diag_noText: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly review_diag_none: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly review_diag_open: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly review_diag_partial: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly review_diag_period: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly review_diag_prev: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -448,6 +449,7 @@ export declare const m: {
   readonly rubrics_usage_note: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly scope_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly scope_project: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly scope_tabs: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly scope_worktree: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_add_candidate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_back_timeline: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -706,18 +708,14 @@ export declare const m: {
   readonly timeline_diff_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_diff_working: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_dispute_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
-  readonly timeline_empty_bounds: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_delegate: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_hint_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_how: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_open_policy: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_preview_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_preview_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_preview_review_warn: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_preview_review: (params: { readonly reviewer: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_empty_preview_review_warn: (params: { readonly reviewer: string | number }, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_skip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_try: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_empty_verify: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_evidence_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_filter_all: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_filter_attention: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
@@ -766,7 +764,6 @@ export declare const m: {
   readonly timeline_owner_why_red_line: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_owner_why_scope_change: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_owner_why_user_cost: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly timeline_pill_block: (params: { readonly short: string | number }, opts?: I18nOptions) => string;
   readonly timeline_pill_block_count: (params: { readonly count: string | number; readonly short: string | number }, opts?: I18nOptions) => string;
   readonly timeline_project_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_project_hotfile_counts: (params: { readonly cases: string | number; readonly findings: string | number }, opts?: I18nOptions) => string;

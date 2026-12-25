@@ -22,25 +22,27 @@ function button(h: MountedPanel, pattern: RegExp) {
   if (!node) throw Error("Missing " + pattern + " in " + collectText(h.render()));
   return node;
 }
+const OPEN = /^Review stats$/;
+const pickTab = (h: MountedPanel, scope: string) => h.change(findNodes(h.render(), (n) => n.type === "Tabs")[0]!, scope);
 describe("review diagnostics", () => {
-  it("uses a bare version label, the existing scope, and a separate copy action", async () => {
+  it("has a button of its own, the existing scope, and a separate copy action", async () => {
     const h = mount();
     try {
       h.setup(); await h.flush();
-      const version = button(h, /^v\d+\.\d+\.\d+$/);
-      expect(version.props["tooltip"]).toContain("diagnostics");
+      const open = button(h, OPEN);
+      expect(open.props["tooltip"]).toContain("diagnostics");
       expect(h.requestsSent.some((r) => r.method.startsWith("reviewDiagnostics."))).toBe(false);
-      h.press(version); await h.flush();
+      h.press(open); await h.flush();
       expect(collectText(h.render())).toContain("Rounds 1");
       expect(serializePanelStructure(h.render())).toMatchSnapshot();
-      h.press(button(h, /^Machine$|^Host$/));
+      pickTab(h, "host");
       expect(collectText(h.render())).toContain("Rounds 2");
       expect(h.requestsSent.some((r) => r.method === "diagnostics.copy")).toBe(false);
       h.press(button(h, /^Copy host summary$/)); await h.flush();
       const payload = h.requestsSent.find((r) => r.method === "diagnostics.copy")?.payload as { text: string };
       expect(JSON.parse(payload.text)).toMatchObject({ scope: "host", rounds: 2, medianMs: 5000 });
       expect(payload.text).not.toMatch(/private|ratfish|codex|another/);
-      h.press(button(h, /^v\d+\.\d+\.\d+$/));
+      h.press(button(h, OPEN));
       expect(collectText(h.render())).not.toContain("Review diagnostics");
     } finally { h.dispose(); }
   });
@@ -48,9 +50,9 @@ describe("review diagnostics", () => {
     const h = mount({ "reviewDiagnostics.list": [{ ...sample, path: "/repo/amphipod" }] });
     try {
       h.setup(); await h.flush();
-      h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, OPEN)); await h.flush();
       expect(collectText(h.render())).toContain("No reviews in this window");
-      h.press(button(h, /^Project$/));
+      pickTab(h, "project");
       expect(collectText(h.render())).toContain("Copy project summary");
       h.press(button(h, /^Delegate$/));
       expect(collectText(h.render())).not.toContain("Review diagnostics");
@@ -67,8 +69,8 @@ describe("review diagnostics", () => {
     ] });
     try {
       h.setup(); await h.flush();
-      h.press(button(h, /^v\d/)); await h.flush();
-      h.press(button(h, /^Project$/));
+      h.press(button(h, OPEN)); await h.flush();
+      pickTab(h, "project");
       h.change(findNodes(h.render(), (n) => n.type === "Select" && n.props["label"] === "Review window")[0]!, "week");
       expect(collectText(h.render())).toContain("Rounds 4");
       h.press(button(h, /^Copy project summary$/)); await h.flush();
@@ -85,7 +87,7 @@ describe("review diagnostics", () => {
     const h = mountPanel({ locale: "en", requests: scenario.requests!, initialStorage: scenario.storage! });
     try {
       h.setup(); await h.flush();
-      h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, OPEN)); await h.flush();
       expect(collectText(h.render())).toContain("Visible snapshot only");
       expect(h.requestsSent.some((r) => r.method.startsWith("reviewDiagnostics."))).toBe(false);
     } finally { h.dispose(); }
@@ -97,7 +99,7 @@ describe("review diagnostics", () => {
     }) });
     try {
       h.setup(); await h.flush();
-      h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, OPEN)); await h.flush();
       h.press(button(h, /Browse rounds/)); h.press(button(h, /^Round 2/)); await h.flush();
       h.press(button(h, /Select a tool status/)); await h.flush();
       h.change(findNodes(h.render(), (n) => n.type === "Select" && String(n.props["label"]).includes("tool status"))[0]!, "0");
@@ -114,10 +116,10 @@ describe("review diagnostics", () => {
     const h = mount({ "reviewDiagnostics.trace": () => new Promise((resolve) => { finish = resolve; }) });
     try {
       h.setup(); await h.flush();
-      h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, OPEN)); await h.flush();
       h.press(button(h, /Browse rounds/));
       h.press(button(h, /^Round 2/)); await h.flush();
-      h.press(button(h, /^v\d/)); h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, OPEN)); h.press(button(h, OPEN)); await h.flush();
       finish({ reason: "partial", events: [{ kind: "tool", atMs: 12 }] }); await h.flush();
       expect(collectText(h.render())).not.toContain("Copy trace");
       expect(collectText(h.render())).toContain("Copy worktree summary");

@@ -60,23 +60,27 @@ function LeaseDrawer({ view: { snap, locale, isBusy, pending }, limits: { isRepo
 }
 
 const SCOPE_NAMES = { worktree: m.scope_worktree, project: m.scope_project, host: m.scope_host } as const;
-/** The version is also the button for the review data. */
-function Versions({ view: { snap, locale, hostId, cli, isBusy, pending }, diagnosedScope, canAccent }: { readonly view: HostView; readonly diagnosedScope: TimelineScope | null; readonly canAccent: boolean }) {
-  const lo = { locale }, { pluginVersion, cliVersion, pluginUpdate } = snap ?? {}, name = pluginVersion ? `v${pluginVersion}` : "—", cliText = cliVersion ? <Muted truncate>{`CLI ${cliVersion}`}</Muted> : null;
-  const both = pluginVersion && cliVersion && cliVersion !== pluginVersion ? m.system_footer_plugin_cli({ plugin: pluginVersion, cli: cliVersion }, lo) : null, tip = diagnosedScope ? m.review_diag_tip({ scope: SCOPE_NAMES[diagnosedScope]({}, lo) }, lo) : "";
+/** Opens the review data. It is an icon only when another button needs the room. */
+function DiagnosisButton({ view: { locale, hostId }, scope, isSmall }: { readonly view: HostView; readonly scope: TimelineScope; readonly isSmall: boolean }) {
+  const lo = { locale }, tone = drawerHost() === hostId ? "accent" : "neutral";
   const toggle = () => {
     patchLeaseDrawer({ isOpen: false });
     void toggleReviewDrawer(hostId);
   };
-  const version = diagnosedScope && pluginVersion ? <Btn tip={both ? `${tip} · ${both}` : tip} tone={drawerHost() === hostId ? "accent" : "neutral"} onPress={toggle}>{name}</Btn> : <Muted truncate>{name}</Muted>;
-  if (snap?.cliMissing) return version;
-  if (cli.isOld) return <HRow>{version}{cliText}<Btn {...accentIf(canAccent)} icon="upload" tip={m.system_footer_upgrade_tip({ version: cli.wanted ?? "" }, lo)} disabled={cli.isLocked} onPress={() => void installCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn></HRow>;
+  if (isSmall) return <IconButton icon="activity" label={m.review_diag_title({}, lo)} tooltip={m.review_diag_title({}, lo)} size="xs" variant="ghost" tone={tone} onPress={toggle} />;
+  return <Btn icon="activity" tip={m.review_diag_tip({ scope: SCOPE_NAMES[scope]({}, lo) }, lo)} tone={tone} onPress={toggle}>{m.review_diag_open({}, lo)}</Btn>;
+}
+function Versions({ view, view: { snap, locale, cli, isBusy, pending }, diagnosedScope, canAccent }: { readonly view: HostView; readonly diagnosedScope: TimelineScope | null; readonly canAccent: boolean }) {
+  const lo = { locale }, { pluginVersion, cliVersion, pluginUpdate } = snap ?? {}, version = <Muted truncate>{pluginVersion ? `v${pluginVersion}` : "—"}</Muted>, cliText = cliVersion ? <Muted truncate>{`CLI ${cliVersion}`}</Muted> : null;
+  const both = pluginVersion && cliVersion && cliVersion !== pluginVersion ? m.system_footer_plugin_cli({ plugin: pluginVersion, cli: cliVersion }, lo) : null, diagnosis = (isSmall: boolean) => (diagnosedScope && pluginVersion ? <DiagnosisButton view={view} scope={diagnosedScope} isSmall={isSmall} /> : null);
+  if (snap?.cliMissing) return <HRow>{version}{diagnosis(false)}</HRow>;
+  if (cli.isOld) return <HRow>{version}{cliText}{diagnosis(true)}<Btn {...accentIf(canAccent)} icon="upload" tip={m.system_footer_upgrade_tip({ version: cli.wanted ?? "" }, lo)} disabled={cli.isLocked} onPress={() => void installCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn></HRow>;
   if (pluginUpdate?.updateAvailable && !pluginUpdate.isDevInstall) {
     const { latestVersion, approvalCommand } = pluginUpdate;
-    if (approvalCommand) return <HRow>{version}<Btn v="outline" icon="copy" tip={m.system_plugin_approval_hint({}, lo)} onPress={() => void copyText(approvalCommand, m.system_plugin_approval_copied({}, lo))}>{m.system_plugin_approval_copy_btn({}, lo)}</Btn></HRow>;
-    return <HRow>{version}<Btn v="outline" icon="upload" tip={m.system_plugin_update_tip({ version: latestVersion }, lo)} disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({ version: latestVersion }, lo)}</Btn></HRow>;
+    if (approvalCommand) return <HRow>{version}{diagnosis(true)}<Btn v="outline" icon="copy" tip={m.system_plugin_approval_hint({}, lo)} onPress={() => void copyText(approvalCommand, m.system_plugin_approval_copied({}, lo))}>{m.system_plugin_approval_copy_btn({}, lo)}</Btn></HRow>;
+    return <HRow>{version}{diagnosis(true)}<Btn v="outline" icon="upload" tip={m.system_plugin_update_tip({ version: latestVersion }, lo)} disabled={isBusy} onPress={() => void updatePlugin()}>{pending === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({ version: latestVersion }, lo)}</Btn></HRow>;
   }
-  return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}</HRow>;
+  return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}{diagnosis(Boolean(both))}</HRow>;
 }
 
 function PresenceButton({ view: { locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {

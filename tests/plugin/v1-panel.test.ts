@@ -236,9 +236,11 @@ function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void
 }
 
 function selectTimelineScope(tree: unknown, scope: "worktree" | "project" | "host"): void {
-  const label = scope === "project" ? "项目" : scope === "host" ? "主机" : "worktree";
-  const btn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === label)[0]!;
-  (btn.props["onPress"] as () => void)();
+  pickTab(tree, scope);
+}
+/** The tabs of the timeline or of the settings: only one of them is on the panel. */
+function pickTab(tree: unknown, value: string): void {
+  (findNodes(tree, (n) => n.type === "Tabs")[0]!.props["onChange"] as (v: string) => void)(value);
 }
 
 function loadV1PanelHarness(
@@ -1130,13 +1132,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     setup({ subscriptions: [] });
     await flushMicrotasks();
     const emptyTree = Panel();
-    const scopeBtns = findNodes(
-      emptyTree,
-      (n) => n.type === "Button" && ["worktree", "项目", "主机"].includes(collectText(n)),
-    );
-    expect(scopeBtns.map((b) => collectText(b))).toEqual(["worktree", "项目", "主机"]);
+    expect(findNodes(emptyTree, (n) => n.type === "Tab").map((tab) => tab.props["label"])).toEqual(["worktree", "项目", "主机"]);
     const emptyText = collectText(emptyTree);
-    expect(emptyText).toContain("还没有门禁记录");
+    expect(emptyText).toContain("还没有审查记录");
     expect(emptyText).toContain("无记录");
     expect(emptyText).toContain("正常");
     expect(
@@ -1317,8 +1315,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (pauseBtn!.props["onPress"] as () => Promise<void>)();
     expect(pauseCalls[0]).toEqual(expect.objectContaining({ hostId: "local", paused: true }));
 
-    const sysSegBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!;
-    (sysSegBtn.props["onPress"] as () => void)();
+    pickTab(Panel(), "system");
     await Promise.resolve();
     await Promise.resolve();
     const sysTree = Panel();
@@ -1562,7 +1559,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
       selectMainTab(h.Panel(), "settings");
       await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      pickTab(h.Panel(), "system");
       await Promise.resolve(); await Promise.resolve();
       return h;
     };
@@ -1669,7 +1666,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
       selectMainTab(h.Panel(), "settings");
       await Promise.resolve();
-      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      pickTab(h.Panel(), "system");
       await Promise.resolve(); await Promise.resolve();
       (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
       await Promise.resolve();
@@ -2101,7 +2098,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const revCrossSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
     expect(revCrossSel.props["value"]).toBe("require_cross");
 
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await Promise.resolve(); await Promise.resolve();
     expect(collectText(h.Panel())).toContain("进程内调用（0 进程/次）");
 
@@ -2796,7 +2793,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectMainTab(h.Panel(), "settings");
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
     pickHost(h.Panel, "env:Gcp");
     await flush();
@@ -2809,7 +2806,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(diagCalls).toEqual(["env:Gcp"]);
 
     liveModelCalls.length = 0;
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "review");
     await flush();
     expect(liveModelCalls).toEqual(["env:Gcp"]);
 
@@ -2907,7 +2904,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     selectMainTab(h.Panel(), "settings");
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
 
     const tree = h.Panel();
@@ -3103,7 +3100,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     try {
       selectMainTab(h.Panel(), "settings");
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      pickTab(h.Panel(), "system");
       await flush();
       expect(followRowChecked(h.Panel)).toBe(true);
 
@@ -3159,7 +3156,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt-empty", repoRoot: "/home/dev/wt-empty", worktreePath: "/home/dev/wt-empty", displayName: "Empty WT" });
       await flush();
       const emptyWtText = collectText(h.Panel());
-      expect(emptyWtText).toContain("还没有门禁记录");
+      expect(emptyWtText).toContain("还没有审查记录");
       expect(emptyWtText).toContain("无记录");
 
       pickHostThenFollow(h, "env:BuildPC");
@@ -3207,7 +3204,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       selectMainTab(h.Panel(), "settings");
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
+      pickTab(h.Panel(), "review");
       await flush();
       selectSettingsScope(h.Panel(), "repo");
       await flush();
@@ -4447,12 +4444,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls.some((c) => c.repoRoot === "/gcp/hidden-folder")).toBe(false);
 
     holdNextSave = true;
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "检查更新")[0]!.props["onPress"] as () => void)();
     selectHost("local");
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "review");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
@@ -5389,8 +5386,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectMainTab(h.Panel(), "settings");
     await flush();
-    const sysBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!;
-    (sysBtn.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
     expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "暂停自动派发")).toHaveLength(0);
     expect(findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "休息托管")).toHaveLength(0);
@@ -5826,7 +5822,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       selectMainTab(h.Panel(), "settings");
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      pickTab(h.Panel(), "system");
       await flush();
       pickHost(h.Panel, "local");
       await flush();
@@ -6234,12 +6230,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
 
     guidanceCalls.length = 0;
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
     expect(guidanceCalls).toHaveLength(1);
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "review");
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+    pickTab(h.Panel(), "system");
     await flush();
     expect(guidanceCalls).toHaveLength(1);
     const refreshGuidanceBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 接入状态")[0]!;
@@ -10184,7 +10180,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: visibleAtom, subscriptions: subs });
       await flush();
       h.Panel();
-      expect(collectText(h.Panel())).toContain("还没有门禁记录");
+      expect(collectText(h.Panel())).toContain("还没有审查记录");
 
       const snapsAfterInit = liveSnaps;
       h.emit("v1.agentStatus.changed", { activeHostId: "env:Other" });
