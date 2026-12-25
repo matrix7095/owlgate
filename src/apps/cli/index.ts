@@ -37,6 +37,8 @@ export async function runCliMain(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && argv[0] === FORWARD_FLAG) return startStatusForward(CLI_VERSION);
   if (argv[0] === STATUS_SESSION_FLAG && !requestsHelp(argv)) process.exit(await servePanelStatus(argv.slice(1), process.stdin, print));
+  // `owlgate status | head` closes the pipe early. The command still ends with its own exit code.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", (err: NodeJS.ErrnoException) => { if (err.code !== "EPIPE") throw err; });
   const command = parseCliArgs(argv).positionals[0] ?? "";
   // Leaves through process.exit, whose handlers settle the round and stop the worker.
   if (RUNS_WORKER.has(command)) for (const [signal, code] of Object.entries(SIGNALS)) process.once(signal, () => process.exit(code));
