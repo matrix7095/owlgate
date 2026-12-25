@@ -3,7 +3,7 @@ import { m } from "../../i18n/index.js";
 import { syncBadge } from "../../sync-state.js";
 import { changeLocale, ping } from "../flow/host-actions.js";
 import type { Tone } from "../format/status.js";
-import { formatClockTime, formatLatencySec } from "../format/values.js";
+import { formatSyncTime, formatLatencySec } from "../format/values.js";
 import { pingingAtom } from "../state/atoms.js";
 import { SysCard, SysRow } from "../ui/cards.js";
 import { HRow, Muted, StatusPill } from "../ui/layout.js";
@@ -48,7 +48,7 @@ export function ConnectionCard({ view }: { readonly view: HostView }) {
     <SysCard title={m.system_conn_title({}, lo)} right={<StatusPill {...connectionBadge(view, error, hasFailed)} />}>
       {hasFailed ? (
         <Stack gap="none">
-          <Text size="xs" tone="warning">{shownAt === null ? m.system_conn_stale_never({}, lo) : m.system_conn_stale_last({ clock: formatClockTime(new Date(shownAt).toISOString(), locale) }, lo)}</Text>
+          <Text size="xs" tone="warning">{shownAt === null ? m.system_conn_stale_never({}, lo) : m.system_conn_stale_last({ clock: formatSyncTime(new Date(shownAt).toISOString(), locale) }, lo)}</Text>
           <Text size="xs" tone="warning" truncate>{error}</Text>
         </Stack>
       ) : null}

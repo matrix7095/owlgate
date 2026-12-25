@@ -152,7 +152,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     });
 
     running.add(async () => {
-      for (const part of [live, events, statusBar]) part.stop();
+      for (const part of [live, events, statusBar, plugin]) part.stop();
       clearDelegationProbeCache();
       for (const disposable of disposables.reverse()) try { disposable.dispose(); } catch {}
       await Promise.all([log.flush(), queue.flush()]);
@@ -176,7 +176,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     });
     if (deps.autoCheckLatestRelease) inBackground(async () => {
       await whenRead();
-      if (!session.isDisposed) await plugin.checkAtStart();
+      if (!session.isDisposed) await plugin.watch();
     });
     if (orca.host.has?.("statusBar.update")) inBackground(async () => {
       await Promise.all([whenShown, whenRead()]);

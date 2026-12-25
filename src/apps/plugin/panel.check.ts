@@ -19,6 +19,8 @@ export default defineCheck({
   timeline_host_en: DEFAULT_SCENARIOS.timeline_host_en,
   settings_policy: DEFAULT_SCENARIOS.settings_policy,
   settings_policy_en: DEFAULT_SCENARIOS.settings_policy_en,
+  settings_offline: DEFAULT_SCENARIOS.settings_offline,
+  settings_offline_en: DEFAULT_SCENARIOS.settings_offline_en,
   settings_system: DEFAULT_SCENARIOS.settings_system,
   settings_system_en: DEFAULT_SCENARIOS.settings_system_en,
   orca_cli_missing: DEFAULT_SCENARIOS.orca_cli_missing,

@@ -70,9 +70,14 @@ const cliMissing = (s: Sample) => scenario(s, { panelTab: "timeline", activeHost
   ...s.snap, hostId: "env:BuildPC", cliVersion: null, cliMissing: true, localCliPath: null, connection: s.text("配对环境 BuildPC", "Paired BuildPC"),
   hostError: s.text("远端主机 BuildPC 尚未安装 owlgate CLI。", "owlgate CLI is not installed on BuildPC."), pipelines: [],
 });
-const offline = (s: Sample) => scenario(s, timeline("worktree", "env:Gcp"), {
+const unreachable = (s: Sample, minutes: number): V1PanelSnapshot => ({
   ...s.snap, hostId: "env:Gcp", hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
-  connection: s.text("配对环境 Gcp", "Paired Gcp"), dataStale: true, lastSuccessAt: s.ago(15), hostError: s.text("连接 Gcp 超时", "Connection to Gcp timed out"),
+  connection: s.text("配对环境 Gcp", "Paired Gcp"), dataStale: true, lastSuccessAt: s.ago(minutes), hostError: s.text("连接 Gcp 超时", "Connection to Gcp timed out"),
+});
+const offline = (s: Sample) => scenario(s, timeline("worktree", "env:Gcp"), unreachable(s, 15));
+/** Settings of the day before that can only be read. The model that is tried first has nothing left. */
+const settingsOffline = (s: Sample) => scenario(s, { ...REVIEW_SETTINGS, activeHost: "env:Gcp" }, { ...unreachable(s, 20 * 60), policy: REPO_OVERRIDE_POLICY }, {
+  "v1.quotas.list": { ok: true, hostId: "env:Gcp", agents: [{ agent: "codex", status: "ok", session: null, weekly: { remainingPct: 0, usedPercent: 100, windowMinutes: 10080 } }] },
 });
 const policyError = (s: Sample) => scenario(s, timeline("worktree"), {
   ...s.snap, policy: { ...REPO_OVERRIDE_POLICY, source: "error", error: s.text(".owlgate/policy.yaml 第 12 行语法错误", "Invalid YAML at .owlgate/policy.yaml:12:5") },
@@ -116,6 +121,7 @@ const VIEWS = {
   timeline_project: (s: Sample) => scenario(s, timeline("project"), s.snap),
   timeline_host: (s: Sample) => scenario(s, timeline("host"), s.snap),
   settings_policy: (s: Sample) => scenario(s, REVIEW_SETTINGS, { ...s.snap, policy: REPO_OVERRIDE_POLICY }),
+  settings_offline: settingsOffline,
   settings_system: (s: Sample) => scenario(s, { panelTab: "settings", settingsTab: "system", activeHost: "local" }, s.snap),
   orca_cli_missing: orcaCliMissing,
   cli_missing: cliMissing,

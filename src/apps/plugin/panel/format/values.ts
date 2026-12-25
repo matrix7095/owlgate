@@ -23,6 +23,13 @@ export function formatClockTime(iso: string | null | undefined, locale: Supporte
   const at = new Date(iso ? Date.parse(iso) : Number.NaN);
   return Number.isFinite(at.getTime()) ? `${twoDigits(at.getHours())}:${twoDigits(at.getMinutes())}` : m.common_unknown_time({}, { locale });
 }
+/** When data is from another day, the clock alone would mislead. */
+export function formatSyncTime(iso: string | null | undefined, locale: SupportedLocale = DEFAULT_LOCALE): string {
+  const clock = formatClockTime(iso, locale), at = new Date(iso ? Date.parse(iso) : Number.NaN), midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+  const days = Math.round((midnight(new Date(Date.now())) - midnight(at)) / 86_400_000);
+  if (!(days >= 1)) return clock;
+  return days === 1 ? m.time_yesterday({ clock }, { locale }) : `${new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(at)} ${clock}`;
+}
 
 export const shortSha7 = (sha: string | null | undefined): string => (sha ?? "").trim().slice(0, 7);
 

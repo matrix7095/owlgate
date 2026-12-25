@@ -517,6 +517,9 @@ export declare const m: {
   readonly settings_picker_stale_token: (params: { readonly agent: string | number; readonly cmd: string | number }, opts?: I18nOptions) => string;
   readonly settings_picker_unavail_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_promoted_ok: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_readonly_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_readonly_syncing: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_readonly_syncing_from: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
   readonly settings_repo_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_repo_named: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly settings_repo_override_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -661,7 +664,7 @@ export declare const m: {
   readonly system_install_cli: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_path_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_approval_copied: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly system_plugin_approval_copy_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_plugin_approval_copy_btn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_approval_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_cmd_copied: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_cmd_copy_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -669,7 +672,7 @@ export declare const m: {
   readonly system_plugin_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_outdated_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_plugin_update_btn: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
-  readonly system_plugin_update_short: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_plugin_update_short: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
   readonly system_plugin_update_tip: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
   readonly system_plugin_updating: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_reinstall_cli: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -678,6 +681,7 @@ export declare const m: {
   readonly system_upgrade_cmd_copy_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_upgrade_to: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
   readonly system_version_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly time_yesterday: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
   readonly timeline_advisories_count: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_all_pass: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_brief_open: (params: { readonly open: string | number; readonly state: string | number; readonly step: string | number }, opts?: I18nOptions) => string;

@@ -15,16 +15,28 @@ interface Parts {
   readonly fetchTag: () => Promise<{ readonly ok: boolean; readonly tag?: string; readonly error?: string }>; readonly inspect: () => Promise<InstalledOwlGatePlugin | null>; readonly update: (key: string) => Promise<PluginUpdateOutcome>;
 }
 
+const HOUR_MS = 60 * 60_000;
+
 /** Looks for a new version of the plugin, and has Orca install it. */
 export class PluginUpdater {
   private running: Promise<V1UpdatePluginResult> | null = null;
+  private timer: NodeJS.Timeout | undefined;
+  /** The newer version that the panel shows already. */
+  private told: string | null = null;
   constructor(private readonly parts: Parts) {}
 
-  /** Tells the owner at the start when there is a newer plugin. */
-  async checkAtStart(): Promise<void> {
+  /** Orca can stay open for days, so looking once at the start is not enough. The answer of GitHub is used for six hours. */
+  async watch(): Promise<void> {
+    this.timer = setInterval(() => void this.tellIfNewer().catch(() => {}), HOUR_MS).unref();
+    await this.tellIfNewer();
+  }
+  stop(): void { clearInterval(this.timer); }
+  private async tellIfNewer(): Promise<void> {
     const { session, updates, board } = this.parts;
     if (!updates.isLatestFresh) await this.lookUp().catch(() => {});
-    if (session.isDisposed || updates.targetVersion === PLUGIN_VERSION) return;
+    const { targetVersion } = updates;
+    if (session.isDisposed || targetVersion === PLUGIN_VERSION || targetVersion === this.told) return;
+    this.told = targetVersion;
     await this.learnPlugin();
     board.repost(session.activeHost);
   }

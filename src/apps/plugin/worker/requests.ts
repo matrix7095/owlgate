@@ -54,7 +54,7 @@ export function answerPanel({ panels }: OrcaWorkerApi, parts: Parts): void {
   on<SnapshotRequest & { readonly cachedOnly?: boolean }>("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs }) => {
     if (cachedOnly) return reader.known(session.hostOf(hostId), repoRoot);
     showHost(hostId, repoRoot);
-    return reader.read({ hostId, repoRoot, force, previewId, maxAgeMs });
+    return statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs }));
   });
   on<HostRequest>("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId)));
 
