@@ -193,7 +193,7 @@ Inspect ONLY the newly added comments listed in the precheck output below (do NO
    - \`redundant\`: restates what the code already shows -> advise deleting it.
    - \`obsolete\`: refers to outdated behavior, versions, or assumptions -> advise deleting it.
    - \`excuse\`: justifies a hack, workaround, \`TODO\`, \`FIXME\`, or \`shortcut:\` -> advise deleting the comment and tracking the debt in an issue.
-   - \`decision\`: captures a non-obvious architectural, security, or behavioral constraint -> advise moving it to \`docs/adr/\` and removing the inline comment.
+   - \`decision\`: states a reason or constraint that the code cannot show -> keep it and report nothing.
 2. Skip legitimate docstrings, shebangs, and explicit tool directives.
 3. Report concise, read-only findings with \`rubric_id: "owlgate/reviewer-new-comments"\`; never edit files or open issues directly.
 `, "policy/rubrics/oracle-plan-sharpen.md": `---
@@ -13555,7 +13555,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.2.10", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.2.11", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
