@@ -61,11 +61,11 @@ export function publishNote(status: { readonly written: boolean; readonly kind: 
     : "\nCommit status not published. Confirm the remote has this commit, check access with `owlgate doctor`, then use `owlgate review --sync-only` on the same commit. Keep the original comparison base.";
 }
 
-/** `--sync-only` needs a PASS from a reviewer. An arbitrated PASS is published again by a plain `owlgate review`, which starts no new review on the same commit and base. */
+/** `--sync-only` needs a PASS from a reviewer. An arbitrated PASS is published again by a plain `owlgate review`, but only when the reviewed base is the default one. */
 export function arbitrationPublishNote(arb: { readonly outcome: string; readonly forgeStatus?: { readonly written: boolean; readonly kind: string } }): string {
   if (arb.outcome !== "pass_by_arbitration" || !arb.forgeStatus) return "";
   return arb.forgeStatus.written || arb.forgeStatus.kind === "generic-git" ? publishNote(arb.forgeStatus)
-    : "\nCommit status not published. Push the commit, check access with `owlgate doctor`, then run `owlgate review` without --base. It publishes this PASS and starts no new review.";
+    : "\nCommit status not published. Push the commit, check access with `owlgate doctor`, then run `owlgate review` without --base. It publishes this PASS if the review used the default base. For another base it starts a new review.";
 }
 
 /** Refusals that name one next command and need no advice on skipping. */

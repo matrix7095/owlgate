@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import * as esbuild from "esbuild";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -17,10 +18,11 @@ const WORKER_BANNER = [
 ].join("\n");
 
 async function main(): Promise<void> {
-  const buildShipped = process.argv.includes("--shipped");
+  const { values } = parseArgs({ options: { shipped: { type: "boolean", default: false }, preview: { type: "boolean", default: false }, "out-dir": { type: "string", default: join(ROOT, "dist") } } });
+  const buildShipped = values.shipped;
   // For the host of one person. `--shipped --preview` writes bundles that Orca can load, but they must not be committed.
-  const isPreview = process.argv.includes("--preview");
-  const outDir = join(ROOT, "dist");
+  const isPreview = values.preview;
+  const outDir = resolve(values["out-dir"]);
   mkdirSync(outDir, { recursive: true });
   const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
   const embeddedAssets: Record<string, string> = {

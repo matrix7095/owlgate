@@ -19,7 +19,6 @@ export function readRubricsView(): RubricsView {
 }
 export const patchRubricsView = (patch: Partial<RubricsView>): void => set(rubricsViewAtom, { key: currentKey(), view: { ...readRubricsView(), ...patch } });
 
-export const openRubricFile = (repoRoot: string, file: string): void => { void plugin.request("v1.openFile", { hostId: curHost(), worktreePath: repoRoot, file, locale: curLocale() }); };
 export async function createRubric(repoRoot: string): Promise<void> {
   const hostId = curHost(), key = currentKey(), locale = curLocale(), slug = readRubricsView().newSlug.trim(), failed = m.common_operation_failed({}, { locale }), isWaiting = () => currentKey() === key && readRubricsView().newSlug.trim() === slug;
   if (!slug) return;

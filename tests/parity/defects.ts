@@ -1,4 +1,4 @@
-/** `file` is a shipped bundle, or the path of a panel source. `find` is text of the reference build and must occur there exactly once. */
+/** `file` is a shipped bundle, or the path of a panel source. `find` is text of `DEFECT_BASE` and must occur there exactly once. */
 export interface Defect {
   readonly name: string; readonly scenario: string;
   /** Where the judge must see it. A difference elsewhere can be chance. */

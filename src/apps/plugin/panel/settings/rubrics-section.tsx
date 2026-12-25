@@ -2,7 +2,8 @@ import { Box, Button, Code, CodeView, Collapsible, Input, List, ListItem, read, 
 import { m, type SupportedLocale } from "../../i18n/index.js";
 import type { RubricCatalogItemView } from "../../views/snapshot.js";
 import { patchDraft } from "../flow/draft.js";
-import { createRubric, openRubricFile, patchRubricsView, readRubricsView } from "../flow/rubrics.js";
+import { openFile } from "../flow/navigation.js";
+import { createRubric, patchRubricsView, readRubricsView } from "../flow/rubrics.js";
 import {
   computeRubricsBudgetSummary, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsBudgetHint, formatRubricsSectionSummary, getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, isRubricNameShared, type RubricEnforcement, rubricStageLabel,
 } from "../policy/rubrics.js";
@@ -40,7 +41,7 @@ function RubricDetails({ view, item }: RowProps) {
         <Muted>{detailsLine(item, locale)}</Muted>
         <SplitRow>
           <Grow><Muted>{m.rubrics_meta_source({ path: sourcePath }, lo)}</Muted></Grow>
-          {isBuiltIn(item) ? null : <NoShrink>{canOpen ? <Button variant="ghost" tone="accent" size="xs" onPress={() => openRubricFile(repo.path, sourcePath)}>{m.rubrics_open_file({}, lo)}</Button> : <Muted>{m.rubrics_remote_local_only({}, lo)}</Muted>}</NoShrink>}
+          {isBuiltIn(item) ? null : <NoShrink>{canOpen ? <Button variant="ghost" tone="accent" size="xs" onPress={() => void openFile(repo.path, sourcePath, null)}>{m.rubrics_open_file({}, lo)}</Button> : <Muted>{m.rubrics_remote_local_only({}, lo)}</Muted>}</NoShrink>}
         </SplitRow>
         <Muted>{stages.includes("review") ? m.rubrics_meta_paths({ paths: getEffectiveRubricPaths(draft.rubrics, item).join(", ") }, lo) : m.rubrics_meta_paths_nondiff({}, lo)}</Muted>
         {preview ? <CodeView code={preview} language="markdown" /> : null}

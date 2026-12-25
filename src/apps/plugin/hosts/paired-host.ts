@@ -1,9 +1,12 @@
 import { CommandQueue } from "./command-queue.js";
 import { closeSlot, newSlot } from "./open-terminals.js";
+import { sleep } from "./wait.js";
 import type { EnvCommandPriority, PairedEnvWorktreeEntry, RemoteCliResult, RemoteExecDiag, RepoOptionView } from "./types.js";
 
 /** Everything that OwlGate remembers about one paired host while the plugin runs. No other module keeps state by the name of a host. */
 export const SYNC_TERMINAL_IDLE_MS = 5 * 60_000;
+/** Protects against a senseless wait. */
+const MAX_LIMIT_MS = 10 * 60_000;
 
 /** The folder in which OwlGate opens its terminals on the host, and the projects around it. */
 export interface PersistedEnvWorktree {
@@ -25,8 +28,8 @@ export class PairedHost {
   session: { readonly scope: string; readonly expiry: NodeJS.Timeout } | null = null;
   /** Set when the CLI there can keep a status process open. `identity` is the host that said so. */
   sessionSupport: { readonly identity: string; retryAt: number } | null = null;
-  /** Orca takes no more lines for this host before this time. */
-  limitedUntilMs = 0;
+  /** Orca takes no more commands for this host before this time. */
+  private limitedUntilMs = 0;
   /** The epoch in which tabs of an earlier run were last looked for. */
   sweptEpoch: number | null = null;
   workspace: PersistedEnvWorktree | null = null;
@@ -45,6 +48,16 @@ export class PairedHost {
   enqueue<T>(work: () => Promise<T>, priority: EnvCommandPriority, isReadOnly: boolean): Promise<T> {
     if (!isReadOnly) this.reads.clear();
     return this.commands.add(work, priority);
+  }
+
+  limitFor(waitMs: number): void { this.limitedUntilMs = Date.now() + Math.min(waitMs, MAX_LIMIT_MS); }
+  /** The limit counts for the host, so another terminal or another way to ask does not get around it. False when it ends too late. */
+  async waitForLimit(deadline: number): Promise<boolean> {
+    const waitMs = this.limitedUntilMs - Date.now();
+    if (waitMs <= 0) return true;
+    if (waitMs >= deadline - Date.now()) return false;
+    await sleep(waitMs);
+    return Date.now() < deadline;
   }
 
   /** Closes the command terminal after a time without use, but never under a running command. */

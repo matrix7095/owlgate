@@ -10,10 +10,10 @@ const ABSENT = { status: "absent" } as const;
 const broken = (reason: string) => ({ status: "broken", reason }) as const;
 const segmentsOf = (path: string): string[] => path.split("/").filter(Boolean);
 
-/** Null when Git does not know the path. BUG(port): a Git call that fails also gives null, so a policy that cannot be read counts as none. */
+/** Null when the commit has no such path. */
 function readRow(repoRoot: string, ref: string, path: string): TreeRow | "unreadable" | null {
   let raw: string;
-  try { raw = runGitRaw(repoRoot, ["ls-tree", "-z", ref, "--", path]); } catch { return null; }
+  try { raw = runGitRaw(repoRoot, ["ls-tree", "-z", ref, "--", path]); } catch { return "unreadable"; }
   return raw ? parseTreeZ(raw)[0] ?? "unreadable" : null;
 }
 

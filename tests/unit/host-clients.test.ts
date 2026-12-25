@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApiTerminalDriver } from "../../src/apps/plugin/hosts/host-api-terminal.js";
 import { activateSyncTerminals, currentEpoch } from "../../src/apps/plugin/hosts/lifetime.js";
-import { hostApiTerminal } from "../../src/apps/plugin/hosts/open-terminals.js";
+import { cliTerminal, hostApiTerminal } from "../../src/apps/plugin/hosts/open-terminals.js";
 import { PairedAccess, type RemoteHostOps } from "../../src/apps/plugin/hosts/paired/access.js";
 import { readPairedSnapshot } from "../../src/apps/plugin/hosts/paired/snapshot.js";
 import { pairedHost, SYNC_TERMINAL_IDLE_MS } from "../../src/apps/plugin/hosts/paired-host.js";
 import { RunMeter, runInTerminal } from "../../src/apps/plugin/hosts/terminal-run.js";
 import type { HostApiBridge } from "../../src/apps/plugin/hosts/types.js";
-import { runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
+import { listModelsViaOrca } from "../../src/apps/plugin/hosts/models.js";
+import { cliShell } from "../../src/apps/plugin/hosts/remote-shell.js";
+import { runBatchConfigPathOnPairedEnv, runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
 import { resolvePairedEnvViaHostApi } from "../../src/apps/plugin/hosts/workspaces.js";
 import { PANEL_STATUS_ARGS } from "../../src/kernel/panel-status.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
@@ -116,6 +118,51 @@ describe("clients for paired hosts", () => {
       expect(linesAt.at(-1)).toBeGreaterThanOrEqual(15_000);
       expect(runJson).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    it.each(["status", "paths", "models"] as const)("does not send %s through the command line before a limit of 90 seconds ends", async (kind) => {
+      const name = `limit-cli-${kind}`, startMs = Date.now(), waits = [50, 50, 90_000], linesAt: number[] = [], createdAt: number[] = [];
+      const hostApi: HostApiBridge = { has: (method) => method !== "project.list", call: async (method) => {
+        if (method === "workspace.list") return { workspaces: [{ id: "w1", repoId: "r1", name: "r", isMainWorktree: true, path: "/r", hostId: "id-1", platform: "linux" }] };
+        if (method === "terminal.create") return { terminalId: `t${linesAt.length}` };
+        if (method !== "terminal.sendText") return { lines: [] };
+        linesAt.push(Date.now() - startMs);
+        throw Object.assign(new Error("rate_limited"), { code: "rate_limited", retryAfterMs: waits.shift() ?? 50 });
+      } };
+      const runJson = async (_bin: string, args: readonly string[]) => {
+        if (args[0] === "terminal" && args[1] === "create") createdAt.push(Date.now() - startMs);
+        return args[0] === "worktree" ? { ok: true, result: { worktrees: [{ id: "w1", path: "/r", repoId: "r1", isMainWorktree: true, platform: "linux" }] } } : { ok: false, error: "no" };
+      };
+      pairedHost(name).workspace = { selector: "id:w1", isWindows: false, repos: [], worktrees: [], stamp: null };
+      const options = { hostApi, envId: "id-1", runJson, orcaBin: "orca", timeoutMs: 12_000 };
+      const ask = () => (kind === "status" ? runCliOnPairedEnv(name, ["status", "--json"], options) : kind === "paths" ? runBatchConfigPathOnPairedEnv(name, ["/r"], options) : listModelsViaOrca(name, "orca", runJson, { hostApi, envId: "id-1" }));
+      const first = ask();
+      await vi.advanceTimersByTimeAsync(55_000);
+      await first;
+      expect([linesAt.length, createdAt.length]).toEqual([3, 0]);
+      const second = ask();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await second;
+      expect([linesAt.length, createdAt.length]).toEqual([3, 0]);
+      await vi.advanceTimersByTimeAsync(6_000);
+      const third = ask();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await third;
+      expect(Math.min(...linesAt.slice(3), ...createdAt)).toBeGreaterThanOrEqual(90_000);
+    });
+
+    it.each([["terminal_read_failed", 1], ["terminal_handle_stale", 0]])("closes an open tab that cannot be read (%s)", async (error, closes) => {
+      const host = pairedHost(`unread-${error}`), calls: string[] = [], runJson = async (_bin: string, args: readonly string[]) => {
+        calls.push(args.slice(0, 2).join(" ") + (args.includes("t-open") ? " t-open" : ""));
+        return { ok: false, error: { code: error, message: error, data: { effectsApplied: false } } };
+      };
+      host.sync.cli = cliTerminal(host.name, "t-open", "id:w1", false, "orca", runJson);
+      const shell = cliShell(host, { selector: "id:w1", isWindows: false, repos: [], worktrees: [], stamp: null }, { orcaBin: "orca", runJson, startEpoch: currentEpoch(), sweepOrphans: false });
+      const running = shell.run({ title: "t", create: "owlgate status", isDone: () => true }, { timeoutMs: 1_000, pollIntervalMs: 50 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await running;
+      expect(calls.filter((call) => call === "terminal close t-open")).toHaveLength(closes);
+      expect(host.sync.cli).toBeNull();
     });
 
     it("is closed after a time without use, but not under a running command", async () => {

@@ -361,7 +361,7 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
             "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [] }),
             "v1.openFile": (p: unknown) => {
               openCalls.push(p as { worktreePath?: string; file?: string });
-              return { ok: true };
+              return { ok: false, message: "No workspace for this file" };
             },
             "v1.rubrics.createTemplate": (p: unknown) => {
               const req = p as { repoRoot?: string; slug?: string };
@@ -404,6 +404,7 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
           expect(openBtn).toBeDefined();
           h.press(openBtn);
           await flush();
+          expect(collectText(h.render(`f1:${cfg.label}:open-failed`))).toContain("No workspace for this file");
 
           const newBtn = findNodes(
             tree,
