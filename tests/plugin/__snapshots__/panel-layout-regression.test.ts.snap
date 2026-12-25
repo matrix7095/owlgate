@@ -21,7 +21,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Row
         Row
           Button[variant="ghost"] "← 时间线"
-          Text[weight="semibold"] "设置"
+          Text[weight="medium"] "设置"
         Row
       Tabs[label="设置"]
         Tab[label="策略"]
@@ -43,12 +43,12 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
               Row
                 Box
-                  Text[muted truncate] "按顺序选第一个可用的"
+                  Text[muted] "按顺序选第一个可用的"
                 Box
                   Select[label="Reviewer 跨家族策略"]
               Stack
                 Row
-                  Text[muted weight="semibold"] "1"
+                  Text[muted weight="regular"] "1"
                   Box
                     List[label="Reviewer 候选 1"]
                       ListItem
@@ -60,7 +60,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                               Box
                                 Stack
                                   Row
-                                    Text[weight="semibold" truncate] "GPT-6.2-Astra"
+                                    Text[weight="medium" truncate] "GPT-6.2-Astra"
                                     Badge[tone="neutral"] "首选"
                                   Text[muted truncate] "Codex · high"
                   Box
@@ -83,7 +83,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                               Box
                                 Stack
                                   Row
-                                    Text[weight="semibold" truncate] "Claude Opus 5.5"
+                                    Text[weight="medium" truncate] "Claude Opus 5.5"
                                   Text[muted truncate] "Claude · high"
                   Box
                     Row
@@ -101,12 +101,12 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Text[muted] "继承全局"
               Row
                 Box
-                  Text[muted truncate] "按顺序选第一个可用的"
+                  Text[muted] "按顺序选第一个可用的"
                 Box
                   Select[label="Oracle 跨家族策略"]
               Stack
                 Row
-                  Text[muted weight="semibold"] "1"
+                  Text[muted weight="regular"] "1"
                   Box
                     List[label="Oracle 候选 1"]
                       ListItem
@@ -118,7 +118,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                               Box
                                 Stack
                                   Row
-                                    Text[weight="semibold" truncate] "Claude Opus 5.5"
+                                    Text[weight="medium" truncate] "Claude Opus 5.5"
                                     Badge[tone="neutral"] "首选"
                                   Text[muted truncate] "Claude · xhigh"
                   Box
@@ -141,7 +141,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                               Box
                                 Stack
                                   Row
-                                    Text[weight="semibold" truncate] "GPT-6.2-Astra"
+                                    Text[weight="medium" truncate] "GPT-6.2-Astra"
                                   Text[muted truncate] "Codex · xhigh"
                   Box
                     Row
@@ -335,7 +335,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
       Row
         Row
           Button[variant="ghost"] "← Timeline"
-          Text[weight="semibold"] "Settings"
+          Text[weight="medium"] "Settings"
         Row
       Tabs[label="Settings"]
         Tab[label="Policy"]
@@ -393,10 +393,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                       Row
                         Box
                           Image[src="assets/icons/claude.png"]
-                        Text[weight="medium"] "Claude"
+                        Text "Claude"
                       Row
-                        Box[background="success" border="success" radius="full"]
-                          Text[tone="success" weight="medium"] "Ready"
+                        Text[tone="success"] "Ready"
                         Button[variant="ghost"] "Remove"
                     Text[muted] "Skill is managed by another tool. OwlGate leaves it unchanged."
                   Stack
@@ -404,10 +403,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                       Row
                         Box
                           Image[src="assets/icons/openai-light.png"]
-                        Text[weight="medium"] "Codex"
+                        Text "Codex"
                       Row
-                        Box[background="warning" border="warning" radius="full"]
-                          Text[tone="warning" weight="medium"] "Needs trust"
+                        Text[tone="warning"] "Needs trust"
                         Button[variant="ghost"] "Remove"
                     Text[muted] "Run /hooks in Codex to trust the OwlGate hook"
                   Stack
@@ -415,28 +413,24 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                       Row
                         Box
                           Image[src="assets/icons/opencode-light.png"]
-                        Text[weight="medium"] "OpenCode"
+                        Text "OpenCode"
                       Row
-                        Box[background="muted" border radius="full"]
-                          Text[tone="neutral" weight="medium"] "Not installed"
+                        Text[tone="neutral"] "Not installed"
                         Button[variant="ghost"] "Install"
                   Stack
                     Row
                       Row
                         Box
                           Image[src="assets/icons/pi-light.png"]
-                        Text[weight="medium"] "Pi"
+                        Text "Pi"
                       Row
-                        Box[background="warning" border="warning" radius="full"]
-                          Text[tone="warning" weight="medium"] "Skill missing"
+                        Text[tone="warning"] "Skill missing"
                         Button[variant="ghost"] "Repair"
             Box[background="card" border radius="md"]
               Row
-                Row
-                  Text[weight="medium"] "Worktree status badge"
-                  IconButton[variant="ghost" label="Worktree status badge help"]
                 Box
-                  Switch[checked label="On"]
+                  Switch[checked label="Worktree status badge"]
+                IconButton[variant="ghost" label="Worktree status badge help"]
             Collapsible[title="Version"]
               Stack
                 Row
@@ -540,36 +534,31 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Stack
           Stack
             Stack
-              Row
-                Box
-                  Row
-                    Box
-                      Text[weight="semibold" truncate] "Local"
-                    Box
-                      Text[muted truncate] "2 project(s) · 3 worktree(s)"
-                Box
+              Stack
+                Text[weight="semibold"] "Projects: 2 · Worktrees: 3"
+                Row
                   Badge[tone="danger"] "1 human"
+                  Row
+                    Spinner[label="1 running"]
+                    Text[tone="neutral" weight="semibold"] "1 running"
+                  Text[tone="success"] "1 passed"
+                Text[muted] "Worktrees updated today"
               Row
                 Box
                   Stack
                     Text[muted] "Time"
-                    Text[weight="semibold" truncate] "36m58s"
+                    Text[weight="medium"] "36m58s"
                 Box
                   Stack
                     Text[muted] "Tokens"
-                    Text[weight="semibold" truncate] "18.1M tok"
+                    Text[weight="medium"] "18.1M tok"
                 Box
                   Stack
                     Text[muted] "Issues"
                     Row
                       Box
-                        Text[weight="semibold"] "3 left ·"
-                      Box
-                        Text[tone="success" weight="semibold" truncate] "3 fixed"
-            Row
-              Text[muted] "1 running"
-              Text[muted] "·"
-              Text[tone="success" weight="medium"] "1 passed"
+                        Text[weight="medium"] "3 left ·"
+                      Text[tone="success" weight="medium"] "3 fixed"
             Separator
             Stack
               Text[weight="semibold"] "Waiting for you"
@@ -659,34 +648,31 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Stack
           Stack
             Stack
-              Row
-                Box
-                  Row
-                    Box
-                      Text[weight="semibold" truncate] "owlgate"
-                    Box
-                      Text[muted truncate] "2 个 worktree · 今天"
-                Box
+              Stack
+                Text[weight="semibold"] "owlgate"
+                Row
+                  Text[muted] "2 个 worktree"
                   Row
                     Spinner[label="1 进行中"]
                     Text[tone="neutral" weight="semibold"] "1 进行中"
+                  Text[tone="success"] "1 已放行"
+                Text[muted] "今日更新的 worktree"
               Row
                 Box
                   Stack
                     Text[muted] "耗时"
-                    Text[weight="semibold" truncate] "27m58s"
+                    Text[weight="medium"] "27m58s"
                 Box
                   Stack
                     Text[muted] "消耗"
-                    Text[weight="semibold" truncate] "15.0M tok"
+                    Text[weight="medium"] "15.0M tok"
                 Box
                   Stack
                     Text[muted] "问题"
                     Row
                       Box
-                        Text[weight="semibold"] "剩 2 ·"
-                      Box
-                        Text[tone="success" weight="semibold" truncate] "修 3"
+                        Text[weight="medium"] "剩 2 ·"
+                      Text[tone="success" weight="medium"] "已修复 3"
             Separator
             List[label="项目 owlgate"]
               ListItem[current]
@@ -698,10 +684,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Box
                           Text[weight="semibold" truncate] "ratfish"
                         Badge[tone="accent"] "当前"
-                        Box
-                          Text[muted truncate] "fix/panel-host-cache"
                     Box
                       Text[muted] "刚刚"
+                  Text[muted truncate] "fix/panel-host-cache"
                   Row
                     Row
                       Spinner[label="进行中"]
@@ -714,7 +699,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                     Box[background="card" border radius="full"]
                       Text[tone="neutral" weight="medium"] "R1 拦 3"
                     Text[tone="success" weight="medium"] "方案 批准"
-                  Text[muted truncate] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
+                  Text[muted] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
               ListItem
                 Stack
                   Row
@@ -723,28 +708,27 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Text[tone="success"] "●"
                         Box
                           Text[weight="semibold" truncate] "amphipod"
-                        Box
-                          Text[muted truncate] "feat/opencode-guidance"
                     Box
                       Text[muted] "8分钟前"
+                  Text[muted truncate] "feat/opencode-guidance"
                   Row
                     Text[tone="success" weight="semibold"] "放行"
                     Text[muted] "·"
                     Text[tone="success" weight="medium"] "R3"
-                  Text[muted truncate] "14m09s · 7.4M tok · 修 2"
+                  Text[muted] "14m09s · 7.4M tok · 修 2"
             Separator
             Collapsible[title="近 30 天审查"]
               Stack
                 Box[columns=3]
                   Stack
                     Text[muted] "完成审查"
-                    Text[weight="semibold" truncate] "20"
+                    Text[weight="medium"] "20"
                   Stack
                     Text[muted] "首轮通过"
-                    Text[weight="semibold" truncate] "14 / 20"
+                    Text[weight="medium"] "14 / 20"
                   Stack
                     Text[muted] "平均轮数"
-                    Text[weight="semibold" truncate] "1.4"
+                    Text[weight="medium"] "1.4"
                 Row
                   Text[muted] "单轮耗时中位数"
                   Text[weight="medium"] "46s"
@@ -815,34 +799,31 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Stack
           Stack
             Stack
-              Row
-                Box
-                  Row
-                    Box
-                      Text[weight="semibold" truncate] "ratfish"
-                    Box
-                      Text[muted truncate] "fix/panel-host-cache"
-                Box
-                  Row
-                    Spinner[label="进行中"]
-                    Text[tone="neutral" weight="semibold"] "进行中"
+              Stack
+                Row
+                  Box
+                    Text[weight="semibold" truncate] "ratfish"
+                  Box
+                    Row
+                      Spinner[label="进行中"]
+                      Text[tone="neutral" weight="semibold"] "进行中"
+                Text[muted truncate] "fix/panel-host-cache"
               Row
                 Box
                   Stack
                     Text[muted] "耗时"
-                    Text[weight="semibold" truncate] "13m49s"
+                    Text[weight="medium"] "13m49s"
                 Box
                   Stack
                     Text[muted] "消耗"
-                    Text[weight="semibold" truncate] "7.6M tok"
+                    Text[weight="medium"] "7.6M tok"
                 Box
                   Stack
                     Text[muted] "问题"
                     Row
                       Box
-                        Text[weight="semibold"] "剩 2 ·"
-                      Box
-                        Text[tone="success" weight="semibold" truncate] "修 1"
+                        Text[weight="medium"] "剩 2 ·"
+                      Text[tone="success" weight="medium"] "已修复 1"
               Row
                 Text[muted] "改动"
                 Text[muted] "未提交 · 12 个文件 ·"
@@ -883,7 +864,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="semibold"] "▸ 审查 R2"
+                            Text[weight="medium"] "▸ 审查 R2"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
@@ -900,7 +881,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="semibold"] "▸ 审查 R1"
+                            Text[weight="medium"] "▸ 审查 R1"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
@@ -917,7 +898,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                         Row
                           Text[tone="success"] "●"
                           Box
-                            Text[weight="semibold"] "▸ 方案"
+                            Text[weight="medium"] "▸ 方案"
                           Box
                             Text[muted truncate] "Claude · opus-5-5"
                       Box
@@ -965,13 +946,12 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Stack
           Stack
             Stack
-              Row
-                Box
-                  Row
-                    Box
-                      Text[weight="semibold" truncate] "rorqual"
-                Box
-                  Text[muted] "No runs"
+              Stack
+                Row
+                  Box
+                    Text[weight="semibold" truncate] "rorqual"
+                  Box
+                    Text[muted] "No runs"
             Separator
             Stack
               Text[weight="semibold"] "No reviews yet"

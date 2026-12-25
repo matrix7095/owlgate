@@ -221,6 +221,21 @@ async function shoot(shots, trees) {
         height = Math.min(4000, height + overflow);
       }
       out.set(shot.file, await tab.locator("#root").screenshot({ animations: "disabled", caret: "hide" }));
+      // A wider desktop font can clip short names even when the default screenshot matches.
+      // Stress the same tree after capture so the platform font never enters the baselines.
+      if (shot.width === NARROW_WIDTH && /^(timeline_(host|project|worktree)|settings_policy)(_en)?$/.test(shot.tree)) {
+        const clipped = await tab.evaluate(async () => {
+          const root = document.documentElement;
+          root.style.setProperty("--app-font-family", "monospace, 'Noto Sans SC'");
+          root.style.fontSize = "18px";
+          await document.fonts.ready;
+          const important = /^(ratfish|amphipod|owlgate|Local|.*blockers left.*|GPT-6\.2-Astra|Claude Opus 5\.5|\d+ fixed|已修复 \d+|\d+ left ·|剩 \d+ ·)$/;
+          return [...document.querySelectorAll("#root [data-size]")].filter((node) =>
+            important.test(node.textContent.trim()) && node.scrollWidth > node.clientWidth + 1
+          ).map((node) => node.textContent);
+        });
+        if (clipped.length) throw new Error(`${shot.file}: clipped at 360px with larger monospace text: ${clipped.join(", ")}`);
+      }
       await context.close();
     }
   } finally { await browser.close(); server.close(); }
@@ -253,6 +268,7 @@ ${rows.filter((r) => r.status !== "same").map((r) => `<h2>${r.file} — ${r.stat
 <div class="row"><figure><figcaption>committed</figcaption>${img(r.status === "new" ? null : `before/${r.file}`)}</figure>
 <figure><figcaption>this change</figcaption>${img(`actual/${r.file}`)}</figure>
 <figure><figcaption>difference (red = changed)</figcaption>${img(r.diff ? `diff/${r.file}` : null)}</figure></div>`).join("")}`;
+  mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, "index.html"), html);
 }
 

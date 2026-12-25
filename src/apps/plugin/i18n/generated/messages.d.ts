@@ -535,7 +535,6 @@ export declare const m: {
   readonly settings_tab_policy_dirty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_tab_system: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly settings_title_dirty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_unset_ok: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_unset_undo: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_unset_undone: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -700,8 +699,12 @@ export declare const m: {
   readonly timeline_count_blocked: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_error: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_human: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_count_idle: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_passed: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_running: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_count_skipped: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_count_stopped: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_count_unconfirmed: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_diff_branch: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_diff_clean: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_diff_files: (params: { readonly files: string | number; readonly scope: string | number }, opts?: I18nOptions) => string;
@@ -812,6 +815,7 @@ export declare const m: {
   readonly timeline_totals_tokens: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_trigger_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ungrouped: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_updated_today: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_waiting_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_why_copied: (params: { readonly cmd: string | number }, opts?: I18nOptions) => string;
   readonly timeline_why_label: (params?: Record<string, never>, opts?: I18nOptions) => string;

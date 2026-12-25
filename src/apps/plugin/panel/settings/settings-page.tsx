@@ -15,7 +15,7 @@ export function SettingsPage({ view, canAccent, isSyncing }: { readonly view: Se
       <SplitRow>
         <HRow>
           <Button variant="ghost" size="xs" onPress={() => openTab("timeline")}>{m.settings_back_timeline({}, lo)}</Button>
-          <Text size="sm" weight="semibold">{isDirty ? m.settings_title_dirty({}, lo) : m.settings_title({}, lo)}</Text>
+          <Text size="sm" weight="medium">{m.settings_title({}, lo)}</Text>
         </HRow>
         <HRow>
           {isSyncing ? <StatusPill tone="neutral" label={m.common_syncing({}, lo)} /> : null}

@@ -42,13 +42,14 @@ function agentNote(agent: GuidanceAgentStatus, locale: SupportedLocale): string 
 
 function AgentRow({ agent, view: { locale, isDark }, disabled }: { readonly agent: GuidanceAgentStatus; readonly view: HostView; readonly disabled: boolean }) {
   const lo = { locale }, { id, name, state, supported } = agent, note = agentNote(agent, locale);
+  const badge = agentBadge(agent, locale);
   const change = (action: "install" | "uninstall", label: string) => <Btn disabled={disabled} onPress={() => void changeGuidance(action, id)}>{label}</Btn>;
   return (
-    <Stack gap="none">
-      <SplitRow>
-        <HRow><BrandIcon src={modelIconPath(id, "", isDark)} /><Text size="sm" weight="medium">{name}</Text></HRow>
+    <Stack gap="xs">
+      <SplitRow wrap>
+        <HRow><BrandIcon src={modelIconPath(id, "", isDark)} /><Text size="sm">{name}</Text></HRow>
         <HRow>
-          <StatusPill {...agentBadge(agent, locale)} />
+          <Text size="xs" tone={badge.tone}>{badge.label}</Text>
           {needsSetup(agent) ? change("install", state === "not_installed" ? m.common_install({}, lo) : m.common_repair({}, lo)) : supported && STATES[state].isInstalled ? change("uninstall", m.common_remove({}, lo)) : null}
         </HRow>
       </SplitRow>
@@ -65,7 +66,7 @@ function Agents({ status: { enabled, agents }, view, busy, isLoading }: { readon
         <Btn v={agents.some(needsSetup) ? "solid" : "outline"} disabled={cannotChange} onPress={() => void changeGuidance("install")}>{busy === "guidance-install-all" ? m.common_installing({}, lo) : m.guidance_install_all({}, lo)}</Btn>
         <Btn disabled={cannotChange} onPress={() => void changeGuidance("uninstall")}>{busy === "guidance-uninstall-all" ? m.guidance_removing({}, lo) : m.guidance_remove_all({}, lo)}</Btn>
       </Row>
-      {agents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : <Stack gap="xs">{agents.map((agent) => <AgentRow key={agent.id} agent={agent} view={view} disabled={disabled} />)}</Stack>}
+      {agents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : <Stack gap="sm">{agents.map((agent) => <AgentRow key={agent.id} agent={agent} view={view} disabled={disabled} />)}</Stack>}
     </Stack>
   );
 }

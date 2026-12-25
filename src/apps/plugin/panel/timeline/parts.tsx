@@ -11,15 +11,13 @@ import { Grow, HRow, NoShrink, RelTime, Segmented, SplitRow, StateIndicator } fr
 import type { TimelineContext } from "./context.js";
 
 export const ScopeHeader = ({ title, subtitle, right }: { readonly title: string; readonly subtitle: string; readonly right: OrcaNode }) => (
-  <SplitRow>
-    <Grow>
-      <HRow gap="sm">
-        <Box maxWidth="65%" minWidth={0} shrink><Text size="md" weight="semibold" truncate>{title}</Text></Box>
-        {subtitle ? <Grow><Text size="xs" muted truncate>{subtitle}</Text></Grow> : null}
-      </HRow>
-    </Grow>
-    <NoShrink>{right}</NoShrink>
-  </SplitRow>
+  <Stack gap="none">
+    <SplitRow>
+      <Grow><Text size="sm" weight="semibold" truncate>{title}</Text></Grow>
+      <NoShrink>{right}</NoShrink>
+    </SplitRow>
+    {subtitle ? <Text size="xs" muted truncate>{subtitle}</Text> : null}
+  </Stack>
 );
 
 interface TotalsProps { readonly totals: PipelineTotals; readonly state?: PipelineGroupState; readonly findings?: readonly FindingView[]; readonly steps?: readonly PipelineStepView[]; readonly locale: SupportedLocale }
@@ -27,25 +25,25 @@ function IssueCount({ totals, state, findings, steps, locale }: TotalsProps) {
   const lo = { locale }, { open, resolved, blockers, advisories } = resolveBlockerCounts(totals, findings, steps);
   if (open > 0 && resolved > 0) {
     return (
-      <HRow>
-        <NoShrink><Text size="sm" weight="semibold">{m.timeline_totals_issues_left_sep({ count: open }, lo)}</Text></NoShrink>
-        <Grow><Text size="sm" weight="semibold" tone="success" truncate>{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text></Grow>
+      <HRow wrap>
+        <NoShrink><Text size="xs" weight="medium">{m.timeline_totals_issues_left_sep({ count: open }, lo)}</Text></NoShrink>
+        <Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>
       </HRow>
     );
   }
-  if (open > 0) return <Text size="sm" weight="semibold" truncate>{m.timeline_totals_issues_left({ count: open }, lo)}</Text>;
-  if (blockers > 0) return <Text size="sm" weight="semibold" tone="success" truncate>{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>;
+  if (open > 0) return <Text size="xs" weight="medium">{m.timeline_totals_issues_left({ count: open }, lo)}</Text>;
+  if (blockers > 0) return <Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>;
   if (advisories > 0) {
     return (
-      <HRow>
-        <NoShrink><Text size="sm" weight="semibold" tone="success">{m.timeline_totals_issues_clean({}, lo)}</Text></NoShrink>
-        <Grow><Text size="xs" muted truncate>{m.timeline_totals_issues_tips({ count: advisories }, lo)}</Text></Grow>
+      <HRow wrap>
+        <NoShrink><Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_clean({}, lo)}</Text></NoShrink>
+        <Text size="xs" muted>{m.timeline_totals_issues_tips({ count: advisories }, lo)}</Text>
       </HRow>
     );
   }
-  return state === "pass" ? <Text size="sm" weight="semibold" tone="success" truncate>{m.common_none({}, lo)}</Text> : <Text size="sm" weight="semibold">—</Text>;
+  return state === "pass" ? <Text size="xs" weight="medium" tone="success">{m.common_none({}, lo)}</Text> : <Text size="xs" weight="medium">—</Text>;
 }
-export const Figure = ({ label, value }: { readonly label: string; readonly value: string }) => <Stack gap="none"><Text size="xs" muted>{label}</Text><Text size="sm" weight="semibold" truncate>{value}</Text></Stack>;
+export const Figure = ({ label, value }: { readonly label: string; readonly value: string }) => <Stack gap="none"><Text size="xs" muted>{label}</Text><Text size="xs" weight="medium">{value}</Text></Stack>;
 export const TotalsGrid = (props: TotalsProps) => {
   const { totals: { durationMs, tokens }, locale } = props, lo = { locale };
   return (
@@ -57,30 +55,51 @@ export const TotalsGrid = (props: TotalsProps) => {
   );
 };
 
-export type StateCounts = Readonly<Record<"human" | "error" | "unconfirmed" | "running" | "blocked" | "pass" | "skipped" | "stopped", number>>;
-function kindOf(pipeline: WorktreePipelineView): keyof StateCounts | null {
+type StateKey = keyof typeof countLabels;
+function kindOf(pipeline: WorktreePipelineView): StateKey {
   const { state, steps } = pipeline, attention = classifyPipelineAttention(pipeline);
-  if (attention === "human" || attention === "error") return attention;
-  if (state === "running") return unconfirmedActivity(steps) ? "unconfirmed" : "running";
+  if (attention) return attention;
+  if (state === "running" && unconfirmedActivity(steps)) return "unconfirmed";
   if (state === "pass") return steps[0]?.verdict === "skipped" ? "skipped" : steps[0] && isStopped(steps[0]) ? "stopped" : "pass";
-  return state === "blocked" ? "blocked" : null;
+  return state;
 }
-export function countStates(pipelines: readonly WorktreePipelineView[]): StateCounts {
-  const counts = { human: 0, error: 0, unconfirmed: 0, running: 0, blocked: 0, pass: 0, skipped: 0, stopped: 0 };
-  for (const kind of pipelines.map(kindOf)) if (kind) counts[kind] += 1;
-  return counts;
+
+const countLabels = {
+  human: m.timeline_count_human, error: m.timeline_count_error, unconfirmed: m.timeline_count_unconfirmed,
+  running: m.timeline_count_running, blocked: m.timeline_count_blocked, pass: m.timeline_count_passed,
+  skipped: m.timeline_count_skipped, stopped: m.timeline_count_stopped, idle: m.timeline_count_idle,
+};
+
+/** One category per worktree, most urgent first. Only unanimous results get an unqualified verdict. */
+export function groupStates(items: readonly WorktreePipelineView[], locale: SupportedLocale) {
+  const counts: Record<StateKey, number> = { human: 0, error: 0, unconfirmed: 0, running: 0, blocked: 0, pass: 0, skipped: 0, stopped: 0, idle: 0 };
+  for (const item of items) counts[kindOf(item)]++;
+  const lo = { locale }, whole: Partial<Record<StateKey, typeof m.status_idle>> = { pass: m.timeline_all_pass, skipped: m.status_skipped, stopped: m.status_not_worth, idle: m.status_idle };
+  return (Object.keys(countLabels) as StateKey[]).filter((key) => counts[key]).map((key) => {
+    const single = counts[key] === items.length ? whole[key] : undefined;
+    return { key, label: single ? single({}, lo) : countLabels[key]({ count: counts[key] }, lo) };
+  });
 }
-/** The most urgent state of a group. */
-export function HeadlineBadge({ t: { locale, isCurrent }, items }: { readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[] }) {
-  const lo = { locale }, { human, error, unconfirmed, running, blocked, pass, skipped, stopped } = countStates(items);
-  if (human > 0) return <Badge tone="danger">{m.timeline_count_human({ count: human }, lo)}</Badge>;
-  if (error > 0) return <Badge tone="danger">{m.timeline_count_error({ count: error }, lo)}</Badge>;
-  if (unconfirmed > 0) return <StateIndicator tone="neutral" label={m.status_unconfirmed({}, lo)} />;
-  if (running > 0) return <StateIndicator running={isCurrent} tone="neutral" label={m.timeline_count_running({ count: running }, lo)} />;
-  if (blocked > 0) return <Text size="xs" tone="neutral" weight="semibold">{m.timeline_count_blocked({ count: blocked }, lo)}</Text>;
-  if (pass > 0) return <Text size="xs" tone="success" weight="semibold">{m.status_pass({}, lo)}</Text>;
-  if (skipped > 0) return <Text size="xs" tone="warning" weight="semibold">{m.status_skipped({}, lo)}</Text>;
-  return <Text size="xs" muted>{stopped > 0 ? m.status_not_worth({}, lo) : m.status_idle({}, lo)}</Text>;
+
+export function GroupHeader({ t: { locale, isCurrent }, items, title, subtitle }: {
+  readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[]; readonly title: string; readonly subtitle?: string;
+}) {
+  const states = groupStates(items, locale);
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold">{title}</Text>
+      <HRow wrap gap="sm">
+        {subtitle ? <Text size="xs" muted>{subtitle}</Text> : null}
+        {states.length === 0 ? <Text size="xs" muted>{m.status_idle({}, { locale })}</Text> : null}
+        {states.map(({ key, label }) => {
+          if (key === "human" || key === "error") return <Badge key={key} tone="danger">{label}</Badge>;
+          if (key === "running") return <StateIndicator key={key} running={isCurrent} tone="neutral" label={label} />;
+          return <Text key={key} size="xs" tone={key === "pass" ? "success" : key === "skipped" ? "warning" : "neutral"}>{label}</Text>;
+        })}
+      </HRow>
+      <Text size="xs" muted>{m.timeline_updated_today({}, { locale })}</Text>
+    </Stack>
+  );
 }
 export function AttentionFilter({ t: { locale, attentionOnly, actions }, items }: { readonly t: TimelineContext; readonly items: readonly WorktreePipelineView[] }) {
   const count = items.filter(needsAttention).length;
