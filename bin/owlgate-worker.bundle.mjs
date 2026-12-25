@@ -8669,7 +8669,7 @@ function readRow(repoRoot, ref, path) {
   try {
     raw = runGitRaw(repoRoot, ["ls-tree", "-z", ref, "--", path]);
   } catch {
-    return null;
+    return "unreadable";
   }
   return raw ? parseTreeZ(raw)[0] ?? "unreadable" : null;
 }
@@ -11492,7 +11492,7 @@ var CommandQueue = class {
 };
 
 // src/apps/plugin/hosts/paired-host.ts
-var SYNC_TERMINAL_IDLE_MS = 5 * 6e4, PairedHost = class {
+var SYNC_TERMINAL_IDLE_MS = 5 * 6e4, MAX_LIMIT_MS = 10 * 6e4, PairedHost = class {
   constructor(name) {
     this.name = name;
   }
@@ -11506,7 +11506,7 @@ var SYNC_TERMINAL_IDLE_MS = 5 * 6e4, PairedHost = class {
   session = null;
   /** Set when the CLI there can keep a status process open. `identity` is the host that said so. */
   sessionSupport = null;
-  /** Orca takes no more lines for this host before this time. */
+  /** Orca takes no more commands for this host before this time. */
   limitedUntilMs = 0;
   /** The epoch in which tabs of an earlier run were last looked for. */
   sweptEpoch = null;
@@ -11522,6 +11522,17 @@ var SYNC_TERMINAL_IDLE_MS = 5 * 6e4, PairedHost = class {
   idleTimer;
   enqueue(work, priority, isReadOnly) {
     return isReadOnly || this.reads.clear(), this.commands.add(work, priority);
+  }
+  limitFor(waitMs) {
+    this.limitedUntilMs = Date.now() + Math.min(waitMs, MAX_LIMIT_MS);
+  }
+  get isLimited() {
+    return Date.now() < this.limitedUntilMs;
+  }
+  /** The limit counts for the host, so another terminal or another way to ask does not get around it. False when it ends too late. */
+  async waitForLimit(deadline) {
+    let waitMs = this.limitedUntilMs - Date.now();
+    return waitMs <= 0 ? !0 : waitMs >= deadline - Date.now() ? !1 : (await sleep(waitMs), Date.now() < deadline);
   }
   /** Closes the command terminal after a time without use, but never under a running command. */
   keepSyncOpen() {
@@ -12144,7 +12155,7 @@ var CliTerminalDriver = class {
   }
   async send(id) {
     let { name } = this.route.host, terminal = this.current;
-    if (this.isLate()) return this.late();
+    if (!await this.mayStart()) return this.late();
     let wasSent = !1;
     try {
       terminal.cursor ??= await this.findEnd(id);
@@ -12160,7 +12171,7 @@ var CliTerminalDriver = class {
     } catch (err) {
       this.slot.cli = null;
       let timedOut = isExecTimeoutError(err);
-      return wasSent && !isConfirmedHandleGoneError(err) ? (this.close(terminal), failure(`Failed to send command to reused terminal on ${name}: ${extractExecErrorDetail(err)}`, { timedOut })) : timedOut && this.isLate() ? this.late() : "retry";
+      return wasSent && !isConfirmedHandleGoneError(err) ? (this.close(terminal), failure(`Failed to send command to reused terminal on ${name}: ${extractExecErrorDetail(err)}`, { timedOut })) : (isConfirmedHandleGoneError(err) || this.close(terminal), timedOut && this.isLate() ? this.late() : "retry");
     }
   }
   /** Where the output of the next command begins, when the last read did not tell. */
@@ -12188,7 +12199,7 @@ var CliTerminalDriver = class {
     throw new OrcaCallError(extractExecErrorDetail(reply.error ?? `terminal ${operation} failed`), { stdout: JSON.stringify(reply), stderr: "", killed: !1, code: null, signal: null });
   }
   async create() {
-    if (this.isLate()) return this.late();
+    if (!await this.mayStart()) return this.late();
     let { host, workspace, reuse } = this.route, startedMs = Date.now();
     this.meter.spawns += 1;
     try {
@@ -12237,6 +12248,10 @@ var CliTerminalDriver = class {
   close(terminal) {
     this.slot.cli === terminal && (this.slot.cli = null), this.meter.spawns += 1, closeTerminal(terminal);
   }
+  async mayStart() {
+    let { host, startEpoch } = this.route;
+    return !this.isLate() && await host.waitForLimit(Math.min(Date.now() + STEP_MS, this.limits.deadlineMs ?? 1 / 0)) && !isOver(startEpoch);
+  }
   isLate() {
     return this.limits.deadlineMs !== void 0 && Date.now() >= this.limits.deadlineMs;
   }
@@ -12250,7 +12265,7 @@ var CliTerminalDriver = class {
 
 // src/apps/plugin/hosts/host-api-terminal.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var STEP_MS2 = 12e3, MIN_STEP_MS2 = 50, MIN_READ_MS2 = 1e3, MAX_LINES2 = 2e3, MAX_SENDS = 3, MAX_TIMEOUTS_IN_A_ROW2 = 2, MAX_LIMIT_MS = 6e4, MIN_RECREATE_MS = 4e3, MAX_KEPT_LINES = 1800, withoutSendText = /* @__PURE__ */ new WeakSet(), canSendText = (hostApi) => !withoutSendText.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"), HostApiTerminalDriver = class {
+var STEP_MS2 = 12e3, MIN_STEP_MS2 = 50, MIN_READ_MS2 = 1e3, MAX_LINES2 = 2e3, MAX_SENDS = 3, MAX_TIMEOUTS_IN_A_ROW2 = 2, MIN_RECREATE_MS = 4e3, MAX_KEPT_LINES = 1800, withoutSendText = /* @__PURE__ */ new WeakSet(), canSendText = (hostApi) => !withoutSendText.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"), HostApiTerminalDriver = class {
   constructor(route, command, limits, meter) {
     this.route = route;
     this.command = command;
@@ -12299,20 +12314,15 @@ var STEP_MS2 = 12e3, MIN_STEP_MS2 = 50, MIN_READ_MS2 = 1e3, MAX_LINES2 = 2e3, MA
   async trySend(terminalId, text4) {
     let { host, hostApi, startEpoch } = this.route, deadline = Date.now() + this.stepMs();
     for (let attempt = 1; ; attempt += 1) {
-      if (!await this.waitForLimit(deadline)) return "late";
+      if (!await host.waitForLimit(Math.min(deadline, Date.now() + this.remainingMs())) || isOver(startEpoch)) return "late";
       try {
         let reply = await withCallTimeout(callHost(hostApi, "terminal.sendText", { terminalId, text: text4, enter: !0 }), deadline - Date.now(), "terminal.sendText"), accepted = reply?.accepted;
         return typeof accepted == "boolean" ? accepted : null;
       } catch (err) {
         let waitMs = extractRateLimitRetryAfterMs(err);
-        if (waitMs !== null && (host.limitedUntilMs = Date.now() + Math.min(waitMs, MAX_LIMIT_MS)), waitMs === null || attempt >= MAX_SENDS || isOver(startEpoch)) throw err;
+        if (waitMs !== null && host.limitFor(waitMs), waitMs === null || attempt >= MAX_SENDS || isOver(startEpoch)) throw err;
       }
     }
-  }
-  /** The limit counts for the host, so another terminal or another way to ask does not get around it. False when it ends too late. */
-  async waitForLimit(deadline) {
-    let waitMs = this.route.host.limitedUntilMs - Date.now();
-    return waitMs <= 0 ? !0 : waitMs >= deadline - Date.now() ? !1 : (await sleep(waitMs), Date.now() < deadline && !isOver(this.route.startEpoch));
   }
   limited() {
     return failure("Host API terminal.sendText timed out while Orca limited the calls.", { timedOut: !0 });
@@ -12334,7 +12344,7 @@ var STEP_MS2 = 12e3, MIN_STEP_MS2 = 50, MIN_READ_MS2 = 1e3, MAX_LINES2 = 2e3, MA
   async open(params) {
     let { host, hostApi, workspaceId, isWindows, isReadOnly } = this.route, startedMs = Date.now();
     if (this.isLate()) return failure(`Host API terminal.create timed out on ${host.name}.`, { timedOut: !0 });
-    if (!await this.waitForLimit(Date.now() + this.stepMs())) return this.limited();
+    if (!await host.waitForLimit(Date.now() + Math.min(this.limits.createTimeoutMs ?? STEP_MS2, this.remainingMs())) || isOver(this.route.startEpoch)) return this.limited();
     let toTerminal = (reply) => {
       let id = typeof reply?.terminalId == "string" ? reply.terminalId.trim() : "";
       return id ? hostApiTerminal(hostApi, id, workspaceId, isWindows) : null;
@@ -12345,8 +12355,8 @@ var STEP_MS2 = 12e3, MIN_STEP_MS2 = 50, MIN_READ_MS2 = 1e3, MAX_LINES2 = 2e3, MA
         return terminal && markInUse(terminal), terminal;
       })()), this.current ? { ok: !0, id: this.current.id } : (invalidateHostApiWorkspaceCache(), failure("Host API terminal.create did not return terminalId.", { fallback: isReadOnly }));
     } catch (err) {
-      let timedOut = isCallTimeout(err);
-      return timedOut && creating2.then((late) => {
+      let timedOut = isCallTimeout(err), waitMs = extractRateLimitRetryAfterMs(err);
+      return waitMs !== null && host.limitFor(waitMs), timedOut && creating2.then((late) => {
         let terminal = toTerminal(late);
         terminal && closeTerminal(terminal);
       }, () => {
@@ -12937,7 +12947,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
   let startEpoch = currentEpoch();
   if (environment && isTransportOff()) return { models: [] };
   let probed = environment ? await probeViaHostApi(environment, startEpoch, context) ?? await probeViaCli(environment, startEpoch, orcaBin, runJson) : null;
-  return probed || (isOver(startEpoch) ? { models: [] } : askEachAgent(environment, orcaBin, runJson));
+  return probed || (environment && pairedHost(environment).isLimited ? toCatalog([], [formatModelCatalogWarning("orca", "Orca limits the commands for this host. Try again later.")]) : isOver(startEpoch) ? { models: [] } : askEachAgent(environment, orcaBin, runJson));
 }
 async function probeViaHostApi(envName, startEpoch, { hostApi, envId, runtimeId }) {
   let found = hostApi ? await resolvePairedEnvViaHostApi(hostApi, envName, envId, void 0, { runtimeId }) : null;
@@ -13545,7 +13555,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.2.9", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.2.10", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -17752,7 +17762,7 @@ var REPLY_MS = 85e3, MAX_HOSTS_AT_START = 8, CliUpdater = class {
       return read().then((snap2) => board.post(snap2)).catch(() => {
       }), { ok, message };
     let snap = await read();
-    isAuto && (isPreserved || isCliOutdated(snap.cliVersion)) ? updates.fail(hostId, isPreserved ? "SHIM-PRESERVED" : `unmanaged CLI shadowed (v${snap.cliVersion})`, { unmanaged: !0 }) : updates.succeed(hostId);
+    isAuto && (isPreserved || isCliOutdated(snap.cliVersion)) ? updates.fail(hostId, isPreserved ? "SHIM-PRESERVED" : `unmanaged CLI shadowed (v${snap.cliVersion})`, { unmanaged: !0 }) : updates.succeed(hostId), updates.setInstalling(hostId, !1);
     let snapshot = snap.dataStale ? board.describe(snap) : board.commit(snap);
     return (!isAuto || session.activeHost === hostId) && board.post(snapshot), { ok, message, snapshot };
   }
