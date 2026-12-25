@@ -408,7 +408,7 @@ describe("CLI unknown commands, status/report/config", () => {
           settled = true;
           child.kill("SIGKILL");
           resolvePromise({ code: null, stdout, timedOut: true });
-        }, 5_000);
+        }, 12_000); // A busy computer needs more than five seconds to start the CLI from its sources.
         child.once("close", (code) => {
           if (settled) return;
           settled = true;

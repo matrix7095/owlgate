@@ -304,7 +304,7 @@ describe("status bar delegation display & live expiry resolution", () => {
         makePipe("/repo/c", "human", "error"),
       ],
     });
-    const out = deriveStatusBarUpdate(badRefSnap, null, "zh-CN", Date.parse("2026-12-14T06:00:00.000Z"));
+    const out = deriveStatusBarUpdate(badRefSnap, null, "zh-CN", Date.parse("2026-12-25T12:00:00+08:00"));
     expect(out.text).toBe("OwlGate · 1 件等你");
     expect(out.tooltip).toContain("门禁：1 进行中 · 1 需人工 · 1 出错");
     expect(out.tooltip).toContain("点击切换侧边栏");

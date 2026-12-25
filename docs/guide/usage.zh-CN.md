@@ -170,7 +170,7 @@ owlgate why HEAD
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id>` | 审阅托管决定。运行 `owlgate decide-review --help` 查看操作。 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
-| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口，只提醒未审查的提交，退出码为 0 |
+| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口，只提醒未审查的提交，退出码为 0；已通过的提交推送到 `origin` 后自动补发状态 |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
 | `owlgate guidance install\|uninstall\|on\|off\|status` | 为各 Agent 安装 OwlGate skill 和不拦截操作的会话提醒（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |

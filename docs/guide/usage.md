@@ -170,7 +170,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id>` | Review a delegated choice. See `owlgate decide-review --help` for actions. |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
-| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint. Reminds about unreviewed refs and exits 0 |
+| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint. Reminds about unreviewed refs and exits 0. A reviewed commit pushed to `origin` gets its missing status afterwards |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
 | `owlgate guidance install\|uninstall\|on\|off\|status` | Set up the OwlGate skill and non-blocking session reminders per agent (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |

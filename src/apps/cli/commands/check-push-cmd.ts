@@ -1,7 +1,9 @@
 import { resolveHeadSha } from "../../../adapters/git/index.js";
+import { findPushedReview } from "../../../usecases/push/after-push.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../../usecases/push/gate.js";
-import { readPushTargets } from "../../../usecases/push/targets.js";
+import { readPushTargets, type PushTarget } from "../../../usecases/push/targets.js";
 import { tryResolveRepoRoot } from "../../../usecases/repo.js";
+import { checkGateInitiationWithDb } from "../../../usecases/start-guard.js";
 import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
@@ -9,7 +11,7 @@ import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
 interface PushReminder { readonly code: string; readonly message: string; readonly ref?: string; readonly headSha?: string; readonly nextCommand: string }
 
-/** `owlgate check-push`, which the pre-push hook calls. It reminds and never stops the push. */
+/** `owlgate check-push`, which the pre-push hook calls. It reminds and never stops the push. A reviewed commit gets its status once the push is through. */
 export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
   const root = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   if (!root.ok) return errorOutput("check-push", "NOT_A_GIT_REPO", root.message, 2, "git status");
@@ -18,8 +20,10 @@ export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): Comma
 
   const lines = new Set<string>(), reminders: PushReminder[] = [];
   let shown: ReviewGateResult | undefined;
+  const judged: JudgedTarget[] = [];
   for (const { ref, ...target } of targets) {
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...target });
+    judged.push({ target: { ...target, ...(ref ? { ref } : {}) }, gate });
     if (gate.notifyBody) lines.add(gate.notifyBody);
     // The result is about the first commit that needs a reminder, or else about the last one.
     if (reminders.length === 0) shown = gate;
@@ -28,12 +32,23 @@ export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): Comma
     reminders.push({ ...reminder, ...(ref ? { ref } : {}) });
     lines.add(ref && reminder.code !== "POLICY_CONFIG_ERROR" ? `${reminder.message} (${ref})` : reminder.message);
   }
+  publishLater(ctx, repoRoot, judged, args);
   const warnings = [...lines], { reason, headSha, carriedForwardFrom, carriedForwardFromSha, elapsedMs } = shown!;
   const ok = okOutput("check-push", {
     allowed: true, reason, ...(headSha ? { headSha } : {}), ...(carriedForwardFrom ? { carriedForwardFrom, carriedForwardFromSha } : {}), ...(reminders.length > 0 ? { reminders } : {}), elapsedMs,
   }, warnings);
   if (warnings.length === 0) return ok;
   return { ...ok, plainText: `${[...warnings, ...(reminders.length > 0 ? ["owlgate: Reminder only. This check does not stop the push."] : [])].join("\n")}\n` };
+}
+
+interface JudgedTarget { readonly target: PushTarget; readonly gate: ReviewGateResult }
+/** An error here must not stop the push. The status can still be published by hand. */
+function publishLater(ctx: CliRuntimeContext, repoRoot: string, judged: readonly JudgedTarget[], { positionals: [, remote, url] }: ParsedArgs): void {
+  if (!ctx.startAfterPush) return;
+  try {
+    const pushed = judged.map(({ target, gate }) => findPushedReview(repoRoot, target, gate, remote?.trim(), url?.trim())).find((found) => found !== null);
+    if (pushed && checkGateInitiationWithDb(ctx).allowed) ctx.startAfterPush(pushed);
+  } catch {}
 }
 
 function remind(repoRoot: string, { reason, headSha, denyMessage, notifyBody }: ReviewGateResult): PushReminder {

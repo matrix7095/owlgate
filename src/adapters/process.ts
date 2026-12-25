@@ -41,6 +41,11 @@ export function runSyncBytes(file: string, args: readonly string[], options: Run
   return execFileSync(file, [...args], rest);
 }
 
+/** Starts a program that outlives this one. It shares no stream or terminal with the caller, so nobody waits for it and it can ask nobody anything. */
+export function startDetached(file: string, args: readonly string[], options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv }): void {
+  spawn(file, [...args], { ...options, stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
+}
+
 export interface LineSession { readonly send: (line: string) => void; readonly close: () => void }
 
 /** Starts a program that answers line by line, in a process group of its own so that a kill also ends its children. It ends at the deadline or on `close`. */

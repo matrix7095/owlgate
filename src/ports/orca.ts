@@ -179,7 +179,8 @@ export interface OrcaCheckMessagesRequest {
   readonly runId: string;
   readonly terminal?: string;
   readonly peek?: boolean;
-  readonly waitForDone?: { readonly timeoutMs: number; readonly signal: AbortSignal };
+  /** Ends when a worker is done, with only such mail. With `anyType` it ends for any mail and returns the whole unread batch. */
+  readonly waitForDone?: { readonly timeoutMs: number; readonly signal: AbortSignal; readonly anyType?: true };
   readonly environment?: string;
 }
 
