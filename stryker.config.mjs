@@ -2,6 +2,10 @@ export default {
   packageManager: "pnpm",
   plugins: [import.meta.resolve("@stryker-mutator/vitest-runner")],
   testRunner: "vitest",
+  // Directory-changing tests need process.chdir(), which worker threads lack.
+  vitest: { pool: "forks" },
+  // Keep @ts-nocheck out of templates that tests compare verbatim.
+  disableTypeChecks: "src/**/*.ts",
   mutate: [
     "src/kernel/policy.ts",
     "src/kernel/risk.ts",

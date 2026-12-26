@@ -13,6 +13,7 @@ import { filterGeneratedUnifiedDiff } from "../../src/kernel/review-diff.js";
 import { validateReviewerConclusionSemantics } from "../../src/kernel/review-check.js";
 import { extractUnifiedDiffPath } from "../../src/kernel/utils.js";
 import { isPrGovernanceGeneratedFile } from "../../tools/check-pr-governance.js";
+import { sourceRoot } from "../helpers/source-root.js";
 
 describe("Kernel PR 1: correctness, generated-path safety, and delegation/policy performance", () => {
   it("matches gh pr create/merge across -R/--repo/--hostname flags while ignoring non-pr commands", () => {
@@ -52,7 +53,7 @@ describe("Kernel PR 1: correctness, generated-path safety, and delegation/policy
       expect(first).not.toBeNull(); expect(parseUntilMs("10:30", "Pacific/Auckland", baseMs)).not.toBeNull();
       expect(c1).toBeLessThanOrEqual(4); expect(spy.mock.calls.length).toBe(c1);
     } finally { spy.mockRestore(); }
-    const kDir = join(process.cwd(), "src", "kernel");
+    const kDir = join(sourceRoot(), "src", "kernel");
     for (const f of readdirSync(kDir).filter((n) => n.endsWith(".ts"))) expect(readFileSync(join(kDir, f), "utf8").split("\n").length, f).toBeLessThanOrEqual(400);
   });
 
