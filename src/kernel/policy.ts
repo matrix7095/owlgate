@@ -10,7 +10,7 @@ import { formatRiskMatchesCompact, formatRiskMatchesInline, type GlobMatcher, ty
 import { normalizeRepoPath } from "./utils.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
-export { pickModel, pickOracleModel, type AvailableModel, type CrossFamilyMode, type ModelPick, type OraclePickOptions } from "./model-pick.js";
+export { pickModel, pickOracleModel, selectOracleModel, type AvailableModel, type CrossFamilyMode, type ModelPick, type OraclePickOptions } from "./model-pick.js";
 export interface ResolvedCrossFamilyConfig { readonly reviewer: CrossFamilyMode; readonly oracle: CrossFamilyMode; }
 export const DEFAULT_CROSS_FAMILY_CONFIG: ResolvedCrossFamilyConfig = { reviewer: "prefer_cross", oracle: "prefer_cross" };
 export interface ChangedFileStat { readonly path: string; readonly added: number; readonly deleted: number; }

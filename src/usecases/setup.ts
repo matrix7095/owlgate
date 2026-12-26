@@ -8,7 +8,7 @@ import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../ada
 import { resolveV1StateDir } from "../adapters/sqlite/paths.js";
 import type { OwlGatePolicy } from "../contracts/index.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../kernel/orca-handle.js";
-import { pickModel, type ModelPick } from "../kernel/policy.js";
+import { pickModel, selectOracleModel, type ModelPick } from "../kernel/policy.js";
 import { resolveQuotaConfig } from "../kernel/quota.js";
 import type { ForgePort } from "../ports/forge.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "./desk.js";
@@ -78,8 +78,9 @@ function checkPolicy(repoRoot: string, ctx: RuntimeContext, loaded: PolicyLoadRe
 async function checkModels(ctx: RuntimeContext, loaded: PolicyLoadResult): Promise<Finding> {
   const { available, unavailableAgents, cachedFallbackAgents } = await discoverAvailableModelsFromCtx(ctx);
   if (!loaded.ok) return { data: {}, warnings: [] };
-  const { roles } = loaded.policy, quota = resolveQuotaConfig(loaded.policy), pick = (role: "oracle" | "reviewer", effort: "xhigh" | "high") => pickModel(roles[role], available, null, effort, undefined, quota, unavailableAgents);
-  const oracle = pick("oracle", "xhigh"), reviewer = pick("reviewer", "high"), describe = (role: string, p: ModelPick | null) => ({ ...(p?.catalogNote ? { [`${role}CatalogNote`]: p.catalogNote } : {}), ...(p?.quotaNote ? { [`${role}QuotaNote`]: p.quotaNote } : {}) });
+  const { policy } = loaded, selection = selectOracleModel(policy, available, { unavailableAgents });
+  const oracle = selection.ok ? selection.pick : null, reviewer = pickModel(policy.roles.reviewer, available, null, "high", undefined, resolveQuotaConfig(policy), unavailableAgents);
+  const describe = (role: string, p: ModelPick | null) => ({ ...(p?.catalogNote ? { [`${role}CatalogNote`]: p.catalogNote } : {}), ...(p?.quotaNote ? { [`${role}QuotaNote`]: p.quotaNote } : {}) });
   const failed = (agents: Readonly<Record<string, string>>, outcome: string) => Object.entries(agents).map(([agent, reason]) => `Model discovery for ${agent} failed (${reason}); ${outcome}.`);
   return {
     data: { models: {
@@ -87,7 +88,7 @@ async function checkModels(ctx: RuntimeContext, loaded: PolicyLoadResult): Promi
       ...(Object.keys(cachedFallbackAgents).length > 0 ? { cachedFallbackAgents } : {}), ...(Object.keys(unavailableAgents).length > 0 ? { unavailableAgents } : {}),
     } },
     warnings: [
-      ...(oracle ? [] : ["No available model matches `roles.oracle` candidates."]), ...(reviewer ? [] : ["No available model matches `roles.reviewer` candidates."]),
+      ...(selection.ok ? [] : ["No available model matches `roles.oracle` candidates.", selection.notes].filter(Boolean)), ...(reviewer ? [] : ["No available model matches `roles.reviewer` candidates."]),
       ...failed(cachedFallbackAgents, "using cached model catalog"), ...failed(unavailableAgents, "no cached model catalog available"), ...findEffortOverrides(loaded),
     ],
   };

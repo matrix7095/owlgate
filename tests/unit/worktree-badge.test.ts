@@ -893,7 +893,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
         listInstalledAgents: async () => [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
         listModels: async (agent) => agent === "codex"
           ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] }]
-          : [{ agent: "claude", model: "claude-opus-5-5", family: "anthropic", efforts: ["high"] }],
+          : [{ agent: "claude", model: "claude-opus-5-5", family: "anthropic", efforts: ["high", "xhigh"] }],
         workerStart: async (req) => {
           planRound += 1;
           if (planRound === 1) {
