@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { cpus, loadavg, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runLimited, verifyCapacity, withVerifyLock } from "./verify-scheduling.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const NODE = process.execPath;
@@ -141,16 +142,13 @@ function runInherited(args: readonly string[], extraEnv?: Record<string, string>
   });
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   assertNoConcurrentArtifactOverlap([...PHASE1_SUBPROCESS_TASKS, ...PHASE1_INPROCESS_TASKS], BUILD_LANE_TASKS);
   const t0 = Date.now();
-  const [subResults, inProcResults, buildLaneResults] = await Promise.all([
-    Promise.all(PHASE1_SUBPROCESS_TASKS.map(runBuffered)),
-    runChain(PHASE1_INPROCESS_TASKS),
-    runChain(BUILD_LANE_TASKS),
-  ]);
-
-  const allPhase1 = [...subResults, ...inProcResults, ...buildLaneResults];
+  const groups = [...PHASE1_SUBPROCESS_TASKS.map((task) => [task]), PHASE1_INPROCESS_TASKS, BUILD_LANE_TASKS];
+  const limit = Math.min(groups.length, verifyCapacity().workers);
+  console.log(`[verify] Running ${groups.length} check groups with up to ${limit} in parallel.`);
+  const allPhase1 = (await runLimited(groups, limit, runChain)).flat();
   const failed = allPhase1.filter((r) => r.code !== 0);
 
   for (const r of allPhase1) {
@@ -166,19 +164,19 @@ async function main(): Promise<void> {
 
   if (failed.length > 0) {
     console.error(`[verify] Phase 1 failed (${failed.map((f) => f.name).join(", ")}).`);
-    process.exit(1);
+    return 1;
   }
 
-  console.log(`[verify] Phase 1 passed in ${Date.now() - t0}ms; running vitest...`);
+  const { workers, extendTestTimeout } = verifyCapacity();
+  const maxWorkers = process.env.VITEST_MAX_WORKERS || String(workers);
+  console.log(`[verify] Phase 1 passed in ${Date.now() - t0}ms; running vitest (maxWorkers=${maxWorkers})...`);
+  const vitestArgs = [VITEST_BIN, "run", `--maxWorkers=${maxWorkers}`, ...(extendTestTimeout ? ["--testTimeout=45000"] : [])];
   const isolatedTmp = mkdtempSync(join(tmpdir(), "owlgate-verify-tmp-"));
-  const overloaded = (loadavg()[0] ?? 0) > Math.max(2, cpus().length) * 2;
-  const vitestArgs = [VITEST_BIN, "run", ...(overloaded ? ["--maxWorkers=2", "--testTimeout=45000"] : [])];
   try {
-    const testExit = await runInherited(vitestArgs, { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp });
-    process.exit(testExit);
+    return await runInherited(vitestArgs, { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp });
   } finally {
-    rmSync(isolatedTmp, { recursive: true, force: true });
+    rmSync(isolatedTmp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-await main();
+process.exitCode = await withVerifyLock(ROOT, main);

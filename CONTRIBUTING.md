@@ -33,6 +33,10 @@ pnpm install --frozen-lockfile
 pnpm run verify
 ```
 
+On Linux with `flock`, full verification runs in worktrees of the same clone queue automatically. A waiting run starts when the previous one exits. Other platforms and source archives use per-run limits only. Individual Vitest runs can start while a full run is active.
+
+Verification and Vitest default to half the CPUs available to the process, rounded down with a minimum of one. Windows uses at most two workers by default. When the one-minute load average reaches the number of available CPUs, the default drops to one. To limit just the tests, use `VITEST_MAX_WORKERS=1 pnpm run verify` or `pnpm exec vitest run --maxWorkers=1 <test-file>`.
+
 Pull requests are tested on Linux. Windows and macOS run [before a release](docs/guide/maintainer-workflow.md#windows-and-macos-checks). If your change depends on one of them, start the **CI** workflow on your branch from the Actions tab.
 
 Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build script during installation.
