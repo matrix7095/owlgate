@@ -34,13 +34,9 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
   const specs: string[] = [], statuses: string[] = [], starts: OrcaWorkerStartRequest[] = [];
   const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, worker: "succeeded", during: null as (() => void) | null };
   const forge: ForgePort = { kind: "github", setCommitStatus: async (s) => { statuses.push(s.state); return { ok: true }; }, getPullRequest: async () => null };
-  const models = opts.model ? [opts.model] : [
-    { agent: "codex", model: "gpt-6.2-astra", family: "openai" },
-    { agent: "claude", model: "claude-opus-5-5", family: "claude" },
-  ];
   const orca: Partial<OrcaPort> = {
-    listInstalledAgents: async () => models.map(({ agent }) => ({ id: agent, name: agent })),
-    listModels: async (a) => models.filter(({ agent }) => agent === a),
+    listInstalledAgents: async () => opts.model ? [{ id: opts.model.agent, name: opts.model.agent }] : [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
+    listModels: async (a) => [opts.model ?? (a === "claude" ? { agent: a, model: "claude-opus-5-5", family: "claude" } : { agent: a, model: "gpt-6.2-astra", family: "openai" })],
     listAgents: async () => [{ agent: "claude", state: "working" }],
     showTerminal: async (handle) => ({ handle, status: "running" }), closeTerminal: async (handle) => ({ handle, ok: true }),
     workerStart: async (req) => {
