@@ -329,23 +329,27 @@ describe("CLI integration: oracle plan, policy test, doctor, and test hermeticit
 ` });
     try {
       const probes: string[] = [], list = p.ctx.orca.listModels!;
-      const cached = { atMs: Date.now(), models: [{ agent: "codex", model: "other", family: "other" }] };
+      const nowMs = Date.now();
       writeModelCatalogCache(p.box, {
-        codex: cached,
-        opencode: { atMs: cached.atMs, models: [{ agent: "opencode", model: "old", family: "old" }] },
-      }, cached.atMs);
-      p.ctx.orca.listInstalledAgents = async () => ["codex", "pi", "claude", "antigravity"].map((id) => ({ id, name: id }));
+        opencode: { atMs: nowMs, models: [{ agent: "opencode", model: "old", family: "old" }] },
+      }, nowMs);
+      const listInstalledAgents = async () => ["codex", "pi", "claude", "antigravity"].map((id) => ({ id, name: id }));
+      p.ctx.orca.listInstalledAgents = listInstalledAgents;
       let offline = false;
       p.ctx.orca.listModels = async (agent) => {
         probes.push(agent);
         if (offline && agent === "claude") throw new Error("Claude login renewal is due");
+        // Another project finishes discovery while this review is still awaiting Claude.
+        if (agent === "claude") await discoverAvailableModels({ listInstalledAgents, listModels: list }, {
+          stateDir: p.box, probeAgents: new Set(["codex"]), nowMs,
+        });
         return list(agent);
       };
       p.commit({ "src/a.ts": "changed\n" });
       expect((await p.run(["review"])).data).toMatchObject({ verdict: "PASS", agent: "pi", model: "gpt-6.2-astra", crossFamily: true });
       expect(probes.splice(0)).toEqual(["pi", "claude"]);
       const cache = readModelCatalogCache(p.box);
-      expect(cache["codex"]).toEqual(cached);
+      expect(cache["codex"]).toEqual({ atMs: nowMs, models: await list("codex") });
       expect(cache["opencode"]).toBeUndefined();
 
       offline = true;
@@ -357,6 +361,10 @@ describe("CLI integration: oracle plan, policy test, doctor, and test hermeticit
       expect(probes.splice(0)).toEqual(["pi", "claude"]);
       expect((await p.run(["oracle", "plan", p.plan])).data).toMatchObject({ alreadyApproved: true });
       expect(probes).toEqual([]);
+      const retry = await discoverAvailableModels({ listInstalledAgents, listModels: async () => { throw new Error("timeout"); } }, {
+        stateDir: p.box, probeAgents: new Set(["codex"]),
+      });
+      expect(retry.cachedFallbackAgents).toEqual({ codex: "timeout" });
     } finally { for (const clean of cleanup) clean(); }
   });
 

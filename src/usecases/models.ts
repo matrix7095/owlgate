@@ -67,7 +67,7 @@ export async function discoverAvailableModels(orca: CatalogSource, opts: Discove
   const nowMs = opts.nowMs ?? Date.now();
   const [installed, quotas] = await Promise.all([orca.listInstalledAgents(), orca.listRateLimits ? orca.listRateLimits().catch(() => []) : []]);
   const agents = opts.supportedOnly ? installed.filter((a) => isSupportedGateAgent(idOf(a.id))) : installed;
-  const cache = new CatalogCache(opts.stateDir, nowMs), available: AvailableModel[] = [];
+  const available: AvailableModel[] = [];
   const unavailableAgents: Record<string, string> = {}, cachedFallbackAgents: Record<string, string> = {};
   const offer = (models: readonly OrcaModelInfo[], fallbackReason?: string) => {
     for (const { agent, model, family } of models) {
@@ -78,6 +78,8 @@ export async function discoverAvailableModels(orca: CatalogSource, opts: Discove
   const { probeAgents } = opts;
   const probes = probeAgents ? agents.filter(({ id }) => probeAgents.has(idOf(id))) : agents;
   const outcomes = await Promise.all(probes.map(async ({ id }) => ({ agent: id, outcome: await listAgentModels(orca, id) })));
+  // Another project can refresh a skipped agent while these probes are in flight.
+  const cache = new CatalogCache(opts.stateDir, nowMs);
   for (const { agent, outcome } of outcomes) {
     const id = idOf(agent);
     if (outcome.ok) {
