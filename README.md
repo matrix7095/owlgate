@@ -63,7 +63,7 @@ owlgate guidance install
 A fixed version:
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.3.1.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.3.2.tar.gz
 ```
 
 </details>

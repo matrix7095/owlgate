@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.2
+
+### Patch Changes
+
+- 5750ea8: Handle Orca `worker-start` `state: "starting"` receipts as live workers across `review` and `oracle` runs, wait for agent readiness and completion (or stop cleanly on timeout), surface `blockedReason` in progress output, and recognize `workerState: "starting"` while polling.
+- d3fd6d2: Keep each rubric's `enforcement` and `paths` override vs global inheritance intact when clearing project overrides and clicking Undo, and refuse to offer Undo with a pre-click warning when connected to an older CLI that does not report per-field rubric origins.
+
 ## 5.3.1
 
 ### Patch Changes
