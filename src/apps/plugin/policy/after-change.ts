@@ -2,18 +2,20 @@ import { DEFAULT_REVIEW_CONFIG } from "../../../kernel/policy.js";
 import type { PolicyChange } from "../hosts/client.js";
 import { isValidPolicySummary } from "../views/checks.js";
 import type { PolicyFieldSource, PolicyRubricFieldSources, PolicyRubricItemView, PolicySavePatch, PolicySummaryView } from "../views/policy.js";
+import type { ExpectedPolicyVersion } from "./known.js";
 import { parsePolicyObject, repoPolicyPathOf } from "./summary.js";
 
 /** Works out how a policy looks after a change, from the reply of the host, so that it does not have to be read again. */
-export interface PolicyEditKeys { readonly kind: "save" | "unset" | "promote"; readonly keys: readonly string[]; readonly patch?: PolicySavePatch }
+export interface PolicyEditKeys { readonly kind: "save" | "unset" | "promote"; readonly keys: readonly string[]; readonly patch?: PolicySavePatch; readonly expected?: ExpectedPolicyVersion }
 type Sources = Readonly<Record<string, PolicyFieldSource>>;
 type RubricSources = Readonly<Record<string, PolicyRubricFieldSources>>;
 type RubricItems = Readonly<Record<string, PolicyRubricItemView>>;
 const RUBRIC_ITEM_PREFIX = "rubrics.items.";
+const RUBRIC_SUBKEY_RE = /^rubrics\.items\.(.+)\.(enforcement|paths)$/;
 
 const orNull = (text: string | null | undefined): string | null => (text?.trim() ? text : null);
 const withSources = (before: Sources | undefined, keys: readonly string[], sourceOf: (key: string) => PolicyFieldSource): { readonly fieldSources?: Sources } => {
-  const fieldSources = { ...before, ...Object.fromEntries(keys.map((key) => [key, sourceOf(key)])) };
+  const fieldSources = { ...before, ...Object.fromEntries(keys.filter((key) => !RUBRIC_SUBKEY_RE.test(key)).map((key) => [key, sourceOf(key)])) };
   return Object.keys(fieldSources).length > 0 ? { fieldSources } : {};
 };
 export const touchesDelegation = ({ keys }: PolicyEditKeys): boolean => keys.some((key) => key === "delegation" || key.startsWith("delegation."));
@@ -77,10 +79,22 @@ function nextRubricSources(before: RubricSources | undefined, below: RubricSourc
   return next;
 }
 
+function rubricEntrySource(sub: PolicyRubricFieldSources | undefined, fallback: PolicyFieldSource): PolicyFieldSource {
+  if (sub?.enforcement === "repo" || sub?.paths === "repo") return "repo";
+  if (sub?.enforcement === "global" || sub?.paths === "global") return "global";
+  return fallback;
+}
+function syncRubricSubkeyFieldSources(parsed: PolicySummaryView, edit: PolicyEditKeys, rubricFieldSources: RubricSources | undefined, lower: PolicyFieldSource): PolicySummaryView {
+  const subIds = [...new Set(edit.keys.map((key) => RUBRIC_SUBKEY_RE.exec(key)?.[1]).filter((id): id is string => Boolean(id)))];
+  if (subIds.length === 0 || !rubricFieldSources) return rubricFieldSources ? { ...parsed, rubricFieldSources } : parsed;
+  const fieldSources: Record<string, PolicyFieldSource> = { ...parsed.fieldSources };
+  for (const id of subIds) fieldSources[`${RUBRIC_ITEM_PREFIX}${id}`] = rubricEntrySource(rubricFieldSources[id], lower);
+  return { ...parsed, fieldSources, rubricFieldSources };
+}
 function withRubricSources(parsed: PolicySummaryView | null, before: RubricSources | undefined, below: RubricSources | undefined, edit: PolicyEditKeys, scope: "global" | "repo", lower: PolicyFieldSource): PolicySummaryView | null {
   if (!parsed) return null;
   const rubricFieldSources = nextRubricSources(before, below, edit, scope, lower, parsed.rubrics?.items);
-  return rubricFieldSources ? { ...parsed, rubricFieldSources } : parsed;
+  return syncRubricSubkeyFieldSources(parsed, edit, rubricFieldSources, lower);
 }
 
 /** The owner's own policy. */

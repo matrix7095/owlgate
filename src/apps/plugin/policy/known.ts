@@ -10,6 +10,7 @@ import { policyHasRepoOverride, repoPolicyPathOf } from "./summary.js";
 import type { PolicyTests } from "./tests.js";
 
 export interface Parts { readonly policies: PolicyCache; readonly snapshots: SnapshotCache; readonly board: SnapshotBoard; readonly tests: PolicyTests; readonly now: () => number }
+export interface ExpectedPolicyVersion { readonly hash?: string | undefined; readonly path?: string | undefined }
 export interface RepoChange {
   readonly repoRoot: string; readonly policy: PolicySummaryView; /** The global policy changed too. */ readonly isPromoted: boolean;
   /** The policy file that was written. */ readonly file: string | null; /** False when the repository had no file before. */ readonly hadFile: boolean;
@@ -17,6 +18,27 @@ export interface RepoChange {
 
 const fileOf = (repoRoot: string): string => normRepoPathKey(`${repoRoot.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`);
 const isSame = (a: string, b: string): boolean => normRepoPathKey(a) === normRepoPathKey(b);
+const snapTime = (snap: V1PanelSnapshot): number => Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) || 0;
+
+function matchesExpected(policy: PolicySummaryView, expected: ExpectedPolicyVersion | undefined, scope: "global" | "repo"): boolean {
+  if (!expected) return true;
+  if (expected.hash !== undefined) {
+    const actual = policy.hashes ? (policy.hashes[scope] ?? "absent") : undefined;
+    if (actual !== expected.hash) return false;
+  }
+  if (scope === "repo" && expected.path?.trim()) {
+    const actualPath = repoPolicyPathOf(policy);
+    if (!actualPath || !isSame(actualPath, expected.path)) return false;
+  }
+  return true;
+}
+
+interface PolicyCandidate { readonly policy: PolicySummaryView; readonly at: number }
+function pickCandidate(candidates: ReadonlyArray<PolicyCandidate | null | undefined>, expected: ExpectedPolicyVersion | undefined, scope: "global" | "repo"): PolicySummaryView | undefined {
+  const usable = candidates.filter((c): c is PolicyCandidate => Boolean(c && matchesExpected(c.policy, expected, scope)));
+  if (usable.length === 0) return undefined;
+  return usable.reduce((best, cur) => (cur.at > best.at ? cur : best)).policy;
+}
 
 /** Brings all that is remembered about policies in line with a change, so that no view shows the old one again. */
 export class KnownPolicies {
@@ -24,9 +46,17 @@ export class KnownPolicies {
 
   /** The paths under which the same repository can be shown. */
   familyOf(hostId: string, repoRoot: string, repos: readonly RepoOptionView[] = []): readonly string[] { return pathsOfRepo(repoRoot, [...repos, ...this.parts.snapshots.knownRepos(hostId)]); }
-  policyOf(base: V1PanelSnapshot, repoRoot: string): PolicySummaryView | undefined {
-    const { snapshots, policies } = this.parts, { hostId } = base;
-    return base.repoRoot === repoRoot ? base.policy : snapshots.goodRepo(hostId, repoRoot)?.snap.policy ?? policies.get(hostId, repoRoot)?.policy;
+  policyOf(base: V1PanelSnapshot, repoRoot: string, expected?: ExpectedPolicyVersion): PolicySummaryView | undefined {
+    const { snapshots, policies } = this.parts, { hostId } = base, cached = policies.get(hostId, repoRoot), goodRepo = snapshots.goodRepo(hostId, repoRoot), goodHost = snapshots.good(hostId);
+    const fromBase = base.repoRoot && isSame(base.repoRoot, repoRoot) ? { policy: base.policy, at: goodHost?.liveAt ?? snapTime(base) } : null;
+    const fromGoodRepo = goodRepo ? { policy: goodRepo.snap.policy, at: goodRepo.liveAt ?? snapTime(goodRepo.snap) } : null;
+    return pickCandidate([cached && { policy: cached.policy, at: cached.fetchedAtMs }, fromBase, fromGoodRepo], expected, "repo");
+  }
+  globalPolicyOf(base: V1PanelSnapshot, expected?: ExpectedPolicyVersion): PolicySummaryView | undefined {
+    const { snapshots, policies } = this.parts, { hostId } = base, cached = policies.get(hostId, null), goodHost = snapshots.good(hostId);
+    const fromBase = base.globalPolicy ? { policy: base.globalPolicy, at: goodHost?.liveAt ?? snapTime(base) } : null;
+    const fallback = !base.globalPolicy && base.policy.source !== "repo" ? { policy: base.policy, at: snapTime(base) } : null;
+    return pickCandidate([cached && { policy: cached.policy, at: cached.fetchedAtMs }, fromBase, fallback], expected, "global");
   }
 
   /** The other paths of a repository. */

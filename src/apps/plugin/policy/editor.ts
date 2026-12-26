@@ -77,18 +77,19 @@ export class PolicyEditor {
     const change = await (await clients.for(hostId, locale)).savePolicy({ scope, repoRoot, patch, expectHash, expectPath, isScopeImplied });
     log.add({ level: change.ok ? "info" : "error", event: "v1.config.save", hostId, durationMs: now() - startedAt, detail: change.ok ? `saved ${scope} policy` : (change.error ?? "failed") });
     const done = scope === "global" ? m.worker_config_saved_global({}, lo) : envName ? m.worker_config_saved_remote({ envName }, lo) : m.worker_config_saved_local({}, lo);
-    const result = await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch), patch }, { done, failed: m.worker_config_save_failed({}, lo) });
+    const expected = expectHash !== undefined || (scope === "repo" && expectPath) ? { hash: expectHash, path: scope === "repo" ? expectPath : undefined } : undefined;
+    const result = await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch), patch, ...(expected ? { expected } : {}) }, { done, failed: m.worker_config_save_failed({}, lo) });
     return { result, isOk: change.ok, isConflict: change.conflict === true, hash: change.ok ? change.hash?.trim() || null : null, path: change.ok && scope === "repo" ? change.repoPath ?? change.path ?? undefined : undefined };
   }
 
   unset({ keys, expectHash, expectPath, ...request }: UnsetRequest): Promise<V1ActionResult> {
-    const lo = { locale: this.parts.session.localeOf(request) };
-    return this.changeKeys(request, { kind: "unset", keys }, { empty: m.worker_config_unset_empty({}, lo), done: m.settings_unset_ok({}, lo), failed: m.worker_config_unset_failed({}, lo) }, (client, { scope, repoRoot }) =>
+    const lo = { locale: this.parts.session.localeOf(request) }, isRepo = request.scope !== "global", expected = expectHash !== undefined || (isRepo && expectPath) ? { hash: expectHash, path: isRepo ? expectPath : undefined } : undefined;
+    return this.changeKeys(request, { kind: "unset", keys, ...(expected ? { expected } : {}) }, { empty: m.worker_config_unset_empty({}, lo), done: m.settings_unset_ok({}, lo), failed: m.worker_config_unset_failed({}, lo) }, (client, { scope, repoRoot }) =>
       client.unsetPolicy({ scope, repoRoot, keys, expectHash, expectPath: scope === "repo" ? expectPath : undefined }));
   }
   promote({ keys, expectRepoHash, expectGlobalHash, expectRepoPath, ...request }: PromoteRequest): Promise<V1ActionResult> {
-    const lo = { locale: this.parts.session.localeOf(request) };
-    return this.changeKeys({ ...request, scope: "repo" }, { kind: "promote", keys }, { empty: m.worker_config_promote_empty({}, lo), done: m.settings_promoted_ok({}, lo), failed: m.worker_config_promote_failed({}, lo) }, (client, { repoRoot }) =>
+    const lo = { locale: this.parts.session.localeOf(request) }, expected = expectRepoHash !== undefined || expectRepoPath ? { hash: expectRepoHash, path: expectRepoPath } : undefined;
+    return this.changeKeys({ ...request, scope: "repo" }, { kind: "promote", keys, ...(expected ? { expected } : {}) }, { empty: m.worker_config_promote_empty({}, lo), done: m.settings_promoted_ok({}, lo), failed: m.worker_config_promote_failed({}, lo) }, (client, { repoRoot }) =>
       client.promotePolicy({ repoRoot: repoRoot ?? "", keys, expectRepoHash, expectGlobalHash, expectRepoPath }));
   }
   private async changeKeys(request: PolicyRequest, edit: PolicyEditKeys, words: Words & { readonly empty: string }, run: (client: HostClient, target: Target) => Promise<PolicyChange>): Promise<V1ActionResult> {
@@ -131,10 +132,17 @@ export class PolicyEditor {
 
   private computeAfter({ scope, repoRoot }: Target, base: V1PanelSnapshot, change: PolicyChange, edit: PolicyEditKeys): { readonly policy: PolicySummaryView; readonly snapshot: V1PanelSnapshot } | null {
     if (scope === "global") {
-      const policy = globalAfter(base.globalPolicy ?? base.policy, edit, change), shown = policy && (base.policy.source === "repo" ? mergeGlobalIntoRepoPolicy(base.policy, policy) : policy);
+      const before = this.known.globalPolicyOf(base, edit.expected), policy = before ? globalAfter(before, edit, change) : null;
+      const shownRepo = base.repoRoot ? this.known.policyOf(base, base.repoRoot) ?? base.policy : base.policy;
+      const shown = policy && (shownRepo.source === "repo" ? mergeGlobalIntoRepoPolicy(shownRepo, policy) : policy);
       return policy && shown ? { policy, snapshot: this.known.changeGlobal(base, shown, policy) } : null;
     }
-    const before = this.known.policyOf(base, repoRoot), policy = before ? repoAfter(before, base.globalPolicy, repoRoot, edit, change) : null;
+    const before = this.known.policyOf(base, repoRoot, edit.expected);
+    if (!before) return null;
+    const globalExpected = before.hashes ? { hash: before.hashes.global ?? "absent" } : undefined;
+    const below = this.known.globalPolicyOf(base, globalExpected);
+    if (edit.kind === "unset" && base.globalPolicy && globalExpected && !below) return null;
+    const policy = repoAfter(before, below, repoRoot, edit, change);
     return policy ? { policy, snapshot: this.known.changeRepo(base, { repoRoot, policy, isPromoted: edit.kind === "promote", file: changedFile(change, before, repoRoot), hadFile: Boolean(repoPolicyPathOf(before)) }) } : null;
   }
   /** Reads only the policies again. */
