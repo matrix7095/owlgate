@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ import { classifyReceipt, isRecoverableStartUnknown, workerStartResult } from ".
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
-import { pollWorkerUntilDone } from "../../src/usecases/worker/poll.js";
+import { pollWorkerUntilDone, workerFailure } from "../../src/usecases/worker/poll.js";
 
 function initTestRepo(dir: string): string {
   execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
@@ -114,13 +114,12 @@ describe("Orca worker-start state=starting receipt classification", () => {
   it("parses a live OrcaCliPort worker-start state=starting stdout + agent_not_ready stderr response", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-orca-starting-bin-"));
     try {
-      const fakeBin = join(dir, "fake-orca");
+      const fakeEntry = join(dir, "orchestration");
       const specPath = join(dir, "spec.md");
       writeFileSync(specPath, "# test spec\n", "utf8");
       writeFileSync(
-        fakeBin,
-        `#!/usr/bin/env node
-process.stderr.write("warning: agent_not_ready: worker ctx_live_1 is live; its agent isn't ready yet. Don't start this task again.\\n");
+        fakeEntry,
+        `process.stderr.write("warning: agent_not_ready: worker ctx_live_1 is live; its agent isn't ready yet. Don't start this task again.\\n");
 process.stdout.write(JSON.stringify({
   ok: true,
   result: {
@@ -137,9 +136,8 @@ process.exit(0);
 `,
         "utf8",
       );
-      chmodSync(fakeBin, 0o755);
 
-      const port = new OrcaCliPort({ cliBin: fakeBin, defaultCwd: dir });
+      const port = new OrcaCliPort({ cliBin: process.execPath, defaultCwd: dir });
       const res = await port.workerStart({
         specPath,
         agent: "codex",
@@ -213,6 +211,29 @@ describe("pollWorkerUntilDone while worker is starting", () => {
     expect(outcome.kind).toBe("settled");
     expect(outcome.read?.workerState).toBe("succeeded");
     expect(confirmed).toHaveLength(1);
+  });
+
+  it("settles immediately and reports failure when a starting worker transitions to failed", async () => {
+    const reads: OrcaWorkerReadResult[] = [
+      { ok: true, dispatchId: "ctx_fail_1", workerState: "starting", dispatchState: "pending", outcome: "in_progress", attention: [] },
+      { ok: true, dispatchId: "ctx_fail_1", workerState: "failed", dispatchState: "failed", outcome: "failed", attention: [] },
+    ];
+    let idx = 0;
+
+    const outcome = await pollWorkerUntilDone({
+      orca: { workerRead: async () => reads[Math.min(idx++, reads.length - 1)]! } as unknown as OrcaPort,
+      dispatchId: "ctx_fail_1",
+      runId: "run_fail_1",
+      repoRoot: process.cwd(),
+      headSha: "",
+      checkTamper: false,
+      timeoutMs: 5_000,
+      pollIntervalMs: 5,
+    });
+
+    expect(outcome.kind).toBe("settled");
+    expect(idx).toBe(2);
+    expect(outcome.read && workerFailure(outcome.read)).toBe("failed");
   });
 });
 
@@ -293,7 +314,6 @@ describe("End-to-end review and oracle plan flows when worker-start returns stat
       expect(round?.endedAt).toBeTruthy();
       store.close();
 
-      // Re-running review reuses PASS without spawning a second worker.
       const r2 = await runCli(["review", "--json"], { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca, env });
       expect(r2.exitCode).toBe(0);
       expect(startCalls).toHaveLength(1);
