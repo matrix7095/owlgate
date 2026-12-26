@@ -14,7 +14,7 @@ This page takes a person from an installed CLI to the first reviewed commit. Sta
 owlgate init
 ```
 
-`owlgate init` installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`. It reminds about unreviewed commits and never stops a push. With Lefthook, it adds one command to your Lefthook file for you to commit. It creates no policy file: settings come from the global and built-in defaults until you save a repository setting.
+`owlgate init` installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`. It reminds about unreviewed commits and never stops a push. When you push a reviewed commit that is checked out to a branch of `origin`, the hook also publishes `owlgate/review` within a minute. With Lefthook, it adds one command to your Lefthook file for you to commit. It creates no policy file: settings come from the global and built-in defaults until you save a repository setting.
 
 It does not change branch rules. To make reviews mandatory, [require `owlgate/review` on your Git host](./forges.md#reminders-and-optional-enforcement).
 
@@ -51,7 +51,7 @@ Commit your changes so `git status --porcelain` is empty, then run:
 owlgate review
 ```
 
-- **PASS** (exit `0`) records the outcome and attempts to publish success. Check `forgeStatus` in the JSON output if the status is missing on the platform.
+- **PASS** (exit `0`) records the outcome and attempts to publish success. A Git host takes no status for a commit it does not have yet, so push the commit: the `pre-push` hook publishes the status after the push. Check `forgeStatus` in the JSON output if it is still missing, and run `owlgate review --sync-only` on the same commit. The hook does not do this with Lefthook.
 - **BLOCK** (exit `1`) lists findings. Fix the blockers, commit and run `owlgate review` again. The next round checks prior blockers and the incremental diff.
 - **Worktree change** (exit `5`) voids the round. Inspect `git status` and confirm the intended commit before restarting.
 - **Arbitration** can resolve disputes or repeated blocks. Oracle rules on each finding. If all blocking findings are overturned, OwlGate can publish success for the reviewed commit.
