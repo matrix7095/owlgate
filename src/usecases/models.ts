@@ -1,11 +1,13 @@
 import { MODEL_CATALOG_FALLBACK_MAX_AGE_MS, readModelCatalogCache, writeModelCatalogCache, type CachedAgentCatalog } from "../adapters/fs/model-catalog-cache.js";
 import { OrcaCliPort } from "../adapters/orca-cli/index.js";
 import { resolveV1StateDir } from "../adapters/sqlite/paths.js";
+import type { OwlGatePolicy } from "../contracts/index.js";
 import { canFallbackToCachedCatalog, classifyCatalogProbeError, formatCatalogFailureShort } from "../kernel/model-catalog.js";
 import { isSupportedGateAgent } from "../kernel/model-family.js";
 import type { AvailableModel } from "../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots } from "../kernel/quota.js";
 import type { OrcaModelInfo, OrcaModelListOutcome, OrcaPort } from "../ports/orca.js";
+import type { Desk } from "./desk.js";
 import type { RuntimeContext } from "./runtime.js";
 
 /** Which models can review now. A catalog that worked lately stands in for one that fails for a passing reason. */
@@ -16,7 +18,10 @@ export interface ModelDiscoveryResult {
   readonly cachedFallbackAgents: Readonly<Record<string, string>>;
 }
 type CatalogSource = Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listModelsDetailed" | "listRateLimits">;
-interface DiscoveryOptions { readonly stateDir?: string | undefined; readonly nowMs?: number; readonly supportedOnly?: boolean }
+interface DiscoveryOptions {
+  readonly stateDir?: string | undefined; readonly nowMs?: number; readonly supportedOnly?: boolean;
+  readonly probeAgents?: ReadonlySet<string>;
+}
 
 const idOf = (agent: string): string => agent.trim().toLowerCase();
 
@@ -51,11 +56,18 @@ class CatalogCache {
   }
 }
 
+/** Either role can warm the other's fallback catalog before a provider becomes unavailable. */
+export function discoverPolicyModels({ ctx, orca, isFakeOrca }: Desk, roles: OwlGatePolicy["roles"]): Promise<ModelDiscoveryResult> {
+  const candidates = [...roles.reviewer, ...roles.oracle];
+  const probeAgents = new Set(candidates.filter((c) => c.enabled !== false).map((c) => idOf(c.agent)));
+  return discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !isFakeOrca, probeAgents });
+}
+
 export async function discoverAvailableModels(orca: CatalogSource, opts: DiscoveryOptions = {}): Promise<ModelDiscoveryResult> {
   const nowMs = opts.nowMs ?? Date.now();
   const [installed, quotas] = await Promise.all([orca.listInstalledAgents(), orca.listRateLimits ? orca.listRateLimits().catch(() => []) : []]);
   const agents = opts.supportedOnly ? installed.filter((a) => isSupportedGateAgent(idOf(a.id))) : installed;
-  const cache = new CatalogCache(opts.stateDir, nowMs), available: AvailableModel[] = [];
+  const available: AvailableModel[] = [];
   const unavailableAgents: Record<string, string> = {}, cachedFallbackAgents: Record<string, string> = {};
   const offer = (models: readonly OrcaModelInfo[], fallbackReason?: string) => {
     for (const { agent, model, family } of models) {
@@ -63,7 +75,11 @@ export async function discoverAvailableModels(orca: CatalogSource, opts: Discove
       available.push({ agent, model, family, ...(quota ? { quota } : {}), ...(fallbackReason ? { catalogFallbackReason: fallbackReason } : {}) });
     }
   };
-  const outcomes = await Promise.all(agents.map(async ({ id }) => ({ agent: id, outcome: await listAgentModels(orca, id) })));
+  const { probeAgents } = opts;
+  const probes = probeAgents ? agents.filter(({ id }) => probeAgents.has(idOf(id))) : agents;
+  const outcomes = await Promise.all(probes.map(async ({ id }) => ({ agent: id, outcome: await listAgentModels(orca, id) })));
+  // Another project can refresh a skipped agent while these probes are in flight.
+  const cache = new CatalogCache(opts.stateDir, nowMs);
   for (const { agent, outcome } of outcomes) {
     const id = idOf(agent);
     if (outcome.ok) {
