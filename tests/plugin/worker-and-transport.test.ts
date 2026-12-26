@@ -7187,6 +7187,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       mkdirSync(homeFake, { recursive: true });
       const worker = createPluginWorker({
         v1DbPath: dbPath,
+        env: {},
         agentDebounceMs: 10,
         now: () => nowMs,
         remoteOps,
