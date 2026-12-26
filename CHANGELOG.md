@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.3.6
+
+### Patch Changes
+
+- 9fb5206: Use the executable named by `ORCA_CLI_COMMAND` so version checks and CLI calls reach the Orca build that started the session.
+
 ## 5.3.5
 
 ### Patch Changes
