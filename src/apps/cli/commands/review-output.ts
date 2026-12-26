@@ -76,14 +76,18 @@ const NEXT_COMMANDS: Readonly<Record<string, string>> = {
 };
 const ABOUT_ONE_CASE = new Set(["REVIEW_CHANGED", "REVIEW_IN_PROGRESS"]);
 
-export function showReviewRefusal({ code, message, exitCode, details, needsPlainReview }: ReviewRefusal) {
+export function showReviewRefusal({ code, message, exitCode, details, needsPlainReview, needsFreshReview }: ReviewRefusal) {
+  if (needsFreshReview) {
+    const recovery = "Answer in the reviewer terminal. When the reviewer finishes, rerun the original command with the same options, including any --base or --pr. This starts a new review.";
+    return failReview(code, message, exitCode, details, [], [recovery, whyCommand(details?.["caseId"]) ?? "owlgate status"]);
+  }
   const next = needsPlainReview ? "owlgate review" : ABOUT_ONE_CASE.has(code) ? `owlgate why ${String(details?.["caseId"])}` : NEXT_COMMANDS[code];
   return next ? errorOutput("review", code, message, exitCode, next, details) : failReview(code, message, exitCode, details);
 }
 
-export function failReview(code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = []) {
+export function failReview(code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = [], advice = RECOVERY[code]) {
   const inspect = /concurrency slot/i.test(message) ? undefined : whyCommand(details?.["caseId"]);
-  const [recovery, command] = RECOVERY[code] ?? ["Check the repository and the Orca environment.", "owlgate doctor"];
+  const [recovery, command] = advice ?? ["Check the repository and the Orca environment.", "owlgate doctor"];
   return {
     ...errorOutput("review", code, message, exitCode, command, { ...details, recovery, skipCommand: SKIP_ESCAPE_COMMAND }),
     plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines, ...(inspect ? [`Inspect: ${inspect}`] : [])], command && code !== "REVIEWER_QUESTION" ? `Run \`${command}\`. ${recovery}` : recovery),

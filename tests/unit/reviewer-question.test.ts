@@ -10,16 +10,17 @@ afterEach(() => {
   for (const fn of cleanup.splice(0)) fn();
 });
 
-async function question(preexisting = false) {
+async function question(preexisting = false, flags: string[] = []) {
   const p = planProject(cleanup), port = p.ctx.orca;
   p.commit({ "src/b.ts": "b\n" });
   const head = p.commit({ "src/a.ts": "b\n" });
   const releases: string[] = [], checks: string[] = [], closed: string[] = [];
   let file = "", answer = "";
-  const state = { waiting: true, working: false, id: "dispatch_a", success: true, delayUntil: 0 };
+  const state = { waiting: true, working: false, lost: false, id: "dispatch_a", success: true, delayUntil: 0 };
   const read = port.workerRead!;
   port.workerRead = async req => {
     if (p.specs.length > 1 || (!state.waiting && !state.working)) return read(req);
+    if (state.lost) return parseWorkerRead(req.dispatchId, { dispatch: { id: state.id }, projection: { outcome: "in_progress", stage: { dispatch: "dispatched", worker: "lost" } } });
     return parseWorkerRead(req.dispatchId, { dispatch: { id: state.id }, attention: state.waiting ? ["input"] : [], status: { worker: state.waiting ? "waiting" : "running" } });
   };
   port.readInbox = async () => state.waiting ? [{ type: "question", id: "q", body: "Which base?", dispatchId: state.id }] : [];
@@ -27,7 +28,7 @@ async function question(preexisting = false) {
     checks.push(id);
     if (state.delayUntil) vi.setSystemTime(state.delayUntil);
     return confirmedWorkerSuccess({ dispatch: { id: state.id }, projection: {
-      outcome: state.success ? "succeeded" : "failed", stage: { dispatch: "completed", worker: "succeeded" },
+      outcome: state.working ? "in_progress" : state.success ? "succeeded" : "failed", stage: { dispatch: "completed", worker: "succeeded" },
       attention: { requiresAction: state.waiting, categories: state.waiting ? ["input"] : [] },
     } }, id);
   };
@@ -39,8 +40,8 @@ async function question(preexisting = false) {
     answer = readFileSync(file, "utf8");
     if (!preexisting) unlinkSync(file);
   };
-  const first = await p.run(["review"]);
-  expect(first).toMatchObject({ result: "REVIEWER_QUESTION", exit: 3, dispatched: 1, error: { next_command: "owlgate review" } });
+  const first = await p.run(["review", ...flags]);
+  expect(first).toMatchObject({ result: "REVIEWER_QUESTION", exit: 3, dispatched: 1 });
   p.state.during = null;
   const source = () => p.store(s => s.getRound(first.caseId, 1)!);
   const checkpoint = decodeRoundOutcome(source().result)?.questionCheckpoint;
@@ -49,6 +50,7 @@ async function question(preexisting = false) {
 
 it("keeps the question until review checks the original answer and releases just that dispatch", async () => {
   const { p, state, file, answer, head, releases, checks, closed, first, source } = await question();
+  expect(first.error?.next_command).toBe("owlgate review");
   expect(await p.run(["review"])).toMatchObject({ exit: 3, caseId: first.caseId, dispatched: 0 });
   expect(releases).toEqual([]);
   expect((await p.run(["status", "--attention"])).data).toMatchObject({
@@ -57,6 +59,8 @@ it("keeps the question until review checks the original answer and releases just
   state.waiting = false;
   state.working = true;
   writeFileSync(file, answer);
+  expect(await p.run(["review"])).toMatchObject({ exit: 3, caseId: first.caseId, dispatched: 0 });
+  state.lost = true;
   expect(await p.run(["review"])).toMatchObject({ exit: 3, caseId: first.caseId, dispatched: 0 });
   expect(checks).toEqual([]);
   state.working = false;
@@ -70,6 +74,14 @@ it("keeps the question until review checks the original answer and releases just
   expect((await p.run(["status", "--attention"])).data).toMatchObject({ attentionCount: 0 });
   expect((await p.run(["review"])).dispatched).toBe(0);
   expect(releases).toHaveLength(1);
+});
+
+it.each([["--base", "main"], ["--pr", "23"]])("keeps the original %s comparison in retry guidance", async (flag, value) => {
+  const { first, p, checkpoint } = await question(false, [flag, value]);
+  expect(checkpoint).toBeNull();
+  expect(first.error?.next_command).not.toBe("owlgate review");
+  expect(first.error?.details?.["recovery"]).toContain(flag);
+  expect((await p.run(["status", "--attention"])).data).toMatchObject({ worktrees: [{ next: expect.stringContaining(flag) }] });
 });
 
 it("records blockers from the retained reviewer", async () => {

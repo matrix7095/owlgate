@@ -126,7 +126,8 @@ async function recordFailure(owned: OwnedReview, session: Stopped, tab: string |
   await owned.publish(status === "human" ? "pending" : "error", fail.statusText);
   if (session.kind !== "question") await stopReviewer(owned, session, hasEnded, collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds));
   else if (!isOrcaSessionHandle(session.terminalHandle)) await desk.orca.renameTerminal?.(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
-  return refuseReview(fail.code, fail.message, fail.exitCode, { caseId, round, ...fail.details });
+  const refusal = refuseReview(fail.code, fail.message, fail.exitCode, { caseId, round, ...fail.details });
+  return session.kind === "question" && !checkpoint ? { ...refusal, needsFreshReview: true } : refusal;
 }
 
 async function keepReviewerOpen({ desk }: OwnedReview, dispatchId: string): Promise<void> {

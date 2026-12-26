@@ -1,5 +1,5 @@
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
-import { workerFailure } from "../worker/poll.js";
+import { isSettled } from "../worker/poll.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../desk.js";
 import { prepareAssignment } from "./assignment.js";
 import { readReviewBasis, type ReviewDesk, type ReviewRequest, type ReviewBasis } from "./basis.js";
@@ -43,7 +43,6 @@ async function pendingQuestion(desk: ReviewDesk, request: ReviewRequest, basis: 
   const checkpoint = decodeRoundOutcome(source?.result)?.questionCheckpoint, dispatchId = source?.orcaDispatchId;
   if (!dispatchId || !checkpoint || source.headSha !== headSha || Date.now() >= checkpoint.deadlineMs) return null;
   const read = await desk.orca.workerRead({ dispatchId, limit: 1 }).catch(() => null);
-  if (!read?.ok || read.dispatchId !== dispatchId || workerFailure(read) || Date.now() >= checkpoint.deadlineMs) return null;
-  if (!read.attention.includes("input") && read.outcome !== "in_progress" && read.workerState !== "running") return null;
+  if (!read?.ok || read.dispatchId !== dispatchId || isSettled(read) || Date.now() >= checkpoint.deadlineMs) return null;
   return refuseReview("REVIEWER_QUESTION", "The original reviewer has not finished yet.", 3, { caseId, round, dispatchId, runId: source.orcaRunId });
 }

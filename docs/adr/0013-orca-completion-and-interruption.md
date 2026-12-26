@@ -79,7 +79,8 @@ as `ready`. If a `starting` receipt ever provides `dispatchId` without a
 ## Finishing a reviewer question
 
 Answer in the original terminal. Run `owlgate review` as soon as the reviewer
-finishes. Status reads the recorded history and leaves the question visible
+finishes. Keep any original `--base` or `--pr` option. Those comparisons
+require a fresh review. Status reads the recorded history and leaves the question visible
 until a review settles it. An ordinary review that finds the original worker
 still asking or working returns `REVIEWER_QUESTION` again.
 
