@@ -8922,6 +8922,11 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/round-outcome.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+function decodeQuestion(value) {
+  if (!isPlainObject(value)) return null;
+  let { digest: digest2, deadlineMs } = value;
+  return typeof digest2 == "string" && typeof deadlineMs == "number" && Number.isSafeInteger(deadlineMs) ? { digest: digest2, deadlineMs } : null;
+}
 var encodeRoundResult = (result) => JSON.stringify(result), nonEmptyString = (v) => typeof v == "string" && v.trim() ? v.trim() : null, objects = (v) => Array.isArray(v) ? v.filter(isPlainObject) : null, object = (v) => isPlainObject(v) ? v : null;
 function parseStored(raw) {
   if (!raw) return null;
@@ -8967,6 +8972,7 @@ function decodeRoundOutcome(raw) {
     recoveredFrom: nonEmptyString(p.recovered_from),
     attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
     ownerQuestion: decodeOwnerQuestion(p, effectiveResult),
+    questionCheckpoint: attention === "reviewer_question" ? decodeQuestion(p.question_checkpoint) : null,
     interruptedDigest: nonEmptyString(p.interrupted_digest),
     softLanded: p.soft_landed === !0,
     confirmPending,
@@ -11023,6 +11029,8 @@ var parseOrcaInboxMessages = (raw) => rowsOf2(raw).flatMap((m2) => {
   })] : [];
 });
 function parseWorkerRead(dispatchId, result) {
+  let reported = fieldsOf2(result.dispatch).id;
+  if (reported !== void 0 && reported !== dispatchId) return { ok: !1, dispatchId, attention: [] };
   let projection = fieldsOf2(result.projection), stage = fieldsOf2(projection.stage), status = fieldsOf2(result.status), nullable = (v) => v === null ? null : stringOf(v);
   return compact({
     ok: !0,
@@ -13712,7 +13720,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.8", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.9", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
