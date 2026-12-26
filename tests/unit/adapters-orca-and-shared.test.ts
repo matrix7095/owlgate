@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeWorktreePathKey } from "../../src/adapters/fs/path.js";
 import { setPolicyKey } from "../../src/adapters/fs/policy-writer.js";
-import { OrcaCliPort, parseWorktreeAgents, resetOrcaCliBinCache, resolveOrcaCliBin } from "../../src/adapters/orca-cli/index.js";
+import { getOrcaVersion, OrcaCliPort, parseWorktreeAgents, resetOrcaCliBinCache, resolveOrcaCliBin } from "../../src/adapters/orca-cli/index.js";
+import { resolveOrcaExecSpec } from "../../src/adapters/orca-cli/program.js";
 import { normalizeWorktreePath as pluginNormalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { normalizeWorktreePathKey as sharedNormalizeWorktreePathKey } from "../../src/kernel/path-key.js";
 import { compactWorktreePipelines } from "../../src/kernel/pipeline/compact.js";
@@ -13,7 +14,56 @@ import { resolveBlockerCounts } from "../../src/kernel/pipeline/blockers.js";
 const tempDirs: string[] = [];
 afterEach(() => { resetOrcaCliBinCache(); while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true }); });
 
+function writeScript(path: string, js: string): string {
+  writeFileSync(path, `#!${process.execPath}\n${js}\n`, "utf8");
+  chmodSync(path, 0o755);
+  return path;
+}
+
 describe("Orca CLI hardening, file-lock split, and shared path/pipeline parity", () => {
+  it.skipIf(process.platform === "win32")("leaves a bare session command on PATH even with a matching launcher in cwd", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-orca-path-")); tempDirs.push(dir);
+    const cwd = process.cwd(), bin = join(dir, "bin"), launcher = join(dir, "orca-ide");
+    mkdirSync(bin);
+    writeScript(join(bin, "orca-ide"), 'console.log("1.4.323");');
+    const script = writeScript(join(dir, "local.js"), 'console.log("1.4.324");');
+    writeFileSync(launcher, `#!/bin/sh\nunset NODE_OPTIONS\nexec '${process.execPath}' '${script}' "$@"\n`);
+    const env = { PATH: bin, ORCA_CLI_COMMAND: "orca-ide" };
+    try {
+      process.chdir(dir);
+      const command = resolveOrcaCliBin(process.platform, dir, env);
+      expect(resolveOrcaExecSpec(command, ["--version"], env)).toMatchObject({ file: "orca-ide", args: ["--version"] });
+      expect(resolveOrcaExecSpec(launcher, ["--version"], env).file).toBe(process.execPath);
+    } finally { process.chdir(cwd); }
+  });
+
+  it.skipIf(process.platform === "win32")("uses the literal session executable ahead of cached discovery for both version probes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-orca-session-")); tempDirs.push(dir);
+    const versionOnly = (path: string, version: string) => writeScript(path,
+      `if (process.argv.length !== 3 || process.argv[2] !== "--version") process.exit(2); console.log("${version}");`);
+    mkdirSync(join(dir, "cli", "bin"), { recursive: true });
+    const fallback = versionOnly(join(dir, "cli", "bin", "orca"), "1.4.320");
+    versionOnly(join(dir, "orca-ide"), "1.4.323");
+    const absolute = versionOnly(join(dir, "Orca $session ; cli"), "1.4.324");
+    const check = async (command: string | undefined, bin: string, version: string | null) => {
+      vi.stubEnv("ORCA_CLI_COMMAND", command);
+      expect(resolveOrcaCliBin()).toBe(bin);
+      expect(getOrcaVersion()).toBe(version);
+      expect(await new OrcaCliPort().version()).toBe(version);
+    };
+    try {
+      vi.stubEnv("ORCA_USER_DATA_PATH", dir);
+      vi.stubEnv("PATH", dir);
+      await check(undefined, fallback, "1.4.320");
+      await check("orca-ide", "orca-ide", "1.4.323");
+      await check(absolute, absolute, "1.4.324");
+      expect(await new OrcaCliPort({ cliBin: "orca-ide" }).version()).toBe("1.4.323");
+      await check("orca-ide --extra", "orca-ide --extra", null);
+      await check("  ", fallback, "1.4.320");
+      await check(undefined, fallback, "1.4.320");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("keeps normalizeWorktreePathKey in exact parity with plugin normalizeWorktreePath and preserves pipeline re-exports", () => {
     for (const sample of [null, undefined, "", "   ", "/", "///", "/a//b/c/", "C:\\Users\\Dev\\Repo\\", "\\\\?\\C:\\Users\\Dev\\", "\\\\?\\UNC\\Server\\Share\\Dir\\", "D:\\", "\\\\Server\\Share//sub/"]) {
       const expected = pluginNormalizeWorktreePath(sample);
@@ -55,7 +105,7 @@ describe("Orca CLI hardening, file-lock split, and shared path/pipeline parity",
       { agent: "codex", model: null, state: "idle", paneKey: "t:1" },
     ]);
     if (process.platform === "win32") return;
-    const mkScript = (name: string, js: string) => { const p = join(dir, name); writeFileSync(p, `#!${process.execPath}\n${js}\n`, "utf8"); chmodSync(p, 0o755); return p; };
+    const mkScript = (name: string, js: string) => writeScript(join(dir, name), js);
     const epipeRes = await new OrcaCliPort({ cliBin: mkScript("epipe.mjs", "process.exit(2);") }).sendMessage({ to: "t1", type: "message", body: "x".repeat(512_000) });
     expect(epipeRes.ok).toBe(false);
     const killRes = await new OrcaCliPort({ cliBin: mkScript("hang.mjs", 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'), stdinTimeoutMs: 50, killGraceMs: 50 }).sendMessage({ to: "t1", type: "message", body: "hi" });
