@@ -29,6 +29,10 @@ export interface PolicyRubricItemView {
   readonly enforcement?: RubricEnforcement;
   readonly paths?: readonly string[];
 }
+export interface PolicyRubricFieldSources {
+  readonly enforcement?: PolicyFieldSource;
+  readonly paths?: PolicyFieldSource;
+}
 export interface PolicyRubricsView {
   readonly max_tokens_per_stage: number;
   readonly items: Readonly<Record<string, PolicyRubricItemView>>;
@@ -57,6 +61,7 @@ export interface PolicySummaryView {
   readonly source: "repo" | "global" | "default" | "error"; readonly path: string;
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
+  readonly rubricFieldSources?: Readonly<Record<string, PolicyRubricFieldSources>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
   readonly crossFamily: PolicyCrossFamilyView; readonly error?: string;
   readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly rubrics?: PolicyRubricsView; readonly oracle?: { readonly confirm_plans: boolean }; readonly oracleCandidates: readonly PolicyCandidateView[];

@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyPolicyPatch, type PolicyWriteResult, promotePolicyKeys, unsetPolicyKeys } from "../../../adapters/fs/policy-writer.js";
-import { applyPolicyOverlayLayer, loadPolicy, type LoadPolicyOptions, type PolicyLoadResult, resolveDefaultPolicyPath, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "../../../adapters/fs/policy.js";
+import { applyPolicyOverlayLayer, loadPolicy, type LoadPolicyOptions, type PolicyLoadResult, resolveDefaultPolicyPath, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS, type RubricFieldSources } from "../../../adapters/fs/policy.js";
 import { isSameFsPath, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { compact } from "../../../kernel/compact.js";
 import { DEFAULT_REVIEW_CONFIG } from "../../../kernel/policy.js";
@@ -25,7 +25,7 @@ export function loadPolicyFor(repoPath: string | null, options: LoadPolicyOption
 export function rootOrSelf(path: string): string { try { return resolveRepoRoot(path); } catch { return path; } }
 
 export const summarizeLoadedPolicy = (loaded: PolicyLoadResult, locale?: SupportedLocale): PolicySummaryView => (loaded.ok ? {
-  ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale), layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null }, fieldSources: loaded.fieldSources, hashes: loaded.hashes,
+  ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale), layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null }, fieldSources: loaded.fieldSources, rubricFieldSources: loaded.rubricFieldSources, hashes: loaded.hashes,
 } : emptyPolicySummary("error", loaded.path, loaded.error));
 
 export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | null, { env, platform, locale }: Machine = {}): PolicySummaryView {
@@ -54,10 +54,11 @@ export function mergeScopedPolicyOverlays(
   const merged: Fields = base.ok ? { ...structuredClone(base.policy) } : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const named = ["cross_family.reviewer", "cross_family.oracle", "roles.reviewer", "roles.oracle", "rules", ...REVIEW_SCALAR_KEYS.map((key) => `review.${key}`)];
   const fieldSources: Record<string, PolicyFieldSource> = Object.fromEntries(named.map((key) => [key, "default"])), repoFile = repoExists ? repoPath : null;
-  if (globalExists) applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global");
-  if (repoExists) applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo");
+  const rubricFieldSources: Record<string, RubricFieldSources> = base.ok ? structuredClone(base.rubricFieldSources) : {};
+  if (globalExists) applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global", rubricFieldSources);
+  if (repoExists) applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo", rubricFieldSources);
   const source: PolicySource = repoExists ? "repo" : globalExists ? "global" : "default", path = repoFile ?? (globalExists ? globalPath : base.ok ? base.path : "policy/default.yaml");
-  return parsePolicyObject(merged, source, path, { layers: { global: globalExists ? globalPath : null, repo: repoFile }, fieldSources, hashes, locale }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
+  return parsePolicyObject(merged, source, path, { layers: { global: globalExists ? globalPath : null, repo: repoFile }, fieldSources, rubricFieldSources, hashes, locale }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 
 interface Refused { readonly ok: false; readonly conflict?: boolean; readonly conflictKind?: PolicyConflictKind; readonly error: string }

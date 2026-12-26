@@ -77,7 +77,7 @@ export class PolicyEditor {
     const change = await (await clients.for(hostId, locale)).savePolicy({ scope, repoRoot, patch, expectHash, expectPath, isScopeImplied });
     log.add({ level: change.ok ? "info" : "error", event: "v1.config.save", hostId, durationMs: now() - startedAt, detail: change.ok ? `saved ${scope} policy` : (change.error ?? "failed") });
     const done = scope === "global" ? m.worker_config_saved_global({}, lo) : envName ? m.worker_config_saved_remote({ envName }, lo) : m.worker_config_saved_local({}, lo);
-    const result = await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch) }, { done, failed: m.worker_config_save_failed({}, lo) });
+    const result = await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch), patch }, { done, failed: m.worker_config_save_failed({}, lo) });
     return { result, isOk: change.ok, isConflict: change.conflict === true, hash: change.ok ? change.hash?.trim() || null : null, path: change.ok && scope === "repo" ? change.repoPath ?? change.path ?? undefined : undefined };
   }
 

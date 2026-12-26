@@ -5,7 +5,7 @@ import { isPlainObject } from "../../../../kernel/utils.js";
 import { m } from "../../i18n/index.js";
 import { PLUGIN_VERSION } from "../../plugin-version.js";
 import { mergeScopedPolicyOverlays, type PolicyScope } from "../../policy/scoped.js";
-import { cleanPolicyFieldSources, emptyPolicySummary, parsePolicyObject, type PolicyOrigin } from "../../policy/summary.js";
+import { cleanPolicyFieldSources, cleanRubricFieldSources, emptyPolicySummary, parsePolicyObject, type PolicyOrigin } from "../../policy/summary.js";
 import type { PolicyConflictKind, PolicySummaryView, PolicyTestView } from "../../views/policy.js";
 import type { PolicyChange, PolicyPromotion, PolicyTarget } from "../client.js";
 import type { RemoteCliResult } from "../types.js";
@@ -25,7 +25,7 @@ const readHashes = (raw: unknown): PolicyOrigin["hashes"] => (isPlainObject(raw)
 export function readPolicyReply(raw: unknown): PolicySummaryView | null {
   if (!isPlainObject(raw)) return null;
   const file = text(raw["path"]), path = file ?? ".owlgate/policy.yaml", layers = readLayers(raw["layers"]), hashes = readHashes(raw["hashes"]), source = oneOf(raw["source"], ["repo", "global"]) ?? "default";
-  if (raw["ok"] !== false) return parsePolicyObject(raw["policy"], source, path, { layers, fieldSources: cleanPolicyFieldSources(raw["fieldSources"]), hashes });
+  if (raw["ok"] !== false) return parsePolicyObject(raw["policy"], source, path, { layers, fieldSources: cleanPolicyFieldSources(raw["fieldSources"]), rubricFieldSources: cleanRubricFieldSources(raw["rubricFieldSources"]), hashes });
   // The panel must still know that the repository has a policy of its own, or it would offer to make one.
   const repo = layers?.repo ?? (source === "repo" ? file : null);
   return { ...emptyPolicySummary("error", path, text(raw["error"]) ?? "Policy config error"), ...compact({ layers: repo ? { ...layers, repo } : layers, hashes }) };

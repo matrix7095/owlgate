@@ -93,9 +93,9 @@ function showLayer(scope: "global" | "repo", repoRoot: string | null | CommandRe
 function showEffective(repoRoot: string | null, { cwd, env }: CliRuntimeContext): CommandResult {
   const read = readEffectivePolicy(cwd, repoRoot, env);
   if ("error" in read) return refuse("POLICY_CONFIG_ERROR", read.error, `Check ${read.path}`);
-  const { loaded: { source, path, layers, fieldSources, hashes, policy }, redundantRepoKeys, rubricsCatalog, warnings } = read;
+  const { loaded: { source, path, layers, fieldSources, rubricFieldSources, hashes, policy }, redundantRepoKeys, rubricsCatalog, warnings } = read;
   return {
-    ...okOutput("config", { scope: "effective", source, path, layers, fieldSources, hashes, redundantRepoKeys, policy, rubricsCatalog }, warnings),
+    ...okOutput("config", { scope: "effective", source, path, layers, fieldSources, rubricFieldSources, hashes, redundantRepoKeys, policy, rubricsCatalog }, warnings),
     plainText: `# source: ${source} (${path})\n${warningLines(warnings, "# warning")}${stringifyYaml(policy)}`,
   };
 }

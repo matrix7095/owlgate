@@ -246,7 +246,7 @@ function showUnset({ hostId, scopeKey }: Target, before: PolicySummaryView | nul
   }
   if (ok) set(conflictAtom, null);
   if (ok && isOpen) showUnsetDone({ hostId, scopeKey }, policy);
-  set(noticeAtom, ok ? unsetReceipt({ hostId, scopeKey: listed }, message, isOpen && before ? patchToRestore(before, policy, keys) : null) : { tone: "danger", text: error ?? message ?? failedText() });
+  set(noticeAtom, ok ? unsetReceipt({ hostId, scopeKey: listed }, message, isOpen && before ? patchToRestore(before, keys) : null) : { tone: "danger", text: error ?? message ?? failedText() });
 }
 const unsetReceipt = (target: Target, message: string | undefined, patch: PolicySavePatch | null): NoticeView => ({ tone: "success", text: message ?? m.settings_unset_ok({}, { locale: curLocale() }), ...(patch ? { undo: { ...target, patch } } : {}) });
 /** True while the settings that lost their own values are on the screen. */
