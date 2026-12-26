@@ -4,6 +4,7 @@ export default {
   testRunner: "vitest",
   // Directory-changing tests need process.chdir(), which worker threads lack.
   vitest: { pool: "forks" },
+  dryRunTimeoutMinutes: 15,
   // Keep @ts-nocheck out of templates that tests compare verbatim.
   disableTypeChecks: "src/**/*.ts",
   mutate: [
