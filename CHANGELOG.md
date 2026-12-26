@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.3.7
+
+### Patch Changes
+
+- 93bbf66: Review and Oracle now skip model catalog queries for agents with no enabled candidates in either role. Both roles still warm each other's fallback catalogs.
+
 ## 5.3.6
 
 ### Patch Changes
