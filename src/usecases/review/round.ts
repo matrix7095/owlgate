@@ -11,7 +11,7 @@ import { formatWorkerTerminalTitle, reviewTabName } from "../../kernel/worktree-
 import { acquireWorktreeBadge } from "../badge.js";
 import { trackingLine } from "../desk.js";
 import { caseRoundDir } from "../evidence/case-files.js";
-import type { ReviewRecovery } from "../worker/recovery.js";
+import { checkpointQuestion, type ReviewRecovery } from "../worker/recovery.js";
 import { collectTerminalDispatchIds, teardownAndDrainWorker, teardownWorker } from "../worker/release.js";
 import { PAUSED, runWorker, type Answered, type SessionBase, type Stopped, type Unstarted } from "../worker/run.js";
 import type { Assignment } from "./assignment.js";
@@ -33,9 +33,10 @@ export async function askReviewer(owned: OwnedReview, request: ReviewRequest, wo
   const { repoRoot, worktreePath } = desk;
   await acquireWorktreeBadge(owned.store, desk.orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes: Math.max(1, Math.ceil((deadlineMs - Date.now()) / 60_000)) }).catch(() => {});
   await owned.announce("pending", `Reviewing R${round} · ${pick.agent}/${pick.model}`, pick.crossFamily);
-  const session = await startReviewer(owned, request, work, { deadlineMs, title: formatWorkerTerminalTitle("review", round, undefined, tab) });
+  const recovery = recoveryOf(owned, request, work);
+  const session = await startReviewer(owned, recovery, work, { deadlineMs, title: formatWorkerTerminalTitle("review", round, undefined, tab) });
   if (session.ok) return session;
-  return "roundRecord" in session ? recordFailure(owned, session, tab) : abandon(owned, session);
+  return "roundRecord" in session ? recordFailure(owned, session, tab, recovery, deadlineMs) : abandon(owned, session);
 }
 
 /** Two reviews of different repositories can run side by side, so the tab says which one it is. */
@@ -49,8 +50,8 @@ export async function closePreviousReviewer({ desk, basis, claim, store }: Owned
   if (terminalHandle && basis.rework) await teardownWorker(desk.orca, { dispatchIds: collectTerminalDispatchIds(store, basis.rework.caseId, terminalHandle), settled: false });
 }
 
-function startReviewer(owned: OwnedReview, request: ReviewRequest, work: Assignment, { deadlineMs, title }: { readonly deadlineMs: number; readonly title: string }) {
-  const { desk, basis, claim, caseId, round } = owned, { choice, lastRound, loop, step: { action, nextState } } = claim, recovery = recoveryOf(owned, request, work);
+function startReviewer(owned: OwnedReview, recovery: ReviewRecovery | null, work: Assignment, { deadlineMs, title }: { readonly deadlineMs: number; readonly title: string }) {
+  const { desk, basis, claim, caseId, round } = owned, { choice, lastRound, loop, step: { action, nextState } } = claim;
   return runWorker<ReviewerConclusion>({
     orca: desk.orca, store: owned.store, repoRoot: desk.repoRoot, roundDir: caseRoundDir(desk.stateDir, caseId, round), retrySeed: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
     identity: { caseId, round, headSha: basis.headSha, trigger: "manual", ruleIndex: choice.ruleIndex, reason: choice.reason, pick: choice.pick, cliVersion: desk.ctx.cliVersion ?? null, promptHash: work.promptHash, startedAt: basis.startedAt },
@@ -107,11 +108,13 @@ function describeFailure({ basis: { timeoutMinutes, headSha }, claim }: OwnedRev
   }
 }
 
-async function recordFailure(owned: OwnedReview, session: Stopped, tab: string | undefined): Promise<ReviewRefusal> {
+async function recordFailure(owned: OwnedReview, session: Stopped, tab: string | undefined, recovery: ReviewRecovery | null, deadlineMs: number): Promise<ReviewRefusal> {
   const { basis, claim: { timing }, store, caseId, round, desk } = owned, { status, attention, note, ...fail } = describeFailure(owned, session), hasEnded = session.kind === "invalid" || session.kind === "worker_failed";
   timing.enter();
-  const result = encodeRoundResult({ ...(attention ? { attention } : {}), ...storedWarnings(basis.risk), timing_ms: timing.ms, attempts: timing.attempts });
-  const end = { round: { ...session.roundRecord, endedAt: new Date().toISOString(), ...(note ? { reason: note } : {}), result } };
+  const endedAt = new Date().toISOString();
+  const checkpoint = session.kind === "question" && recovery && timing.attempts === 1 && checkpointQuestion(recovery, session.roundRecord, endedAt, deadlineMs);
+  const result = encodeRoundResult({ ...(checkpoint ? { question_checkpoint: checkpoint } : {}), ...(attention ? { attention } : {}), ...storedWarnings(basis.risk), timing_ms: timing.ms, attempts: timing.attempts });
+  const end = { round: { ...session.roundRecord, endedAt, ...(note ? { reason: note } : {}), result } };
   const isOwned = basis.rework && (session.kind === "timeout" || session.kind === "worker_failed") ? owned.giveBack(end) : owned.settle({ status }, end);
   if (!isOwned) {
     await stopReviewer(owned, session, hasEnded);
@@ -123,7 +126,8 @@ async function recordFailure(owned: OwnedReview, session: Stopped, tab: string |
   await owned.publish(status === "human" ? "pending" : "error", fail.statusText);
   if (session.kind !== "question") await stopReviewer(owned, session, hasEnded, collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds));
   else if (!isOrcaSessionHandle(session.terminalHandle)) await desk.orca.renameTerminal?.(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human", tab)).catch(() => {});
-  return refuseReview(fail.code, fail.message, fail.exitCode, { caseId, round, ...fail.details });
+  const refusal = refuseReview(fail.code, fail.message, fail.exitCode, { caseId, round, ...fail.details });
+  return session.kind === "question" && !checkpoint ? { ...refusal, needsFreshReview: true } : refusal;
 }
 
 async function keepReviewerOpen({ desk }: OwnedReview, dispatchId: string): Promise<void> {

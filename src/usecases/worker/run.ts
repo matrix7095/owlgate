@@ -10,7 +10,7 @@ import type { RoundRecord } from "../../ports/store.js";
 import { makeRoundRecord } from "../records.js";
 import { drainOwnedRunInbox, watchCompletion } from "./mail.js";
 import { pollWorkerUntilDone, workerFailure, type PollWorkerInput, type PollWorkerOutcome } from "./poll.js";
-import { pinInterruptedReview, readInterruptedReview, type ReviewRecovery } from "./recovery.js";
+import { pinInterruptedReview, readPriorAnswer, type ReviewRecovery } from "./recovery.js";
 import { inspectWorkerTerminal, resolveProviderSessionIdForRound, waitForTerminalTurnIdle } from "./terminal.js";
 import type { ReviewTiming } from "./timing.js";
 
@@ -84,15 +84,15 @@ export async function runWorker<T>(job: WorkerJob<T>): Promise<WorkerSessionResu
 
 async function recover<T>(job: WorkerJob<T>): Promise<Answered<T> | null> {
   if (!job.recovery) return null;
-  const prior = await readInterruptedReview(job.store, job.orca, job.recovery, { ...job.identity, ...job.identity.pick });
+  const prior = await readPriorAnswer(job.store, job.orca, job.recovery, { ...job.identity, ...job.identity.pick });
   const checked = prior && left(job) > 0 ? job.check(prior.parsed) : null;
   if (!prior || !checked?.ok) return null;
   const { source } = prior;
   job.timing?.enter("validation");
-  job.progress?.(`Revalidating interrupted ${job.recovery.current.kind} ${source.caseId}`);
+  job.progress?.(`Revalidating ${prior.retained ? "answered" : "interrupted"} ${job.recovery.current.kind} ${source.caseId}`);
   return {
     ok: true, recoveredFrom: source.caseId, conclusion: checked.conclusion, sessionId: null, terminalHandle: source.terminalHandle!, dispatchId: source.orcaDispatchId!,
-    ownedDispatchIds: [], runId: undefined, roundRecord: makeRoundRecord({ ...job.identity, ...job.identity.pick, family: source.family }),
+    ownedDispatchIds: prior.retained ? [source.orcaDispatchId!] : [], runId: undefined, roundRecord: makeRoundRecord({ ...job.identity, ...job.identity.pick, family: source.family }),
   };
 }
 
