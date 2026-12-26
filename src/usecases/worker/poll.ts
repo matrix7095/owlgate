@@ -40,6 +40,8 @@ export interface PollWorkerInput {
   readonly onWait?: (elapsedMs: number, remainingMs: number, hint?: string) => void;
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
+  /** A round's budget also covers the work done before polling starts. */
+  readonly deadlineMs?: number;
   /** Minimum gap between full worktree scans; HEAD is still compared on every poll. Defaults to one scan per poll. */
   readonly tamperStatusIntervalMs?: number;
 }
@@ -47,10 +49,11 @@ export interface PollWorkerInput {
 /** Waits until the worker ends, asks or runs out of time. The caller checks the worktree once more before it trusts the answer. */
 export async function pollWorkerUntilDone(input: PollWorkerInput): Promise<PollWorkerOutcome> {
   if (input.timeoutMs <= 0) return { kind: "timeout" };
-  const deadline = Date.now() + input.timeoutMs, isTampered = tamperCheck(input);
-  while (Date.now() <= deadline) {
+  const deadline = input.deadlineMs ?? Date.now() + input.timeoutMs, isTampered = tamperCheck(input);
+  while (Date.now() < deadline) {
     if (isTampered()) return { kind: "tampered" };
     const read = await readWorker(input);
+    if (Date.now() >= deadline) break;
     if (isSettled(read)) return { kind: "settled", read };
     const question = await findQuestion(input, read);
     if (question !== null) return { kind: "question", read, questionBody: question };
