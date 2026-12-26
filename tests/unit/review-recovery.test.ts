@@ -6,7 +6,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { makeCaseRecord, makeRoundRecord } from "../../src/usecases/records.js";
 import { resolveOrcaPort } from "../../src/usecases/runtime.js";
 import { runWorkerSessionLoop } from "../helpers/worker-session.js";
-import { pinInterruptedReview, readInterruptedReview } from "../../src/usecases/worker/recovery.js";
+import { pinInterruptedReview, readPriorAnswer } from "../../src/usecases/worker/recovery.js";
 import { ReviewTiming } from "../../src/usecases/worker/timing.js";
 import { summarizeActivity } from "../../src/usecases/report/activity.js";
 import { buildReviewerSpec } from "../../src/kernel/review-spec.js";
@@ -73,7 +73,7 @@ it("requires an intact pinned result, the same context and a confirmed successfu
     } }, stateDir);
     expect(buildWorkerShowArgs("dispatch")).toEqual(["orchestration", "worker-show", "--environment", "local", "--dispatch", "dispatch", "--full", "--json"]);
     store.beginRunningCase(current);
-    const recover = (input = ctx) => readInterruptedReview(store, orca, input, round);
+    const recover = (input = ctx) => readPriorAnswer(store, orca, input, round);
     expect(await recover()).toBeNull();
     pinInterruptedReview(store, { ...ctx, current: first }, round, "spec");
     expect(store.getCase(first.caseId)?.status).toBe("error");
@@ -88,7 +88,7 @@ it("requires an intact pinned result, the same context and a confirmed successfu
     expect(await recover({ ...ctx, clean: () => false })).toBeNull();
     expect(await recover({ ...ctx, policy: "different" })).toBeNull();
     expect(await recover({ ...ctx, render: () => "changed" })).toBeNull();
-    expect(await readInterruptedReview(store, orca, ctx, { ...round, headSha: "other" })).toBeNull();
+    expect(await readPriorAnswer(store, orca, ctx, { ...round, headSha: "other" })).toBeNull();
     writeFileSync(path, text + " ");
     expect(await recover()).toBeNull();
     writeFileSync(path, text);
@@ -126,9 +126,9 @@ it("serializes matching plans and only recovers the same pinned plan and success
     pinInterruptedReview(store, { ...ctx, current: plan }, source, "spec");
     const { orca } = resolveOrcaPort({ orca: { workerSucceeded: async id => id === "dispatch" } }, stateDir);
     expect(store.beginRunningCase(current)).toBeUndefined();
-    expect(await readInterruptedReview(store, orca, { ...ctx, current: { ...current, planHash: "different" } }, source)).toBeNull();
-    expect(await readInterruptedReview(store, orca, { ...ctx, clean: () => false }, source)).toBeNull();
-    expect(await readInterruptedReview(store, orca, ctx, source)).toMatchObject({ parsed: { result: "ASK_OWNER" } });
+    expect(await readPriorAnswer(store, orca, { ...ctx, current: { ...current, planHash: "different" } }, source)).toBeNull();
+    expect(await readPriorAnswer(store, orca, { ...ctx, clean: () => false }, source)).toBeNull();
+    expect(await readPriorAnswer(store, orca, ctx, source)).toMatchObject({ parsed: { result: "ASK_OWNER" } });
   } finally { store.close(); rmSync(stateDir, { recursive: true, force: true }); }
 });
 

@@ -20,6 +20,14 @@ export interface ScopeBasis { readonly status: string; readonly path?: string; r
 /** Where a plan was judged. `origin` is `host[:port]/path` without credentials, or null when the remote cannot be compared. */
 export interface ProjectSource { readonly origin: string | null; readonly common_dir: string }
 
+export interface QuestionCheckpoint { readonly digest: string; readonly deadlineMs: number }
+
+function decodeQuestion(value: unknown): QuestionCheckpoint | null {
+  if (!isPlainObject(value)) return null;
+  const { digest, deadlineMs } = value;
+  return typeof digest === "string" && typeof deadlineMs === "number" && Number.isSafeInteger(deadlineMs) ? { digest, deadlineMs } : null;
+}
+
 /** The keys that OwlGate writes, in their on-disk spelling. */
 export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<ReviewerConclusion, "findings" | "summary">>, Partial<Omit<OracleConclusion, "findings" | "summary">> {
   readonly findings?: ReviewerConclusion["findings"] | OracleConclusion["findings"];
@@ -32,6 +40,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly carry_reason?: string | undefined;
   readonly recovered_from?: string;
   readonly attention?: "reviewer_question" | "invalid_conclusion";
+  readonly question_checkpoint?: QuestionCheckpoint;
   readonly interrupted_digest?: string;
   readonly timing_ms?: object;
   readonly attempts?: number;
@@ -80,6 +89,7 @@ export interface RoundOutcome {
   readonly attention: "reviewer_question" | "invalid_conclusion" | null;
   /** What Oracle asks the owner. Null when the round asks nothing or names no options. */
   readonly ownerQuestion: OwnerQuestionView | null;
+  readonly questionCheckpoint: QuestionCheckpoint | null;
   readonly interruptedDigest: string | null;
   readonly softLanded: boolean;
   readonly confirmPending: boolean;
@@ -167,6 +177,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     recoveredFrom: nonEmptyString(p["recovered_from"]),
     attention: attention === "reviewer_question" || attention === "invalid_conclusion" ? attention : null,
     ownerQuestion: decodeOwnerQuestion(p, effectiveResult),
+    questionCheckpoint: attention === "reviewer_question" ? decodeQuestion(p["question_checkpoint"]) : null,
     interruptedDigest: nonEmptyString(p["interrupted_digest"]),
     softLanded: p["soft_landed"] === true,
     confirmPending,

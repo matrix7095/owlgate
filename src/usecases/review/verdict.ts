@@ -11,7 +11,7 @@ import { inspectPlanGate } from "../evidence/plan-gate.js";
 import { hasScopeMoved, readProjectScope, scopeBasis } from "../evidence/project-scope.js";
 import { arbitrate, type ArbitrationResult } from "../oracle/arbitrate.js";
 import type { ForgeStatusWriteSummary } from "../publish.js";
-import { closeCaseTerminals } from "../worker/release.js";
+import { closeCaseTerminals, teardownWorker } from "../worker/release.js";
 import type { Answered } from "../worker/run.js";
 import type { Assignment } from "./assignment.js";
 import type { ReviewBasis, ReviewRequest } from "./basis.js";
@@ -65,6 +65,7 @@ export async function settleVerdict(owned: OwnedReview, request: ReviewRequest, 
 
 const closeReviewer = async ({ store, desk, caseId }: OwnedReview, { recoveredFrom, ownedDispatchIds }: Answered<ReviewerConclusion>): Promise<void> => {
   if (!recoveredFrom) await closeCaseTerminals(store, desk.orca, caseId, ownedDispatchIds);
+  else if (ownedDispatchIds.length) await teardownWorker(desk.orca, { dispatchIds: ownedDispatchIds, settled: true });
 };
 
 /** Overruled findings do not count again, later rounds converge, and advisory rubrics cannot block. */

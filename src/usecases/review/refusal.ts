@@ -1,7 +1,7 @@
 import { refuse, type Refusal } from "../desk.js";
 
 /** A review that did not run or whose result does not count. `details` goes to the caller as data. */
-export interface ReviewRefusal extends Refusal { readonly details?: Readonly<Record<string, unknown>>; /** Only a plain review can publish this PASS again. */ readonly needsPlainReview?: boolean }
+export interface ReviewRefusal extends Refusal { readonly details?: Readonly<Record<string, unknown>>; /** Only a plain review can publish this PASS again. */ readonly needsPlainReview?: boolean; readonly needsFreshReview?: boolean }
 export const refuseReview = (code: string, message: string, exitCode = 2, details?: Readonly<Record<string, unknown>>): ReviewRefusal => ({ ...refuse(code, message, exitCode), ...(details ? { details } : {}) });
 
 export const syncMiss = (reason: string): ReviewRefusal => refuseReview("SYNC_UNAVAILABLE", `Cannot publish an existing PASS (${reason}). No review started.`, 2, { reason });

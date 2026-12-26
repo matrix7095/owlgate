@@ -17,7 +17,7 @@ export function workerFailure({ outcome, workerState, dispatchState }: WorkerSta
 }
 
 /** The dispatch state decides. Older Orcas do not report it, so then the outcome does, and last the worker state. */
-function isSettled(read: OrcaWorkerReadResult): boolean {
+export function isSettled(read: OrcaWorkerReadResult): boolean {
   if (!read.ok) return false;
   if (read.dispatchState) return SETTLED_DISPATCHES.has(read.dispatchState);
   if (read.outcome) return read.outcome === "succeeded" || workerFailure({ outcome: read.outcome }) !== null;
