@@ -42,10 +42,10 @@ export function isWorkspaceAt(workspaceId: string, path: string, paths?: Workspa
 }
 
 export interface SessionQuery { readonly sessionId: string | null; readonly worktreePath: string; readonly agent: string | null; readonly startedAt: string | null }
-/** The session with that id, or else the one of the same agent and worktree that started at nearly the same time. */
+/** Only infer a session by start time when no id was recorded. The list can be truncated. */
 export function matchSession(sessions: readonly OrcaSessionSummary[], { sessionId, worktreePath, agent, startedAt }: SessionQuery, paths: WorkspacePaths): OrcaSessionSummary | null {
-  const exact = sessionId ? sessions.find((session) => session.sessionId === sessionId) : undefined;
-  if (exact || !agent || !worktreePath) return exact ?? null;
+  if (sessionId) return sessions.find((session) => session.sessionId === sessionId) ?? null;
+  if (!agent || !worktreePath) return null;
   const name = agent.toLowerCase(), path = normalizeWorktreePath(worktreePath), startMs = startedAt ? Date.parse(startedAt) : Number.NaN;
   let best: OrcaSessionSummary | null = null, bestMs = SAME_START_MS;
   for (const session of sessions.filter(({ agent: other, workspaceId }) => other.toLowerCase() === name && (!workspaceId || isWorkspaceAt(workspaceId, path, paths)))) {

@@ -16,11 +16,14 @@ import { buildPairedEnvCommand } from "../../src/apps/plugin/hosts/scripts/index
 import { extractMarkedCliJson } from "../../src/apps/plugin/hosts/frames.js";
 import { formatModelCatalogWarning } from "../../src/apps/plugin/hosts/models.js";
 import { jumpPairedEnvViaCli } from "../../src/apps/plugin/hosts/jump.js";
+import { describeCase } from "../../src/apps/plugin/hosts/local/cases.js";
+import { listSessions } from "../../src/apps/plugin/hosts/local/sessions.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
 import { buildV1PanelSnapshot, jumpToV1Session } from "../helpers/local-host.js";
+import { buildWorktreePipelines } from "../helpers/pipelines.js";
 import { type PipelineGroupState, type PipelineStepView, type StepVerdict, type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
 import { type PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
 import { type V1ActionResult, type V1JumpResult } from "../../src/apps/plugin/views/replies.js";
@@ -390,6 +393,47 @@ function makeFakeOrcaApi(hostCall: (method: string, params?: Record<string, unkn
 }
 
 describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3 jump paths)", () => {
+  it.each([
+    { history: "truncated", stored: "review-A", expected: "review-A", tokens: null, resume: [] },
+    { history: "exact", stored: "review-A", expected: "review-A", tokens: 1234, resume: ["review-A"] },
+    { history: "empty", stored: "review-A", expected: "review-A", tokens: null, resume: [] },
+    { history: "truncated", stored: null, expected: "unrelated-B", tokens: 7000, resume: ["unrelated-B"] },
+  ])("uses time only without a local session ID ($history, stored=$stored)", async ({ history, stored, expected, tokens, resume }) => {
+    const caseId = "rev-local", worktreePath = "/wt/repo", agent = "codex", workspaceId = "ws1";
+    const startedAt = "2026-12-24T12:00:00Z", endedAt = "2026-12-24T12:04:00Z";
+    const nearby = { agent, workspaceId, running: false, sessionId: "unrelated-B", createdAt: Date.parse(startedAt) + 45_000, totalTokens: 7000 };
+    const sessions = history === "empty" ? [] : history === "exact"
+      ? [nearby, { ...nearby, sessionId: "review-A", createdAt: Date.parse(startedAt), totalTokens: 1234 }]
+      : [nearby, ...Array.from({ length: 199 }, (_, i) => ({ ...nearby, workspaceId: "other", sessionId: `other-${i}` }))];
+    const resumed: unknown[] = [];
+    const orca = makeFakeOrcaApi(async (method, params) => {
+      if (method === "agent.listSessions") return { sessions, truncated: history === "truncated" };
+      if (method === "workspace.list") return { workspaces: [{ id: workspaceId, path: worktreePath }] };
+      if (method === "agent.resume") resumed.push(params?.["sessionId"]);
+      return null;
+    });
+    const homeDir = mkdtempSync(join(tmpdir(), "owlgate-local-session-"));
+    try {
+      const input = describeCase({
+        c: { caseId, role: "reviewer", kind: "review", status: "pass", repo: "example/project", branch: "main", worktreePath, round: 1,
+          baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: startedAt, updatedAt: endedAt },
+        rounds: [{ caseId, round: 1, agent, startedAt, endedAt, sessionId: stored, result: '{"verdict":"PASS"}', trigger: "manual", reason: "review",
+          headSha: null, ruleIndex: null, model: null, family: null, effort: null, orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null }],
+        findings: [],
+      }, { homeDir, sessions: await listSessions(orca.host), paths: new Map([[workspaceId, worktreePath]]), primaryOf: () => worktreePath });
+      const pipeline = buildWorktreePipelines([input])[0]!, step = pipeline.steps[0]!;
+      expect.soft(step.sessionId).toBe(expected);
+      expect.soft(pipeline.totals.tokens).toBe(tokens);
+      for (const sessionId of new Set([step.sessionId, stored])) {
+        const jump = await jumpToV1Session(orca, { worktreePath, agent, startedAt, sessionId, running: step.sessionAlive, allowResume: true });
+        expect.soft(jump.mode).toBe(resume.length ? "resumed" : "workspace_fallback");
+        expect.soft(resumed.splice(0)).toEqual(resume);
+      }
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["local", "env:Gcp"])("opens only the requested live terminal on %s, even after a stale focus", async (hostId) => {
     const calls: string[] = [];
     let targetExists = true;
