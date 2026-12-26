@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.5
+
+### Patch Changes
+
+- 2ddffa9: Keep the local panel's project and daily token totals from dropping earlier sessions when a review spans multiple sessions.
+- 6524754: Keep review and Oracle cleanup scoped to the worker dispatch. If Orca cannot confirm a stop or release, OwlGate leaves the terminal tab open to protect reused terminals and other panes.
+
 ## 5.3.4
 
 ### Patch Changes
