@@ -22,6 +22,8 @@ export function resolveOrcaCliBin(
   homeDir = homedir(),
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
+  const sessionCommand = env["ORCA_CLI_COMMAND"];
+  if (sessionCommand?.trim()) return sessionCommand;
   const dataDir = env["ORCA_USER_DATA_PATH"], appDataRaw = env["APPDATA"], localAppDataRaw = env["LOCALAPPDATA"], xdgRaw = env["XDG_CONFIG_HOME"];
   const cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`;
   const now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
