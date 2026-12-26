@@ -13700,7 +13700,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -16312,8 +16312,8 @@ function isWorkspaceAt(workspaceId, path, paths) {
   return listed ? listed === path : normalizeWorktreePath(mark2 < 0 ? workspaceId : workspaceId.slice(mark2 + 2)) === path || normalizeWorktreePath(workspaceId).endsWith(path);
 }
 function matchSession(sessions, { sessionId, worktreePath, agent, startedAt }, paths) {
-  let exact = sessionId ? sessions.find((session) => session.sessionId === sessionId) : void 0;
-  if (exact || !agent || !worktreePath) return exact ?? null;
+  if (sessionId) return sessions.find((session) => session.sessionId === sessionId) ?? null;
+  if (!agent || !worktreePath) return null;
   let name = agent.toLowerCase(), path = normalizeWorktreePath(worktreePath), startMs = startedAt ? Date.parse(startedAt) : Number.NaN, best = null, bestMs = SAME_START_MS;
   for (let session of sessions.filter(({ agent: other, workspaceId }) => other.toLowerCase() === name && (!workspaceId || isWorkspaceAt(workspaceId, path, paths)))) {
     let time = session.createdAt ?? session.updatedAt, apartMs = Math.abs((typeof time == "string" ? Date.parse(time) : time ?? Number.NaN) - startMs);
@@ -20666,7 +20666,7 @@ async function jumpOnPairedHost(jump) {
 }
 async function jumpHere(jump) {
   let { host, req, isOpenOnly } = jump, { worktreePath, startedAt = null } = req, agent = req.agent ?? null, sessions = await listSessions(host), paths = null, found = req.sessionId ? sessions.find(({ sessionId }) => sessionId === req.sessionId) ?? null : null, readPaths = async () => paths ??= await listWorkspacePaths(host);
-  !isOpenOnly && !found && agent && worktreePath && (found = matchSession(sessions, { sessionId: null, worktreePath, agent, startedAt }, await readPaths()));
+  !isOpenOnly && !req.sessionId && agent && worktreePath && (found = matchSession(sessions, { sessionId: null, worktreePath, agent, startedAt }, await readPaths()));
   let workspaceId = found?.workspaceId ?? findWorkspace2(await readPaths(), worktreePath) ?? jump.hint;
   if (isOpenOnly || found?.running === !0) return showRunning(jump, found, workspaceId, paths ?? /* @__PURE__ */ new Map());
   let resumeAs = (found?.agent || agent || "").trim();
