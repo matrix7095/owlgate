@@ -3,7 +3,7 @@ import { decide, type PolicyDecision } from "../../kernel/policy.js";
 import { DEFAULT_WORKER_LIVENESS_MARGIN_MS, stepReviewLoop, type ReviewLoopConfig, type ReviewLoopStep, type ReviewState } from "../../kernel/review-loop.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { resolveAuthor } from "../author.js";
-import { discoverAvailableModels, resolveModelCatalogStateDir } from "../models.js";
+import { discoverPolicyModels } from "../models.js";
 import { countDecidedArbitrations, makeCaseRecord } from "../records.js";
 import { closeCaseTerminals } from "../worker/release.js";
 import { isWorkerHandleAlive } from "../worker/terminal.js";
@@ -72,7 +72,7 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
   if (latest?.status === "block" && !rework) await closeCaseTerminals(store, orca, latest.caseId);
   desk.progress(`Checking models for ${basis.changedPaths.length} changed file(s) at ${shortSha(basis.headSha)}`);
   const [{ available, unavailableAgents }, { authorAgent, authorFamily }] = await Promise.all([
-    discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !desk.isFakeOrca }), resolveAuthor({ ...ctx, orca }, desk.namedAuthor),
+    discoverPolicyModels(desk, basis.policy.roles), resolveAuthor({ ...ctx, orca }, desk.namedAuthor),
   ]);
   const lastRound = rework ? store.listRounds(rework.caseId).at(-1) ?? null : null, isReviewerAlive = lastRound?.terminalHandle ? await isWorkerHandleAlive(orca, lastRound.terminalHandle) : false;
   const reviewState = rework && { round: rework.round, reviewerAlive: isReviewerAlive, totalTokens: null, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null };

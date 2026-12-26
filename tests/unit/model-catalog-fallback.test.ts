@@ -20,6 +20,7 @@ import {
 import { decide, pickOracleModel, type AvailableModel } from "../../src/kernel/policy.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
+import { planProject, verdict } from "../helpers/plan-project.js";
 
 const glob = new PicomatchGlobMatcher();
 
@@ -317,6 +318,48 @@ describe("policy selection skip reasons and cross-family isolation", () => {
 });
 
 describe("CLI integration: oracle plan, policy test, doctor, and test hermeticity", () => {
+  it("probes both roles' enabled agents, keeps other installed caches and warms Oracle during review", async () => {
+    const cleanup: (() => void)[] = [];
+    const p = planProject(cleanup, { policy: `roles:
+  reviewer:
+    - { agent: pi, model: gpt-6.2-astra, effort: medium }
+    - { agent: codex, model: other, enabled: false }
+  oracle:
+    - { agent: claude, model: claude-opus-5-5, effort: xhigh }
+` });
+    try {
+      const probes: string[] = [], list = p.ctx.orca.listModels!;
+      const cached = { atMs: Date.now(), models: [{ agent: "codex", model: "other", family: "other" }] };
+      writeModelCatalogCache(p.box, {
+        codex: cached,
+        opencode: { atMs: cached.atMs, models: [{ agent: "opencode", model: "old", family: "old" }] },
+      }, cached.atMs);
+      p.ctx.orca.listInstalledAgents = async () => ["codex", "pi", "claude", "antigravity"].map((id) => ({ id, name: id }));
+      let offline = false;
+      p.ctx.orca.listModels = async (agent) => {
+        probes.push(agent);
+        if (offline && agent === "claude") throw new Error("Claude login renewal is due");
+        return list(agent);
+      };
+      p.commit({ "src/a.ts": "changed\n" });
+      expect((await p.run(["review"])).data).toMatchObject({ verdict: "PASS", agent: "pi", model: "gpt-6.2-astra", crossFamily: true });
+      expect(probes.splice(0)).toEqual(["pi", "claude"]);
+      const cache = readModelCatalogCache(p.box);
+      expect(cache["codex"]).toEqual(cached);
+      expect(cache["opencode"]).toBeUndefined();
+
+      offline = true;
+      const plan = await p.ask("# Plan\nCheck the catalog.\n", verdict("APPROVE"));
+      expect(plan.data).toMatchObject({
+        result: "APPROVE", agent: "claude", model: "claude-opus-5-5", effort: "xhigh",
+        catalogNote: expect.stringContaining("Using cached model catalog"),
+      });
+      expect(probes.splice(0)).toEqual(["pi", "claude"]);
+      expect((await p.run(["oracle", "plan", p.plan])).data).toMatchObject({ alreadyApproved: true });
+      expect(probes).toEqual([]);
+    } finally { for (const clean of cleanup) clean(); }
+  });
+
   const POLICY_YAML = [
     "version: 1",
     "roles:",
