@@ -121,7 +121,7 @@ async function recordAnswer<H extends Held>(desk: Desk, { record }: OracleRoundR
   const { store, running } = claim, { conclusion, recoveredFrom } = session;
   const round = { ...session.roundRecord, result: encodeRoundResult(conclusion), endedAt: new Date().toISOString() };
   const isOwned = store.commitCase({ expected: running, next: running, round });
-  if (!recoveredFrom) await teardownWorker(desk.orca, { dispatchIds: session.ownedDispatchIds, terminalHandle: session.terminalHandle, settled: true });
+  if (!recoveredFrom) await teardownWorker(desk.orca, { dispatchIds: session.ownedDispatchIds, settled: true });
   if (isOwned) return new settlement(claim, record, round, conclusion, recoveredFrom);
   store.closeRound(round, " [superseded]");
   return refuse("CASE_CHANGED", CASE_CHANGED, 2, record.caseId);
@@ -138,7 +138,7 @@ async function recordFailure(desk: Desk, request: OracleRoundRequest, { store, r
   await badge(attention ? "human" : "clear");
   if (stopped) {
     await teardownAndDrainWorker(desk.orca, {
-      dispatchIds: stopped.ownedDispatchIds, activeDispatchId: stopped.dispatchId, terminalHandle: stopped.terminalHandle, settled: stopped.kind === "invalid" || stopped.kind === "worker_failed",
+      dispatchIds: stopped.ownedDispatchIds, activeDispatchId: stopped.dispatchId, settled: stopped.kind === "invalid" || stopped.kind === "worker_failed",
       runId: stopped.runId, fromTerminal: desk.from, ownedDispatchIds: stopped.ownedDispatchIds, pollIntervalMs: desk.pollIntervalMs,
     });
   }
