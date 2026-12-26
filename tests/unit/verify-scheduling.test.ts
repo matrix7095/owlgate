@@ -46,7 +46,7 @@ describe("verification on shared hosts", () => {
       });
       try {
         git("init", "-q");
-        git("commit", "--allow-empty", "-qm", "init");
+        git("commit", "--no-gpg-sign", "--allow-empty", "-qm", "init");
         const linked = join(root, "linked");
         git("worktree", "add", "-q", "--detach", linked);
         const probe = () => spawnSync("flock", ["-n", join(root, ".git", "owlgate-verify.lock"), "true"]).status;
