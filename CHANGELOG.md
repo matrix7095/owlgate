@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.3.8
+
+### Patch Changes
+
+- 08e1d8d: Check Oracle effort against the levels listed by Orca before starting a worker. `owlgate doctor` and policy previews now explain why a combination is unavailable, including when the default `xhigh` is unsupported.
+
 ## 5.3.7
 
 ### Patch Changes
