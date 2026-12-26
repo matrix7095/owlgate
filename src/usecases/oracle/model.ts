@@ -4,7 +4,7 @@ import { formatPickNotes, formatUnavailableCandidatesNote } from "../../kernel/m
 import { pickOracleModel, resolveCrossFamilyConfig, type ModelPick } from "../../kernel/policy.js";
 import { resolveAuthor } from "../author.js";
 import { envOption, ORCA_TERMINAL_REQUIRED_MSG, refuse, type Desk, type Refusal } from "../desk.js";
-import { discoverAvailableModels, resolveModelCatalogStateDir } from "../models.js";
+import { discoverPolicyModels } from "../models.js";
 import { PAUSED } from "../worker/run.js";
 
 export interface OracleChoice { readonly kind: "chosen"; readonly policy: OwlGatePolicy; readonly pick: ModelPick }
@@ -18,7 +18,7 @@ export async function chooseOracle(desk: Desk, who: { readonly authorFamily?: st
   if (!desk.canDispatch) return refuse("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG);
   progress("Selecting Oracle model");
   const { policy } = loaded, [{ available, unavailableAgents }, { authorFamily }] = await Promise.all([
-    discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !desk.isFakeOrca }),
+    discoverPolicyModels(desk, policy.roles),
     who.authorFamily === undefined ? resolveAuthor({ ...ctx, orca }, desk.namedAuthor) : { authorFamily: who.authorFamily },
   ]);
   const pick = pickOracleModel(policy, available, { authorFamily, avoidFamily: who.avoidFamily ?? null, unavailableAgents });
