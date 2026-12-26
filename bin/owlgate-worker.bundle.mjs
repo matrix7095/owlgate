@@ -13700,7 +13700,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.4", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.5", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -16330,14 +16330,14 @@ function readTranscripts({ c, rounds }, isRunning, givenHome) {
   return key && !known2 && found.caseTokens !== null && FINISHED.set(key, found), found;
 }
 function describeCase(entry, { sessions, paths, homeDir, primaryOf }) {
-  let { c, rounds, findings } = entry, { worktreePath } = c, last = rounds.at(-1), current = matchSession(sessions, { sessionId: last?.sessionId ?? null, worktreePath, agent: last?.agent ?? null, startedAt: last?.startedAt ?? c.createdAt }, paths), isRunning = current?.running ?? c.status === "running", { caseTokens, roundTokens, roundSessionIds } = readTranscripts(entry, isRunning, homeDir), matches = rounds.map(({ sessionId, agent, startedAt }, i) => matchSession(sessions, { sessionId: roundSessionIds[i] ?? sessionId ?? null, worktreePath, agent: agent ?? null, startedAt }, paths));
+  let { c, rounds, findings } = entry, { worktreePath } = c, last = rounds.at(-1), current = matchSession(sessions, { sessionId: last?.sessionId ?? null, worktreePath, agent: last?.agent ?? null, startedAt: last?.startedAt ?? c.createdAt }, paths), isRunning = current?.running ?? c.status === "running", { caseTokens, roundTokens, roundSessionIds } = readTranscripts(entry, isRunning, homeDir), measuredSessions = roundSessionIds.filter((_, i) => roundTokens[i] != null), useCaseTotal = current && measuredSessions.length > 1 && measuredSessions.includes(current.sessionId), matches = rounds.map(({ sessionId, agent, startedAt }, i) => matchSession(sessions, { sessionId: roundSessionIds[i] ?? sessionId ?? null, worktreePath, agent: agent ?? null, startedAt }, paths));
   return {
     caseRecord: c,
     rounds,
     findings,
     roundTokens,
-    caseTokens: c.status === "skipped" ? null : current?.totalTokens ?? caseTokens,
     repoRoot: primaryOf(worktreePath),
+    caseTokens: c.status === "skipped" || useCaseTotal ? caseTokens : current?.totalTokens ?? caseTokens,
     sessionAliveByRound: rounds.map((round, i) => !!(matches[i]?.running || round === last && isRunning && !round.endedAt)),
     matchedSessionIdByRound: rounds.map(({ sessionId }, i) => matches[i]?.sessionId ?? roundSessionIds[i] ?? sessionId ?? null)
   };
