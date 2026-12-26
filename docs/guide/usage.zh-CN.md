@@ -164,7 +164,7 @@ owlgate why HEAD
 | `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值或指定 `--arbitrate` 时进入 Oracle 仲裁 |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
-| `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
+| `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级，并列出等负责人回答的问题（也可接管道 `policy test --json \| owlgate why`） |
 | `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | 周期/晨间简报或 30 天项目质量汇总（首过率、高频热点文件与准则申辩撤销统计） |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |

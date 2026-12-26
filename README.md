@@ -101,4 +101,4 @@ Changing OwlGate itself? Start with [AGENTS.md](./AGENTS.md).
 
 [Usage guide](./docs/guide/usage.md) · [Docs site](https://matrix7095.github.io/owlgate/) · [CLI reference](./docs/guide/usage.md#cli-reference) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
-<!-- owlgate:showcase-synced 5.2.6 -->
+<!-- owlgate:showcase-synced 5.3.1 -->
