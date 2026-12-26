@@ -3,8 +3,59 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
+import { describeCase } from "../../src/apps/plugin/hosts/local/cases.js";
+import { computeTodayTotals, formatTotalsInline } from "../../src/apps/plugin/panel/format/status.js";
+import { buildPipelines } from "../../src/kernel/pipeline/build.js";
+import { buildStatusRows, type CaseEntry } from "../../src/usecases/status/rows.js";
 
 describe("Panel round duration and transcript usage", () => {
+  it("keeps the case total across local sessions and falls back when the latest session is unmeasured", () => {
+    const homeDir = mkdtempSync(join(tmpdir(), "owlgate-case-tokens-"));
+    try {
+      const caseId = "review", worktreePath = "/work/demo", primaryOf = () => worktreePath;
+      const dir = join(homeDir, ".claude", "projects", "-work-demo");
+      mkdirSync(dir, { recursive: true });
+      const sessions = [1_000, 2_000, 5_000].map((totalTokens, i) => ({
+        agent: "claude", sessionId: `session-${i}`, running: false, totalTokens,
+      }));
+      const start = (i: number) => `2026-12-08T10:${i}0:00Z`;
+      for (const [i, { sessionId, totalTokens }] of sessions.slice(0, 2).entries()) {
+        writeFileSync(join(dir, `${sessionId}.jsonl`), [
+          JSON.stringify({ timestamp: start(i), type: "user" }),
+          JSON.stringify({ message: { id: "m1", usage: { input_tokens: totalTokens, output_tokens: 0 } } }),
+        ].join("\n"));
+      }
+      function review(...ids: number[]): CaseEntry {
+        const rounds = ids.map((id, i) => ({
+          caseId, round: i + 1, agent: "claude", sessionId: sessions[id]!.sessionId, terminalHandle: `term-${id}`,
+          startedAt: start(i), endedAt: `2026-12-08T10:${i}1:00Z`, result: '{"verdict":"PASS"}',
+          trigger: "manual" as const, reason: "review", headSha: null, ruleIndex: null, model: null,
+          family: null, effort: null, orcaRunId: null, orcaTaskId: null, orcaDispatchId: null,
+        }));
+        return { rounds, findings: [], c: {
+          caseId, worktreePath, role: "reviewer", kind: "review", status: "pass", repo: "example/project",
+          branch: "main", round: rounds.length, baseSha: null, lastReviewedSha: null, planPath: null,
+          planHash: null, createdAt: start(0), updatedAt: rounds.at(-1)!.endedAt,
+        } };
+      }
+      const now = Date.parse("2026-12-08T10:30:00Z");
+      const local = (entry: CaseEntry, history = sessions) => buildPipelines([
+        describeCase(entry, { homeDir, sessions: history, paths: new Map(), primaryOf }),
+      ], now)[0]!;
+      const entry = review(0, 1), pipeline = local(entry, sessions.slice(0, 2));
+      expect(buildStatusRows([entry], new LocalTranscriptTokenResolver(homeDir), primaryOf).reviewers[0]!.totalTokens).toBe(3_000);
+      expect(local(entry, []).totals.tokens).toBe(3_000);
+      expect(local(review(0, 0)).totals.tokens).toBe(1_000);
+      expect(local(review(0, 1, 2)).totals.tokens).toBe(5_000);
+      expect(pipeline.steps.map(({ sessionId, tokens }) => [sessionId, tokens])).toEqual([["session-1", 2_000], ["session-0", 1_000]]);
+      expect(formatTotalsInline(pipeline.totals)).toContain("3.0K tok");
+      expect(computeTodayTotals([pipeline], now).tokens).toBe(3_000);
+      expect(local(review(0, 1, 1)).totals.tokens).toBe(3_000);
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it("computes multi-round duration, extracts Claude/Codex transcript tokens, and hydrates remote rows", async () => {
     const dur = computeRoundsDurationMs(
       [
