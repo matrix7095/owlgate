@@ -58,3 +58,20 @@ supply a checkpoint. No session or terminal ownership transfers.
 The SQLite slot transaction checks the worktree and branch for a fresh running
 review and checks for a changed case while queued. Neither condition grants
 a verdict. Existing slot expiry and interrupted-owner cleanup still apply.
+
+## Accepting live `starting` worker receipts
+
+When Orca's concise `worker-start --json` exits `0` with `ok: true`,
+`state: "starting"`, no `failedStage`, and all required IDs (`runId`, `taskId`,
+`dispatchId`), Orca has confirmed the worker is live and waiting on agent
+readiness (or setup) in the background. `OrcaReceiptStatus` includes
+`"starting"` and `OrcaWorkerStartResult` carries any optional `blockedReason` so
+`runWorker` records the dispatch, surfaces the wait or blocked reason, polls
+until completion/failure/timeout, and stops the worker on timeout or exit rather
+than abandoning it as `ORCA_DISPATCH_FAILED` and inviting a duplicate launch.
+Unlike `start_unknown` (which keeps its stricter `isRecoverableStartUnknown`
+check and excludes `orca_session_id:` handles), a confirmed `starting` receipt
+accepts PTY, structured, and `orca_session_id:` chat handles on the same terms
+as `ready`. If a `starting` receipt ever provides `dispatchId` without a
+`terminal` handle, OwlGate still refuses the start and defensively calls
+`workerStop({ dispatchId })` before returning `dispatch_failed`.
