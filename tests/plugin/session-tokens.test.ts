@@ -38,11 +38,11 @@ describe("Panel round duration and transcript usage", () => {
           planHash: null, createdAt: start(0), updatedAt: rounds.at(-1)!.endedAt,
         } };
       }
-      const now = Date.parse("2026-12-08T10:30:00Z");
+      const entry = review(0, 1), now = Date.parse(entry.c.updatedAt);
       const local = (entry: CaseEntry, history = sessions) => buildPipelines([
         describeCase(entry, { homeDir, sessions: history, paths: new Map(), primaryOf }),
       ], now)[0]!;
-      const entry = review(0, 1), pipeline = local(entry, sessions.slice(0, 2));
+      const pipeline = local(entry, sessions.slice(0, 2));
       expect(buildStatusRows([entry], new LocalTranscriptTokenResolver(homeDir), primaryOf).reviewers[0]!.totalTokens).toBe(3_000);
       expect(local(entry, []).totals.tokens).toBe(3_000);
       expect(local(review(0, 0)).totals.tokens).toBe(1_000);
