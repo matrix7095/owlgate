@@ -7,13 +7,14 @@ import { DEFAULT_MAX_TOKENS_PER_STAGE, resolveRubricsConfig } from "../../../ker
 import { isPlainObject } from "../../../kernel/utils.js";
 import { DEFAULT_LOCALE, type SupportedLocale } from "../i18n/index.js";
 import { formatPolicyRule } from "../policy-format.js";
-import type { PolicyFieldSource, PolicySummaryView } from "../views/policy.js";
+import type { PolicyFieldSource, PolicyRubricFieldSources, PolicySummaryView } from "../views/policy.js";
 
 /** Turns a policy into what the panel shows. */
 type Fields = Readonly<Record<string, unknown>>;
 export type PolicySource = "repo" | "global" | "default";
 export interface PolicyOrigin {
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null } | undefined; readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>> | undefined;
+  readonly rubricFieldSources?: Readonly<Record<string, PolicyRubricFieldSources>> | undefined;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null } | undefined; readonly locale?: SupportedLocale | undefined;
 }
 
@@ -53,12 +54,26 @@ export function policyHasRepoOverride(policy: PolicySummaryView | null | undefin
 export const repoPolicyPathOf = (policy: PolicySummaryView | null | undefined): string | null => policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null);
 
 /** Null when the policy does not match the schema. */
-export function parsePolicyObject(raw: unknown, source: PolicySource, path: string, { layers, fieldSources, hashes, locale }: PolicyOrigin = {}): PolicySummaryView | null {
+export function parsePolicyObject(raw: unknown, source: PolicySource, path: string, { layers, fieldSources, rubricFieldSources, hashes, locale }: PolicyOrigin = {}): PolicySummaryView | null {
   const checked = validateOwlGatePolicy(raw);
-  return checked.ok ? { ...policyObjectToSummaryView(checked.value as OwlGatePolicy, source, path, locale), ...compact({ layers, fieldSources: cleanPolicyFieldSources(fieldSources), hashes }) } : null;
+  return checked.ok ? { ...policyObjectToSummaryView(checked.value as OwlGatePolicy, source, path, locale), ...compact({ layers, fieldSources: cleanPolicyFieldSources(fieldSources), rubricFieldSources: cleanRubricFieldSources(rubricFieldSources), hashes }) } : null;
 }
 
+const isLayerSource = (v: unknown): v is PolicyFieldSource => v === "default" || v === "global" || v === "repo";
 export function cleanPolicyFieldSources(raw: unknown): Readonly<Record<string, PolicyFieldSource>> | undefined {
-  const known = Object.entries(fieldsOf(raw)).filter((entry): entry is [string, PolicyFieldSource] => entry[1] === "default" || entry[1] === "global" || entry[1] === "repo");
+  const known = Object.entries(fieldsOf(raw)).filter((entry): entry is [string, PolicyFieldSource] => isLayerSource(entry[1]));
   return known.length > 0 ? Object.fromEntries(known) : undefined;
+}
+
+/** Undefined when the source did not report per-field rubric origins; empty object when it did with no items. */
+export function cleanRubricFieldSources(raw: unknown): Readonly<Record<string, PolicyRubricFieldSources>> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, PolicyRubricFieldSources> = {};
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!isPlainObject(entry)) continue;
+    const enforcement = isLayerSource(entry["enforcement"]) ? entry["enforcement"] : undefined;
+    const paths = isLayerSource(entry["paths"]) ? entry["paths"] : undefined;
+    if (enforcement || paths) out[id] = { ...(enforcement ? { enforcement } : {}), ...(paths ? { paths } : {}) };
+  }
+  return out;
 }

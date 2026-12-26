@@ -82,8 +82,8 @@ function ownReports<T extends { readonly repo: string; readonly worktreePath: st
 
 function describePolicy(loaded: PolicyLoadResult): Record<string, unknown> {
   if (!loaded.ok) return { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
-  const { source, path, layers, fieldSources, hashes, warnings, policy } = loaded;
-  return { ok: true, source, path, layers, fieldSources, hashes, ...(warnings.length > 0 ? { warnings } : {}), policy };
+  const { source, path, layers, fieldSources, rubricFieldSources, hashes, warnings, policy } = loaded;
+  return { ok: true, source, path, layers, fieldSources, rubricFieldSources, hashes, ...(warnings.length > 0 ? { warnings } : {}), policy };
 }
 
 /** The owner's own layer, which the panel can edit. */

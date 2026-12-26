@@ -13,37 +13,43 @@ const sources = (policy: PolicySummaryView, keys: readonly string[]): PolicySumm
 
 describe("the change that brings the project's own values back", () => {
   const base = shownPolicy();
-  const before = sources({
-    ...base, crossFamily: { reviewer: "any", oracle: "prefer_cross" }, review: { ...base.review, max_rounds: 9 }, quota: { agents: { codex: { weekly: 20 } } },
-    rubrics: { max_tokens_per_stage: 900, items: { tests: { enforcement: "blocking", paths: ["src/**"] } } }, oracle: { confirm_plans: true },
-    delegation: { ...base.delegation!, enabled: false, quiet_window: null, allowed_paths: ["docs/**"] },
-  }, ["cross_family.reviewer", "roles.reviewer", "review.max_rounds", "quota.agents.codex", "rubrics.max_tokens_per_stage", "rubrics.items.tests", "oracle.confirm_plans", "delegation.enabled", "delegation.quiet_window", "delegation.allowed_paths"]);
+  const before: PolicySummaryView = {
+    ...sources({
+      ...base, crossFamily: { reviewer: "any", oracle: "prefer_cross" }, review: { ...base.review, max_rounds: 9 }, quota: { agents: { codex: { weekly: 20 } } },
+      rubrics: { max_tokens_per_stage: 900, items: { tests: { enforcement: "blocking", paths: ["src/**"] } } }, oracle: { confirm_plans: true },
+      delegation: { ...base.delegation!, enabled: false, quiet_window: null, allowed_paths: ["docs/**"] },
+    }, ["cross_family.reviewer", "roles.reviewer", "review.max_rounds", "quota.agents.codex", "rubrics.max_tokens_per_stage", "rubrics.items.tests", "oracle.confirm_plans", "delegation.enabled", "delegation.quiet_window", "delegation.allowed_paths"]),
+    rubricFieldSources: { tests: { enforcement: "repo", paths: "repo" } },
+  };
   const keys = Object.keys(before.fieldSources!);
 
   it("holds every value that was dropped, and nothing that was inherited", () => {
     expect(unrestorableKeys(before, keys)).toEqual([]);
-    expect(patchToRestore(before, undefined, keys)).toEqual({
+    expect(patchToRestore(before, keys)).toEqual({
       cross_family: { reviewer: "any" }, roles: { reviewer: before.reviewerCandidates }, review: { max_rounds: 9 }, quota: { agents: { codex: { weekly: 20 } } },
       rubrics: { max_tokens_per_stage: 900, items: { tests: { enforcement: "blocking", paths: ["src/**"] } } }, oracle: { confirm_plans: true },
       delegation: { enabled: false, quiet_window: null, allowed_paths: ["docs/**"] },
     });
     // One button resets two settings at once, also when the project has only one of them.
-    expect(patchToRestore(before, undefined, ["roles.oracle", "cross_family.reviewer"])).toEqual({ cross_family: { reviewer: "any" } });
+    expect(patchToRestore(before, ["roles.oracle", "cross_family.reviewer"])).toEqual({ cross_family: { reviewer: "any" } });
   });
 
-  it("writes only the part of a rubric that the global file does not have", () => {
-    const after: PolicySummaryView = { ...before, fieldSources: {}, rubrics: { max_tokens_per_stage: 800, items: { tests: { enforcement: "advisory", paths: ["src/**"] } } } };
-    expect(patchToRestore(before, after, ["rubrics.items.tests"])).toEqual({ rubrics: { items: { tests: { enforcement: "blocking" } } } });
-    const same: PolicySummaryView = { ...after, rubrics: before.rubrics! };
-    expect(patchToRestore(before, same, ["rubrics.items.tests"])).toEqual({ rubrics: { items: { tests: { enforcement: "blocking", paths: ["src/**"] } } } });
+  it("writes only the rubric subfields owned by the repo, and refuses to guess without provenance", () => {
+    const onlyEnforcement: PolicySummaryView = { ...before, rubricFieldSources: { tests: { enforcement: "repo", paths: "global" } } };
+    expect(patchToRestore(onlyEnforcement, ["rubrics.items.tests"])).toEqual({ rubrics: { items: { tests: { enforcement: "blocking" } } } });
+    const onlyPaths: PolicySummaryView = { ...before, rubricFieldSources: { tests: { enforcement: "global", paths: "repo" } } };
+    expect(patchToRestore(onlyPaths, ["rubrics.items.tests"])).toEqual({ rubrics: { items: { tests: { paths: ["src/**"] } } } });
+    const { rubricFieldSources: _missing, ...legacy } = before;
+    expect(unrestorableKeys(legacy, ["rubrics.items.tests"])).toEqual(["rubrics.items.tests"]);
+    expect(patchToRestore(legacy, ["rubrics.items.tests"])).toBeNull();
   });
 
   it("offers nothing when the panel does not know one of the values", () => {
     const own = ["rules", "review.timeout_minutes", "review.max_rounds"], policy = sources(before, own);
     expect(unrestorableKeys(policy, own)).toEqual(["rules", "review.timeout_minutes"]);
-    expect(patchToRestore(policy, undefined, own)).toBeNull();
+    expect(patchToRestore(policy, own)).toBeNull();
     expect(unrestorableKeys(sources({ ...before, delegation: { ...before.delegation!, allowed_paths: null } }, ["delegation.allowed_paths"]), ["delegation.allowed_paths"])).toEqual(["delegation.allowed_paths"]);
-    expect(patchToRestore(sources(before, []), undefined, ["review.max_rounds"])).toBeNull();
+    expect(patchToRestore(sources(before, []), ["review.max_rounds"])).toBeNull();
   });
 });
 
@@ -83,7 +89,7 @@ describe("undo after the overrides are cleared", () => {
       await press(h, "撤销");
       const own = Object.keys(shownPolicy().fieldSources!).filter((key) => shownPolicy().fieldSources![key] === "repo");
       expect(saves(h)).toHaveLength(1);
-      expect(saves(h)[0]).toMatchObject({ scope: "repo", expectHash: "absent", patch: patchToRestore(shownPolicy(), undefined, own)! });
+      expect(saves(h)[0]).toMatchObject({ scope: "repo", expectHash: "absent", patch: patchToRestore(shownPolicy(), own)! });
       expect(collectText(h.render("settings"))).toContain("已撤销，恢复了本仓库的设置");
       expect(button(h, "清除覆盖")).toBeDefined();
       expect(button(h, "撤销")).toBeUndefined();
@@ -113,6 +119,53 @@ describe("undo after the overrides are cleared", () => {
     } finally { h.dispose(); }
     const plain = await openSettings();
     try { expect(button(plain, "清除覆盖")!.props["tooltip"]).toBeUndefined(); } finally { plain.dispose(); }
+  });
+
+  it("restores only the repo-owned rubric subfields after Clear overrides -> Undo", async () => {
+    const rubricId = "owlgate/reviewer-new-comments", key = `rubrics.items.${rubricId}`;
+    const base = shownPolicy();
+    const withRubric = (rubricFieldSources: NonNullable<PolicySummaryView["rubricFieldSources"]>): PolicySummaryView => ({
+      ...base,
+      fieldSources: { [key]: "repo" },
+      rubricFieldSources,
+      rubrics: { max_tokens_per_stage: 800, items: { [rubricId]: { enforcement: "advisory", paths: ["src/**"] } } },
+    });
+
+    const repoA = await openSettings({ policy: withRubric({ [rubricId]: { enforcement: "repo", paths: "repo" } }) });
+    try {
+      await press(repoA, "清除覆盖");
+      await press(repoA, "撤销");
+      expect(saves(repoA)[0]?.patch).toEqual({ rubrics: { items: { [rubricId]: { enforcement: "advisory", paths: ["src/**"] } } } });
+    } finally { repoA.dispose(); }
+
+    const repoB = await openSettings({ policy: withRubric({ [rubricId]: { enforcement: "repo", paths: "global" } }) });
+    try {
+      await press(repoB, "清除覆盖");
+      await press(repoB, "撤销");
+      expect(saves(repoB)[0]?.patch).toEqual({ rubrics: { items: { [rubricId]: { enforcement: "advisory" } } } });
+    } finally { repoB.dispose(); }
+  });
+
+  it("warns on both Clear overrides and rubric SourceReset when rubric provenance is missing, and offers no undo", async () => {
+    const rubricId = "owlgate/reviewer-new-comments", key = `rubrics.items.${rubricId}`;
+    const base = shownPolicy();
+    const legacyPolicy: PolicySummaryView = {
+      ...base,
+      fieldSources: { ...base.fieldSources, [key]: "repo" },
+      rubrics: { max_tokens_per_stage: 800, items: { [rubricId]: { enforcement: "advisory", paths: ["src/**"] } } },
+    };
+    const h = await openSettings({ policy: legacyPolicy });
+    try {
+      expect(button(h, "清除覆盖")!.props["tooltip"]).toBe(`这会把策略文件里的 ${key} 也删掉，这几项不能在这里撤销。`);
+      const rubricRow = findNodes(h.render("settings"), (n) => n.type === "List" && n.props["label"] === `rubric:${rubricId}`)[0]!;
+      const item = findNodes(rubricRow, (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function")[0]!;
+      h.press(item); await h.flush();
+      const resetBtns = findNodes(h.render("settings"), (n) => n.type === "Button" && collectText(n) === "仓库覆盖 ↺" && String(n.props["tooltip"] ?? "").includes(key));
+      expect(resetBtns).toHaveLength(1);
+      h.press(resetBtns[0]!); await h.flush();
+      expect(collectText(h.render("settings"))).toContain("已恢复继承全局设置");
+      expect(button(h, "撤销")).toBeUndefined();
+    } finally { h.dispose(); }
   });
 
   it("offers nothing when the host refused", async () => {

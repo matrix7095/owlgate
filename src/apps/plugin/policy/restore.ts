@@ -4,12 +4,15 @@ import { mergePolicySavePatch } from "./patch.js";
 /** Brings back what a project had of its own after a click dropped it. */
 type Fields = Readonly<Record<string, unknown>>;
 const SAVED_REVIEW_KEYS: readonly string[] = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens"];
+const RUBRIC_FIELDS = ["enforcement", "paths"] as const;
 const NAMED = [{ section: "quota", list: "agents" }, { section: "rubrics", list: "items" }] as const;
 
-/** The file adds a rubric to the global one, so only the part that differs is written. */
-function ownPart(item: PolicyRubricItemView, below: PolicyRubricItemView | undefined): Fields {
-  const own = Object.entries(item).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify((below as Fields | undefined)?.[key]));
-  return own.length > 0 ? Object.fromEntries(own) : { ...item };
+/** Only the rubric subfields that the project itself set. Null when provenance is unknown or empty. */
+function ownRubric(before: PolicySummaryView, id: string): PolicyRubricItemView | null {
+  const entry = before.rubrics?.items[id], sources = before.rubricFieldSources?.[id];
+  if (!entry || !sources) return null;
+  const own = RUBRIC_FIELDS.filter((field) => sources[field] === "repo" && entry[field] !== undefined).map((field) => [field, entry[field]]);
+  return own.length > 0 ? Object.fromEntries(own) : null;
 }
 function valueOf(before: PolicySummaryView, section: string, field: string): unknown {
   const { crossFamily, reviewerCandidates, oracleCandidates, review, delegation, rubrics, oracle } = before;
@@ -24,12 +27,12 @@ function valueOf(before: PolicySummaryView, section: string, field: string): unk
     default: return undefined;
   }
 }
-function patchOf(before: PolicySummaryView, after: PolicySummaryView | undefined, key: string): PolicySavePatch | null {
+function patchOf(before: PolicySummaryView, key: string): PolicySavePatch | null {
   for (const { section, list } of NAMED) {
     const prefix = `${section}.${list}.`, id = key.slice(prefix.length);
     if (!key.startsWith(prefix)) continue;
-    const entry = section === "quota" ? before.quota?.agents[id] : before.rubrics?.items[id];
-    return entry ? { [section]: { [list]: { [id]: section === "quota" ? entry : ownPart(entry as PolicyRubricItemView, after?.rubrics?.items[id]) } } } : null;
+    const entry = section === "quota" ? before.quota?.agents[id] : ownRubric(before, id);
+    return entry ? { [section]: { [list]: { [id]: entry } } } : null;
   }
   const [section = "", field = ""] = key.split("."), value = valueOf(before, section, field);
   return value === undefined ? null : { [section]: { [field]: value } };
@@ -37,10 +40,10 @@ function patchOf(before: PolicySummaryView, after: PolicySummaryView | undefined
 
 const ownKeys = ({ fieldSources }: PolicySummaryView, keys: readonly string[]): readonly string[] => keys.filter((key) => fieldSources?.[key] === "repo");
 /** The project's own settings that the panel does not know well enough to write again. */
-export const unrestorableKeys = (before: PolicySummaryView, keys: readonly string[]): readonly string[] => ownKeys(before, keys).filter((key) => patchOf(before, undefined, key) === null);
+export const unrestorableKeys = (before: PolicySummaryView, keys: readonly string[]): readonly string[] => ownKeys(before, keys).filter((key) => patchOf(before, key) === null);
 /** The change that gives the project its values back. Null when it would not bring all of them. */
-export function patchToRestore(before: PolicySummaryView, after: PolicySummaryView | undefined, keys: readonly string[]): PolicySavePatch | null {
-  const patches = ownKeys(before, keys).map((key) => patchOf(before, after, key));
+export function patchToRestore(before: PolicySummaryView, keys: readonly string[]): PolicySavePatch | null {
+  const patches = ownKeys(before, keys).map((key) => patchOf(before, key));
   if (patches.length === 0 || patches.includes(null)) return null;
   return patches.reduce<PolicySavePatch>((all, patch) => mergePolicySavePatch(all, patch!), {});
 }
