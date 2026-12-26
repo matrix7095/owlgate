@@ -5,7 +5,7 @@ import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { ForgePort } from "../../src/ports/forge.js";
-import type { OrcaPort } from "../../src/ports/orca.js";
+import type { OrcaModelInfo, OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 import { createGitRepoTemplate } from "./git-template.js";
 
 export const scopeDoc = (body: string) => `# Rules\n\n## Project Scope\n${body}\n\n## Other\nNotes.\n`;
@@ -21,7 +21,7 @@ export const askOwner = verdict("ASK_OWNER", {
 });
 
 /** A temporary repository, ledger and scripted Orca. Oracle and Reviewer return whatever the test last set. A function gets the task and answers it. */
-export function planProject(cleanup: (() => void)[], opts: { policy?: string; scope?: string; files?: Record<string, string> } = {}) {
+export function planProject(cleanup: (() => void)[], opts: { policy?: string; scope?: string; files?: Record<string, string>; model?: OrcaModelInfo } = {}) {
   const box = mkdtempSync(join(tmpdir(), "og-plan-project-"));
   const tpl = createGitRepoTemplate({ files: {
     "src/a.ts": "a\n", "guard/input.ts": "initial\n", ".owlgate/policy.yaml": `version: 1\n${opts.policy ?? ""}`, "AGENTS.md": scopeDoc(opts.scope ?? "Show results. The host may also schedule jobs."), ...opts.files,
@@ -31,15 +31,20 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
   const git = (...args: string[]) => runGit(root, args);
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("switch", "-qc", "feature");
-  const specs: string[] = [], statuses: string[] = [];
+  const specs: string[] = [], statuses: string[] = [], starts: OrcaWorkerStartRequest[] = [];
   const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, worker: "succeeded", during: null as (() => void) | null };
   const forge: ForgePort = { kind: "github", setCommitStatus: async (s) => { statuses.push(s.state); return { ok: true }; }, getPullRequest: async () => null };
+  const models = opts.model ? [opts.model] : [
+    { agent: "codex", model: "gpt-6.2-astra", family: "openai" },
+    { agent: "claude", model: "claude-opus-5-5", family: "claude" },
+  ];
   const orca: Partial<OrcaPort> = {
-    listInstalledAgents: async () => [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
-    listModels: async (a) => [a === "claude" ? { agent: a, model: "claude-opus-5-5", family: "claude" } : { agent: a, model: "gpt-6.2-astra", family: "openai" }],
+    listInstalledAgents: async () => models.map(({ agent }) => ({ id: agent, name: agent })),
+    listModels: async (a) => models.filter(({ agent }) => agent === a),
     listAgents: async () => [{ agent: "claude", state: "working" }],
     showTerminal: async (handle) => ({ handle, status: "running" }), closeTerminal: async (handle) => ({ handle, ok: true }),
     workerStart: async (req) => {
+      starts.push(req);
       const spec = readFileSync(req.specPath, "utf8");
       specs.push(spec);
       const oracle = typeof state.oracle === "function" ? state.oracle(spec) : state.oracle;
@@ -94,5 +99,5 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
     return git("rev-parse", "HEAD");
   };
   const store = <T>(use: (s: SqliteV1Store) => T): T => { const s = new SqliteV1Store(v1DbPath); try { return use(s); } finally { s.close(); } };
-  return { root, box, plan, ctx, git, specs, statuses, state, run, ask, main, commit, store, scope: (body: string) => main({ "AGENTS.md": scopeDoc(body) }) };
+  return { root, box, plan, ctx, git, specs, starts, statuses, state, run, ask, main, commit, store, scope: (body: string) => main({ "AGENTS.md": scopeDoc(body) }) };
 }

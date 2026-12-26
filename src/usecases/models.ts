@@ -58,9 +58,9 @@ export async function discoverAvailableModels(orca: CatalogSource, opts: Discove
   const cache = new CatalogCache(opts.stateDir, nowMs), available: AvailableModel[] = [];
   const unavailableAgents: Record<string, string> = {}, cachedFallbackAgents: Record<string, string> = {};
   const offer = (models: readonly OrcaModelInfo[], fallbackReason?: string) => {
-    for (const { agent, model, family } of models) {
+    for (const { agent, model, family, efforts } of models) {
       const quota = resolveModelQuotaFromSnapshots(agent, model, family, quotas, nowMs);
-      available.push({ agent, model, family, ...(quota ? { quota } : {}), ...(fallbackReason ? { catalogFallbackReason: fallbackReason } : {}) });
+      available.push({ agent, model, family, ...(quota ? { quota } : {}), ...(fallbackReason ? { catalogFallbackReason: fallbackReason } : efforts?.length ? { efforts } : {}) });
     }
   };
   const outcomes = await Promise.all(agents.map(async ({ id }) => ({ agent: id, outcome: await listAgentModels(orca, id) })));

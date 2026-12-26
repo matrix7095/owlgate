@@ -1,7 +1,7 @@
 import { loadPolicy } from "../../adapters/fs/policy.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
-import { formatPickNotes, formatUnavailableCandidatesNote } from "../../kernel/model-catalog.js";
-import { pickOracleModel, resolveCrossFamilyConfig, type ModelPick } from "../../kernel/policy.js";
+import { formatPickNotes } from "../../kernel/model-catalog.js";
+import { selectOracleModel, resolveCrossFamilyConfig, type ModelPick } from "../../kernel/policy.js";
 import { resolveAuthor } from "../author.js";
 import { envOption, ORCA_TERMINAL_REQUIRED_MSG, refuse, type Desk, type Refusal } from "../desk.js";
 import { discoverAvailableModels, resolveModelCatalogStateDir } from "../models.js";
@@ -21,11 +21,12 @@ export async function chooseOracle(desk: Desk, who: { readonly authorFamily?: st
     discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !desk.isFakeOrca }),
     who.authorFamily === undefined ? resolveAuthor({ ...ctx, orca }, desk.namedAuthor) : { authorFamily: who.authorFamily },
   ]);
-  const pick = pickOracleModel(policy, available, { authorFamily, avoidFamily: who.avoidFamily ?? null, unavailableAgents });
-  if (!pick) {
-    const note = formatUnavailableCandidatesNote(policy.roles.oracle, unavailableAgents, resolveCrossFamilyConfig(policy).oracle === "require_cross" ? authorFamily : null);
+  const selection = selectOracleModel(policy, available, { authorFamily, avoidFamily: who.avoidFamily ?? null, unavailableAgents });
+  if (!selection.ok) {
+    const note = selection.notes;
     return refuse("NO_AVAILABLE_MODEL", `No available model matches ${who.wanted ?? "`roles.oracle`"}.${note ? ` (${note})` : ""}`, 4);
   }
+  const { pick } = selection;
   if (pick.catalogNote) progress(pick.catalogNote);
   return { kind: "chosen", policy, pick };
 }
