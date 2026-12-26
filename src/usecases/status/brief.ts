@@ -57,7 +57,7 @@ function nextAction(state: string, step: PipelineStepView | undefined): string |
 }
 
 function ownerAction(step: PipelineStepView | undefined): string {
-  if (step?.attention === "reviewer_question") return "Answer the reviewer in Orca.";
+  if (step?.attention === "reviewer_question") return "If a question is pending, answer in the reviewer terminal. Rerun the original owlgate review command as soon as the reviewer finishes. Keep any --base or --pr option.";
   if (step?.risk?.reviewBlocking && step.risk.matches.length > 0) return `L2 human review required: ${formatRiskMatchesInline(step.risk.matches)}`;
   if (step?.kind === "plan" && step.conclusion === "CONFIRM") return "Confirm the plan in the original conversation.";
   return step?.kind === "plan" && step.conclusion === "ASK_OWNER" ? "Review the options and decide in the original conversation." : "Review the request in Orca.";

@@ -66,6 +66,8 @@ export const parseOrcaInboxMessages = (raw: unknown): readonly OrcaInboxMessage[
 });
 
 export function parseWorkerRead(dispatchId: string, result: Fields): OrcaWorkerReadResult {
+  const reported = fieldsOf(result["dispatch"])["id"];
+  if (reported !== undefined && reported !== dispatchId) return { ok: false, dispatchId, attention: [] };
   const projection = fieldsOf(result["projection"]), stage = fieldsOf(projection["stage"]), status = fieldsOf(result["status"]);
   const nullable = (v: unknown) => (v === null ? null : stringOf(v));
   return compact({
