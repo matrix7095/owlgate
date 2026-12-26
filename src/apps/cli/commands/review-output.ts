@@ -26,7 +26,7 @@ const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   ORACLE_TIMEOUT: ["Check the last Oracle round and worker terminal before retrying.", "owlgate status"],
   INVALID_CONCLUSION: ["Inspect the invalid reviewer response and the validation errors.", "owlgate status"],
   INVALID_ORACLE_CONCLUSION: ["Inspect the validation errors, then run the same command again. The input file does not need an edit.", "owlgate status"],
-  REVIEWER_QUESTION: ["Answer the question in the reviewer terminal.", "owlgate status"],
+  REVIEWER_QUESTION: ["Answer in the reviewer terminal if needed. Run owlgate review as soon as the reviewer finishes.", "owlgate review"],
   ORACLE_QUESTION: ["Add the requested clarification to the plan, --note, or options file and re-run the command.", "owlgate status"],
   PLAN_BASIS_CHANGED: ["Run the same command again. The plan does not need an edit.", "owlgate status"],
   SCOPE_CHANGED: ["Run the review again on the same commit.", "owlgate review"],
@@ -86,7 +86,7 @@ export function failReview(code: string, message: string, exitCode: number, deta
   const [recovery, command] = RECOVERY[code] ?? ["Check the repository and the Orca environment.", "owlgate doctor"];
   return {
     ...errorOutput("review", code, message, exitCode, command, { ...details, recovery, skipCommand: SKIP_ESCAPE_COMMAND }),
-    plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines, ...(inspect ? [`Inspect: ${inspect}`] : [])], command ? `Run \`${command}\`. ${recovery}` : recovery),
+    plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines, ...(inspect ? [`Inspect: ${inspect}`] : [])], command && code !== "REVIEWER_QUESTION" ? `Run \`${command}\`. ${recovery}` : recovery),
   };
 }
 

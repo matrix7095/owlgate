@@ -75,3 +75,20 @@ accepts PTY, structured, and `orca_session_id:` chat handles on the same terms
 as `ready`. If a `starting` receipt ever provides `dispatchId` without a
 `terminal` handle, OwlGate still refuses the start and defensively calls
 `workerStop({ dispatchId })` before returning `dispatch_failed`.
+
+## Finishing a reviewer question
+
+Answer in the original terminal. Run `owlgate review` as soon as the reviewer
+finishes. Status reads the recorded history and leaves the question visible
+until a review settles it. An ordinary review that finds the original worker
+still asking or working returns `REVIEWER_QUESTION` again.
+
+A retained reviewer can write its conclusion after the CLI returns. At the
+first question of an eligible full review, OwlGate records the assignment
+fingerprint and the original deadline only if there is no conclusion yet.
+The next review checks the same inputs as interrupted recovery. It requires
+Orca to confirm success for the exact dispatch before the original deadline
+and a new conclusion that passes normal validation. This can also yield a
+BLOCK. The new record links to the question through `recovered_from`.
+Release targets only the original dispatch. Missing evidence, changed inputs,
+an expired deadline or a forced review require a fresh review.

@@ -695,7 +695,7 @@ describe("ADR-0016: L2 high-risk review warnings, opt-out tightening, and end-to
         store.upsertRound({ ...round, result: JSON.stringify({ ...warnPayloadBase, attention: "reviewer_question" }) });
         const stQuestion = await runCli(["status", "--attention", "--repo-root", repo], { cwd: repo, env, v1DbPath: dbPath, stateDir });
         expect(stQuestion.exitCode).toBe(0);
-        expect(stQuestion.plainText).toContain("Answer the reviewer in Orca.");
+        expect(stQuestion.plainText).toContain("Run owlgate review as soon as the reviewer finishes.");
         expect(stQuestion.plainText).toContain("High-risk review warning (L2):");
         expect(stQuestion.plainText).not.toContain("L2 human review required");
 
