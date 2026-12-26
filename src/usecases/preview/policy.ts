@@ -3,9 +3,8 @@ import { loadBundledL2Rules, loadPolicy, type PolicyFieldIssue, type PolicyLoadR
 import { loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { resolveRepoRoot } from "../../adapters/git/index.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
-import { formatUnavailableCandidatesNote } from "../../kernel/model-catalog.js";
 import { needsPlan } from "../../kernel/plan-evidence.js";
-import { decide, pickOracleModel, resolveCrossFamilyConfig, type AvailableModel, type ModelPick, type PolicyDecision, type PolicyEvent } from "../../kernel/policy.js";
+import { decide, selectOracleModel, resolveCrossFamilyConfig, type AvailableModel, type ModelPick, type PolicyDecision, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, type RiskAssessment } from "../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type ResolveRubricsResult, type RubricRole, type RubricStage } from "../../kernel/rubrics.js";
@@ -53,9 +52,9 @@ async function previewChange(request: PreviewRequest, ctx: RuntimeContext, basis
 const quotaOf = (available: readonly AvailableModel[], pick: ModelPick | null) => available.find((m) => m.agent === pick?.agent && m.model === pick.model)?.quota ?? null;
 
 function previewOracle(policy: OwlGatePolicy, { available, unavailableAgents }: ModelDiscoveryResult, { authorFamily }: Author): { readonly pick: ModelPick } | { readonly reason: string } {
-  const pick = pickOracleModel(policy, available, { authorFamily, unavailableAgents });
-  if (pick) return { pick };
-  const mustCross = resolveCrossFamilyConfig(policy).oracle === "require_cross", note = formatUnavailableCandidatesNote(policy.roles.oracle, unavailableAgents, mustCross ? authorFamily : null);
+  const selection = selectOracleModel(policy, available, { authorFamily, unavailableAgents });
+  if (selection.ok) return { pick: selection.pick };
+  const mustCross = resolveCrossFamilyConfig(policy).oracle === "require_cross", note = selection.notes;
   const reason = mustCross && authorFamily ? `cross_family.oracle=require_cross; no available cross-family Oracle model (author family: ${authorFamily})` : "No available Oracle model in candidate list";
   return { reason: note ? `${reason} (${note})` : reason };
 }

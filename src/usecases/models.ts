@@ -70,9 +70,9 @@ export async function discoverAvailableModels(orca: CatalogSource, opts: Discove
   const available: AvailableModel[] = [];
   const unavailableAgents: Record<string, string> = {}, cachedFallbackAgents: Record<string, string> = {};
   const offer = (models: readonly OrcaModelInfo[], fallbackReason?: string) => {
-    for (const { agent, model, family } of models) {
+    for (const { agent, model, family, efforts } of models) {
       const quota = resolveModelQuotaFromSnapshots(agent, model, family, quotas, nowMs);
-      available.push({ agent, model, family, ...(quota ? { quota } : {}), ...(fallbackReason ? { catalogFallbackReason: fallbackReason } : {}) });
+      available.push({ agent, model, family, ...(quota ? { quota } : {}), ...(fallbackReason ? { catalogFallbackReason: fallbackReason } : efforts?.length ? { efforts } : {}) });
     }
   };
   const { probeAgents } = opts;
