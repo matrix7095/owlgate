@@ -115,7 +115,8 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, errors
     ...(job.title ? { taskTitle: job.title } : {}), ...(t.runId ? { runId: t.runId } : {}), ...(job.from ? { fromTerminal: job.from } : {}),
     retryRequestId: deriveRetryRequestUUID(retries ? `${job.retrySeed}:retry${retries}` : job.retrySeed), keepOpen: job.keepOpen, cwd: job.repoRoot,
   });
-  if (!(res.status === "ready" || res.recoverableStartUnknown) || !res.dispatchId || !res.terminal) {
+  if (!(res.status === "ready" || res.status === "starting" || res.recoverableStartUnknown) || !res.dispatchId || !res.terminal) {
+    if (res.status === "starting" && res.dispatchId) await job.orca.workerStop?.({ dispatchId: res.dispatchId }).catch(() => {});
     if (t.owned.length > 0) await drain(job, t);
     job.store.closeRound(job.identity, " [retry dispatch failed]");
     return { ok: false, kind: "dispatch_failed", errorMessage: res.errorMessage, notes: res.notes };
@@ -123,6 +124,11 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, errors
   t.terminal = res.terminal;
   t.runId = res.runId ?? t.runId;
   if (!t.owned.includes(res.dispatchId)) t.owned.push(res.dispatchId);
+  if (res.status === "starting") {
+    job.progress?.(res.blockedReason
+      ? `Worker ${res.dispatchId} is live but blocked on ${res.blockedReason}; waiting for ${job.label} agent readiness`
+      : `Worker ${res.dispatchId} is live; waiting for ${job.label} agent readiness`);
+  }
   await nameAndInspect(job, t, res.terminal);
   const roundRecord = makeRoundRecord({
     ...job.identity, ...job.identity.pick, orcaRunId: t.runId ?? null, orcaTaskId: res.taskId ?? null, orcaDispatchId: res.dispatchId, terminalHandle: res.terminal, sessionId: t.sessionId,

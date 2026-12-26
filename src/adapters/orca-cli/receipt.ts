@@ -52,8 +52,10 @@ export function classifyReceipt(input: RawProcessOutcome): ClassifiedReceipt {
   if (isUnknownState(state)) return as("unknown", `receipt state=${state}`, ...turnNote);
   if (statesFailure(receipt, result)) return as("failed");
   const ended = input.exitCode === 0 && !input.timedOut && !input.signal;
-  if (ended && receipt?.["ok"] === true && state === "ready" && !unobserved && hasRequiredIds(result)) {
-    return as("ready", "concise receipt state=ready with run/task/dispatch ids", ...(textOf(result["recoveredFrom"]) ? ["recovered_from_start_unknown"] : []));
+  if (ended && receipt?.["ok"] === true && (state === "ready" || state === "starting") && !unobserved && hasRequiredIds(result)) {
+    const recovered = state === "ready" && textOf(result["recoveredFrom"]) ? ["recovered_from_start_unknown"] : [];
+    const blocked = state === "starting" && textOf(result["blockedReason"]) ? [`blocked_reason=${textOf(result["blockedReason"])}`] : [];
+    return as(state, `concise receipt state=${state} with run/task/dispatch ids`, ...recovered, ...blocked);
   }
   return as("unknown", ...turnNote, ...describeProcess(input));
 }
@@ -74,7 +76,7 @@ export function workerStartResult(ended: Required<RawProcessOutcome>): OrcaWorke
   const field = (key: keyof RecoverableStartUnknown) => known?.[key] ?? textOf(result?.[key]), keptOpen = result?.["keptOpen"];
   return compact({
     status, recoverableStartUnknown: known !== null, runId: field("runId"), taskId: field("taskId"), dispatchId: field("dispatchId"), terminal: field("terminal"),
-    workspace: textOf(result?.["workspace"]), state: field("state"), keptOpen: typeof keptOpen === "boolean" ? keptOpen : undefined,
+    workspace: textOf(result?.["workspace"]), state: field("state"), blockedReason: textOf(result?.["blockedReason"]), keptOpen: typeof keptOpen === "boolean" ? keptOpen : undefined,
     errorCode: textOf(error?.["code"]), errorMessage: textOf(error?.["message"]) ?? textOf(result?.["lastError"]) ?? textOf(ended.stderr), notes,
   });
 }

@@ -8,7 +8,7 @@ const FAILURES: readonly (readonly [state: string, meaning: string])[] = [
 ];
 const SETTLED_WORKERS = new Set(["succeeded", "failed", "completed", "stopped", "lost", "abandoned", "cancelled", "canceled"]);
 const SETTLED_DISPATCHES = new Set(["completed", "failed", "closed", "circuit_broken", "cancelled", "canceled", "stopped"]);
-const STARTING = new Set(["awaiting_agent", "terminal_readying"]);
+const STARTING = new Set(["starting", "awaiting_agent", "terminal_readying"]);
 
 /** What Orca says went wrong, or null. The first match in the table wins. */
 export function workerFailure({ outcome, workerState, dispatchState }: WorkerStates): string | null {

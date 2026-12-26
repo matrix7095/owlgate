@@ -75,7 +75,7 @@ export interface OrcaWorkerStartRequest {
   readonly timeoutMs?: number;
 }
 
-export type OrcaReceiptStatus = "ready" | "failed" | "unknown";
+export type OrcaReceiptStatus = "ready" | "starting" | "failed" | "unknown";
 
 export interface OrcaWorkerStartResult {
   readonly status: OrcaReceiptStatus;
@@ -86,6 +86,7 @@ export interface OrcaWorkerStartResult {
   readonly terminal?: string;
   readonly workspace?: string;
   readonly state?: string;
+  readonly blockedReason?: string;
   readonly keptOpen?: boolean;
   readonly errorCode?: string;
   readonly errorMessage?: string;
