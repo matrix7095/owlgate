@@ -14,7 +14,9 @@ const isPassedOn = ({ outcome }: Run): boolean => Boolean(outcome?.skipped || ou
 const count = <T>(list: readonly T[], isCounted: (item: T) => unknown): number => list.filter(isCounted).length;
 
 export function summarizeActivity(rows: readonly ActivityRow[], usageRequested: boolean, home?: string) {
-  const runs = rows.map((row): Run => ({ ...row, outcome: decodeRoundOutcome(row.round.result) })), reviews = runs.filter(isReviewer), skipped = reviews.filter((r) => r.outcome?.skipped), judged = reviews.filter((r) => !isPassedOn(r));
+  const runs = rows.map((row): Run => ({ ...row, outcome: decodeRoundOutcome(row.round.result) }))
+    .filter((r) => !(r.kind === "plan" && r.outcome?.confirmed));
+  const reviews = runs.filter(isReviewer), skipped = reviews.filter((r) => r.outcome?.skipped), judged = reviews.filter((r) => !isPassedOn(r));
   const worked = runs.filter((r) => r.round.agent && !r.outcome?.recoveredFrom && !(isReviewer(r) && isPassedOn(r))), dispatched = worked.filter(isReviewer), timings = phaseSummary();
   for (const { outcome } of judged) timings.add(outcome?.timingMs);
   const activity = {
