@@ -40,7 +40,8 @@ function readLauncher(file: string, env: NodeJS.ProcessEnv): Start | null {
 }
 
 export function resolveOrcaExecSpec(file: string, args: readonly string[], baseEnv: NodeJS.ProcessEnv = process.env): OrcaProgram {
-  if (process.platform !== "win32" && existsSync(file)) {
+  // Bare commands are resolved by PATH, not relative to the current directory.
+  if (process.platform !== "win32" && file.includes("/") && existsSync(file)) {
     try {
       const real = realpathSync(file), start = findInApp(real, baseEnv) ?? readLauncher(real, baseEnv);
       if (start) return { file: start.file, args: [...start.before, ...args], env: start.env };
