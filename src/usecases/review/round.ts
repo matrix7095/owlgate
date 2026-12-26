@@ -43,10 +43,10 @@ function nameTab({ desk, basis, store, caseId }: OwnedReview): string | undefine
   return reviewTabName(desk.repo, caseId, store.listCases({ kind: "review", status: "running", sinceIso: freshSince(basis) }).filter((c) => c.caseId !== caseId).map((c) => c.repo));
 }
 
-/** Closes the tab of a reviewer that this round does not go on with. */
+/** Stops the previous reviewer when this round starts a new session. */
 export async function closePreviousReviewer({ desk, basis, claim, store }: OwnedReview): Promise<void> {
   const { action } = claim.step, terminalHandle = action.kind === "dispatch_new" ? action.closePreviousTerminal : null;
-  if (terminalHandle) await teardownWorker(desk.orca, { dispatchIds: basis.rework ? collectTerminalDispatchIds(store, basis.rework.caseId, terminalHandle) : [], terminalHandle, settled: false });
+  if (terminalHandle && basis.rework) await teardownWorker(desk.orca, { dispatchIds: collectTerminalDispatchIds(store, basis.rework.caseId, terminalHandle), settled: false });
 }
 
 function startReviewer(owned: OwnedReview, request: ReviewRequest, work: Assignment, { deadlineMs, title }: { readonly deadlineMs: number; readonly title: string }) {
@@ -130,6 +130,6 @@ async function keepReviewerOpen({ desk }: OwnedReview, dispatchId: string): Prom
   if (desk.orca.workerKeepOpen && !await desk.orca.workerKeepOpen(dispatchId).catch(() => false)) desk.progress("Orca could not keep the reviewer tab open. A later review may start a new session.");
 }
 
-export function stopReviewer({ desk }: OwnedReview, { ownedDispatchIds, dispatchId, terminalHandle, runId }: SessionBase, settled: boolean, dispatchIds = ownedDispatchIds): Promise<void> {
-  return teardownAndDrainWorker(desk.orca, { dispatchIds, activeDispatchId: dispatchId, terminalHandle, settled, runId, fromTerminal: desk.from, ownedDispatchIds, pollIntervalMs: desk.pollIntervalMs });
+export function stopReviewer({ desk }: OwnedReview, { ownedDispatchIds, dispatchId, runId }: SessionBase, settled: boolean, dispatchIds = ownedDispatchIds): Promise<void> {
+  return teardownAndDrainWorker(desk.orca, { dispatchIds, activeDispatchId: dispatchId, settled, runId, fromTerminal: desk.from, ownedDispatchIds, pollIntervalMs: desk.pollIntervalMs });
 }

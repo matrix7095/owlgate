@@ -140,8 +140,8 @@ describe("resolveAuthor & worker lifecycle helpers for Orca chat sessions", () =
     })).toBe("idle");
     expect(await resolveProviderSessionIdForTerminal(fakeOrca, "orca_session_id:worker-chat-1")).toBe("prov-sess-99");
 
-    await teardownWorker(fakeOrca, { dispatchIds: ["disp_1"], terminalHandle: "orca_session_id:worker-chat-1", settled: true });
-    await teardownWorker(fakeOrca, { dispatchIds: ["disp_1"], activeDispatchId: "disp_1", terminalHandle: "orca_session_id:worker-chat-1", settled: false });
+    await teardownWorker(fakeOrca, { dispatchIds: ["disp_1"], settled: true });
+    await teardownWorker(fakeOrca, { dispatchIds: ["disp_1"], activeDispatchId: "disp_1", settled: false });
 
     expect(showTerminalCalls).toBe(0);
     expect(closeTerminalCalls).toBe(0);
