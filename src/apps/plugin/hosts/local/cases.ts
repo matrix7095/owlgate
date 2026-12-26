@@ -25,9 +25,13 @@ export function describeCase(entry: CaseEntry, { sessions, paths, homeDir, prima
   const { c, rounds, findings } = entry, { worktreePath } = c, last = rounds.at(-1);
   const current = matchSession(sessions, { sessionId: last?.sessionId ?? null, worktreePath, agent: last?.agent ?? null, startedAt: last?.startedAt ?? c.createdAt }, paths), isRunning = current?.running ?? c.status === "running";
   const { caseTokens, roundTokens, roundSessionIds } = readTranscripts(entry, isRunning, homeDir);
+  // A reused session can have its only measurement on an earlier round.
+  const measuredSessions = roundSessionIds.filter((_, i) => roundTokens[i] != null);
+  const useCaseTotal = current && measuredSessions.length > 1 && measuredSessions.includes(current.sessionId);
   const matches = rounds.map(({ sessionId, agent, startedAt }, i) => matchSession(sessions, { sessionId: roundSessionIds[i] ?? sessionId ?? null, worktreePath, agent: agent ?? null, startedAt }, paths));
   return {
-    caseRecord: c, rounds, findings, roundTokens, caseTokens: c.status === "skipped" ? null : current?.totalTokens ?? caseTokens, repoRoot: primaryOf(worktreePath),
+    caseRecord: c, rounds, findings, roundTokens, repoRoot: primaryOf(worktreePath),
+    caseTokens: c.status === "skipped" || useCaseTotal ? caseTokens : current?.totalTokens ?? caseTokens,
     sessionAliveByRound: rounds.map((round, i) => Boolean(matches[i]?.running || (round === last && isRunning && !round.endedAt))),
     matchedSessionIdByRound: rounds.map(({ sessionId }, i) => matches[i]?.sessionId ?? roundSessionIds[i] ?? sessionId ?? null),
   };
