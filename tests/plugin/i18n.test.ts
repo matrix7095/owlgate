@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
@@ -28,6 +28,7 @@ import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js"
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { formatCodexTrustReceipt } from "../../src/kernel/codex-trust.js";
 import { summarizeAgentGuidanceStatus } from "../../src/kernel/guidance-status.js";
+import { createInstallOrca } from "./helpers/install-orca.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";
 
 function mountPanelWithEnv(
@@ -284,41 +285,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       execFileSync("git", ["commit", "-q", "-m", "toggle flag\n\nOwlGate-Decision: dec-local-git"], { cwd: gitRepoDir });
       const attributedSha7 = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: gitRepoDir, encoding: "utf8" }).trim();
 
-      const fakeOrcaBin = join(tmpDir, "fake-orca.mjs");
-      const fakeStateFile = join(tmpDir, "fake-orca-state.json");
-      if (process.platform !== "win32") {
-        writeFileSync(
-          fakeOrcaBin,
-          `#!${process.execPath}
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-const statePath = ${JSON.stringify(fakeStateFile)};
-const load = () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { sent: [] });
-const save = (s) => writeFileSync(statePath, JSON.stringify(s));
-if (args[0] === "worktree" && args[1] === "list") {
-  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ id: "wt-1", path: "/srv/app", name: "app" }] } }));
-} else if (args[0] === "terminal" && args[1] === "create") {
-  save({ sent: [] });
-  console.log(JSON.stringify({ ok: true, result: { terminal: { handle: "term-inst-1" } } }));
-} else if (args[0] === "terminal" && args[1] === "send") {
-  const s = load();
-  const idx = args.indexOf("--text");
-  if (idx >= 0 && args[idx + 1]) s.sent.push(args[idx + 1]);
-  save(s);
-  console.log(JSON.stringify({ ok: true }));
-} else if (args[0] === "terminal" && args[1] === "read") {
-  const s = load();
-  const lines = ["@@OG-INSTALL-READY"];
-  if (s.sent.join("").includes("@@OG-PAYLOAD-END")) lines.push("@@OG-INSTALL-OK");
-  console.log(JSON.stringify({ ok: true, result: { terminal: { tail: lines, nextCursor: lines.length } } }));
-} else {
-  console.log(JSON.stringify({ ok: true }));
-}
-`,
-          { encoding: "utf8", mode: 0o755 },
-        );
-        chmodSync(fakeOrcaBin, 0o755);
-      }
+      const { bin: fakeOrcaBin } = createInstallOrca(tmpDir);
 
       const dbPath = join(tmpDir, "v1.sqlite");
       const store = new SqliteV1Store(dbPath);

@@ -10,7 +10,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { computeMedianMs, HostTimingTracker } from "../../src/apps/plugin/diagnostics.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "../../src/apps/plugin/host-key.js";
-import { activateSyncTerminals } from "../../src/apps/plugin/hosts/lifetime.js";
+import { activateSyncTerminals, isTransportOff } from "../../src/apps/plugin/hosts/lifetime.js";
 import { buildChunkCleanupCommand, buildChunkSliceCommand, buildPairedEnvCommand, buildPairedEnvSendCommands, wrapWindowsHostApiCommand } from "../../src/apps/plugin/hosts/scripts/index.js";
 import { buildCliInstallCommand, packBundledCliPayload } from "../../src/apps/plugin/hosts/scripts/install.js";
 import { classifyRemoteCommandPriority, runCliOnPairedEnv } from "../../src/apps/plugin/hosts/run-cli.js";
@@ -35,6 +35,7 @@ import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { buildV1PanelSnapshot } from "../helpers/local-host.js";
+import { createInstallOrca } from "./helpers/install-orca.js";
 import { testLocalPolicy as runV1PolicyTest } from "../../src/apps/plugin/hosts/local/policy-test.js";
 import { type V1ActionResult, type V1ConfigShowResponse, type V1GuidanceStatusResponse } from "../../src/apps/plugin/views/replies.js";
 import { type V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
@@ -576,6 +577,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     expect(decodedBundle.installer).not.toContain("raw.githubusercontent.com");
 
     const fakeHome = mkdtempSync(join(tmpdir(), "owlgate-remote-sync-"));
+    const wasUnloaded = isTransportOff();
     try {
       const isolatedEnv = (homeDir: string) => ({
         ...process.env,
@@ -824,138 +826,56 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(resolveInstallChunkSize("/usr/local/bin/orca", 16_000, "darwin")).toBe(16_000);
 
       if (process.platform !== "win32") {
-        const fakeOrcaDir = join(fakeHome, "fake-orca");
-        const stateFile = join(fakeOrcaDir, "state.json");
-        const fakeOrcaBin = join(fakeOrcaDir, "fake-orca.mjs");
-        mkdirSync(fakeOrcaDir, { recursive: true });
-        writeFileSync(
-          fakeOrcaBin,
-          `#!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-const statePath = ${JSON.stringify(stateFile)};
-const mode = process.env.FAKE_ORCA_MODE || "ok";
-const load = () => existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { sent: [], sentHadEnter: false, closed: false };
-const save = (s) => writeFileSync(statePath, JSON.stringify(s), "utf8");
-if (args[0] === "worktree" && args[1] === "list") {
-  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/repo" }] } }));
-} else if (args[0] === "terminal" && args[1] === "create") {
-  const s = load();
-  s.command = args[args.indexOf("--command") + 1];
-  save(s);
-  console.log(JSON.stringify({ ok: true, result: { terminal: { handle: "term-install-1" } } }));
-} else if (args[0] === "terminal" && args[1] === "send") {
-  const s = load();
-  if (args.includes("--enter")) s.sentHadEnter = true;
-  s.sent.push(args[args.indexOf("--text") + 1]);
-  save(s);
-  if (mode === "json-error" && s.sent.length === 2) {
-    console.log(JSON.stringify({ ok: false, error: { code: "relay_disconnected", message: "remote peer offline" } }));
-    process.exit(1);
-  }
-  if (mode === "silent-final-error" && args[args.indexOf("--text") + 1].includes("@@OG-PAYLOAD-END")) {
-    process.exit(1);
-  }
-  if (mode === "hang" && s.sent.length === 2) {
-    setTimeout(() => {}, 60_000);
-  } else {
-    console.log(JSON.stringify({ ok: true }));
-  }
-} else if (args[0] === "terminal" && args[1] === "read") {
-  const s = load();
-  const lines = ["@@OG-INSTALL-READY"];
-  if (s.sent.join("").includes("@@OG-PAYLOAD-END")) lines.push("@@OG-INSTALL-OK");
-  console.log(JSON.stringify({ ok: true, result: { terminal: { tail: lines, nextCursor: lines.length } } }));
-} else if (args[0] === "terminal" && args[1] === "close") {
-  const s = load();
-  s.closed = true;
-  save(s);
-  console.log(JSON.stringify({ ok: true }));
-} else {
-  console.log(JSON.stringify({ ok: true }));
-}
-`,
-          { encoding: "utf8", mode: 0o755 },
-        );
-        chmodSync(fakeOrcaBin, 0o755);
-
-        const syncRes = await installCliOnPairedEnv("MockEnv", {
-          orcaBin: fakeOrcaBin,
-          pluginRoot: process.cwd(),
-          chunkSize: 16_000,
-        });
-        expect(syncRes.ok).toBe(true);
+        // This test calls the installer directly, even if a previous test unloaded the worker.
+        activateSyncTerminals();
+        const normal = createInstallOrca(fakeHome);
+        const options = { pluginRoot: process.cwd(), chunkSize: 16_000 };
+        const syncRes = await installCliOnPairedEnv("MockEnv", { ...options, orcaBin: normal.bin });
+        expect(syncRes.ok, syncRes.message).toBe(true);
         expect(syncRes.message).toContain(`v${PLUGIN_VERSION}`);
-        const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as {
-          command: string;
-          sent: string[];
-          sentHadEnter: boolean;
-          closed: boolean;
-        };
+        const recorded = normal.read();
         expect(recorded.command).not.toContain("raw.githubusercontent.com");
         expect(recorded.command).toContain(packed.payload.sha256);
         expect(recorded.sentHadEnter).toBe(false);
         expect(recorded.sent.join("")).toBe(`@@OG-PAYLOAD-BEGIN${packed.payload.base64}@@OG-PAYLOAD-END`);
         expect(recorded.closed).toBe(true);
 
-        rmSync(stateFile, { force: true });
-        process.env["FAKE_ORCA_MODE"] = "json-error";
-        try {
-          const errRes = await installCliOnPairedEnv("MockEnvErr", {
-            orcaBin: fakeOrcaBin,
-            pluginRoot: process.cwd(),
-            chunkSize: 16_000,
-          });
-          const errState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
-          expect(errRes.ok).toBe(false);
-          expect(errRes.message).toContain("chunk 2/");
-          expect(errRes.message).toContain("remote peer offline (relay_disconnected)");
-          expect(errRes.message).not.toContain("Command failed:");
-          expect(errRes.message).not.toContain(errState.sent[1]!.slice(0, 40));
-        } finally {
-          delete process.env["FAKE_ORCA_MODE"];
-        }
+        const disconnected = createInstallOrca(fakeHome, "json-error");
+        const errRes = await installCliOnPairedEnv("MockEnvErr", { ...options, orcaBin: disconnected.bin });
+        const errState = disconnected.read();
+        expect(errRes.ok).toBe(false);
+        expect(errState.sent).toHaveLength(2);
+        expect(errRes.message).toContain("chunk 2/");
+        expect(errRes.message).toContain("remote peer offline (relay_disconnected)");
+        expect(errRes.message).not.toContain("Command failed:");
+        expect(errRes.message).not.toContain(errState.sent[1]!.slice(0, 40));
 
-        rmSync(stateFile, { force: true });
-        process.env["FAKE_ORCA_MODE"] = "hang";
-        try {
-          const timeoutRes = await installCliOnPairedEnv("MockEnvHang", {
-            orcaBin: fakeOrcaBin,
-            pluginRoot: process.cwd(),
-            chunkSize: 16_000,
-            timeoutMs: 3_000,
-          });
-          const hangState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
-          expect(timeoutRes.ok).toBe(false);
-          expect(timeoutRes.message).toContain("Package transfer timed out");
-          expect(timeoutRes.message).toContain("chunk 2/");
-          expect(timeoutRes.message).not.toContain("Command failed:");
-          expect(timeoutRes.message).not.toContain(hangState.sent[1]!.slice(0, 40));
-        } finally {
-          delete process.env["FAKE_ORCA_MODE"];
-        }
+        const hung = createInstallOrca(fakeHome, "hang");
+        const timeoutRes = await installCliOnPairedEnv("MockEnvHang", { ...options, orcaBin: hung.bin, timeoutMs: 3_000 });
+        const hangState = hung.read();
+        expect(timeoutRes.ok).toBe(false);
+        expect(hangState.sent).toHaveLength(2);
+        expect(timeoutRes.message).toContain("Package transfer timed out");
+        expect(timeoutRes.message).toContain("chunk 2/");
+        expect(timeoutRes.message).not.toContain("Command failed:");
+        expect(timeoutRes.message).not.toContain(hangState.sent[1]!.slice(0, 40));
 
-        rmSync(stateFile, { force: true });
-        process.env["FAKE_ORCA_MODE"] = "silent-final-error";
-        try {
-          const framedLen = "@@OG-PAYLOAD-BEGIN".length + packed.payload.base64.length + "@@OG-PAYLOAD-END".length;
-          const shortTailChunkSize = Math.floor((framedLen - 25) / 8);
-          const tailErrRes = await installCliOnPairedEnv("MockEnvTailErr", {
-            orcaBin: fakeOrcaBin,
-            pluginRoot: process.cwd(),
-            chunkSize: shortTailChunkSize,
-          });
-          const tailState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
-          const finalChunk = tailState.sent[tailState.sent.length - 1]!;
-          expect(finalChunk.length).toBeLessThan(80);
-          expect(tailErrRes.ok).toBe(false);
-          expect(tailErrRes.message).toContain("--text <omitted>");
-          expect(tailErrRes.message).not.toContain(finalChunk);
-        } finally {
-          delete process.env["FAKE_ORCA_MODE"];
-        }
+        const silent = createInstallOrca(fakeHome, "silent-final-error");
+        const framedLen = "@@OG-PAYLOAD-BEGIN".length + packed.payload.base64.length + "@@OG-PAYLOAD-END".length;
+        const shortTailChunkSize = Math.floor((framedLen - 25) / 8);
+        const tailErrRes = await installCliOnPairedEnv("MockEnvTailErr", {
+          orcaBin: silent.bin,
+          pluginRoot: process.cwd(),
+          chunkSize: shortTailChunkSize,
+        });
+        const finalChunk = silent.read().sent.at(-1)!;
+        expect(finalChunk.length).toBeLessThan(80);
+        expect(tailErrRes.ok).toBe(false);
+        expect(tailErrRes.message).toContain("--text <omitted>");
+        expect(tailErrRes.message).not.toContain(finalChunk);
       }
     } finally {
+      if (wasUnloaded && !isTransportOff()) await clearSyncTerminals({ deactivate: true });
       rmSync(fakeHome, { recursive: true, force: true });
     }
   }, 30_000);
