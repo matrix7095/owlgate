@@ -237,7 +237,7 @@ describe("pollWorkerUntilDone while worker is starting", () => {
   });
 });
 
-describe("End-to-end review and oracle plan flows when worker-start returns state=starting", () => {
+describe("End-to-end review and oracle plan flows with live worker-start receipts", () => {
   it("waits on a starting reviewer (surfacing blockedReason and null initial sessionId), settles PASS, and reuses PASS without a second start", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-starting-review-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-starting-review-state-"));
@@ -323,37 +323,54 @@ describe("End-to-end review and oracle plan flows when worker-start returns stat
     }
   });
 
-  it("stops a starting reviewer cleanly via workerStop when the review timeout expires", async () => {
+  it.each([
+    ["starting", "starting", 400],
+    ["ready", "running", 650],
+    ["ready", "completed", 650],
+    ["starting", "completed", 650],
+    ["ready", "completed", 300],
+    ["ready", "completed", 299],
+    ["starting", "completed", 15],
+  ] as const)("review budget of 300 ms: %s receipt, %s after %i ms", async (status, state, delay) => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-starting-timeout-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-starting-timeout-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
     try {
-      initTestRepo(dir);
+      const headSha = initTestRepo(dir);
       const policyPath = writePolicy(stateDir);
       const stopCalls: string[] = [];
+      const releases: string[] = [];
+      let starts = 0, conclusionFile = "";
 
       const fakeOrca: OrcaPort = {
         version: async () => "1.4.323",
         listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
         listModels: async () => [{ agent: "codex", model: "gpt-6.3-astra", family: "openai" }],
         listAgents: async () => [],
-        workerStart: async () => ({
-          status: "starting",
-          recoverableStartUnknown: false,
-          runId: "run_to_1",
-          taskId: "task_to_1",
-          dispatchId: "ctx_to_1",
-          terminal: "term_to_1",
-          state: "starting",
-          notes: [],
-        }),
-        workerRead: async (req) => {
-          vi.setSystemTime(Date.now() + 400);
-          return { ok: true, dispatchId: req.dispatchId, workerState: "starting", dispatchState: "pending", outcome: "in_progress", attention: [] };
+        workerStart: async (req) => {
+          starts++;
+          conclusionFile = join(dirname(req.specPath), "conclusion.json");
+          return {
+            status, state: status, recoverableStartUnknown: false, notes: [],
+            runId: `run_to_${starts}`, taskId: `task_to_${starts}`, dispatchId: `ctx_to_${starts}`, terminal: `term_to_${starts}`,
+          };
+        },
+        workerRead: async ({ dispatchId }) => {
+          vi.setSystemTime(Date.now() + (starts === 1 ? delay : 15));
+          if (starts === 1 && state !== "completed") {
+            return { ok: true, dispatchId, workerState: state, dispatchState: "pending", outcome: "in_progress", attention: [] };
+          }
+          writeFileSync(conclusionFile, JSON.stringify({ verdict: "PASS", head_sha: headSha, summary: "Clean", findings: [], resolved_prior_ids: [] }));
+          return { ok: true, dispatchId, workerState: "succeeded", dispatchState: "completed", outcome: "succeeded", attention: [] };
         },
         workerStop: async (req) => {
           stopCalls.push(req.dispatchId);
+          if (state === "completed") return { ok: true, dispatchId: req.dispatchId, alreadySettled: true };
           return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
+        },
+        workerRelease: async ({ dispatchId }) => {
+          releases.push(dispatchId);
+          return { ok: true, dispatchId, state: "released" };
         },
         checkMessages: async () => ({ ok: true, messages: [] }),
         sendMessage: async () => ({ ok: true }),
@@ -365,12 +382,30 @@ describe("End-to-end review and oracle plan flows when worker-start returns stat
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         const env = { ...process.env, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: "term_coord", OWLGATE_GLOBAL_POLICY_PATH: policyPath };
-        const res = await runCli(["review", "--base", "main", "--from", "term_coord", "--timeout", "0.005", "--json"], {
+        const review = () => runCli(["review", "--timeout", "0.005", "--json"], {
           cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca, env,
         });
-        expect(res.exitCode).toBe(10);
-        expect(res.output.error?.code).toBe("REVIEW_TIMEOUT");
-        expect(stopCalls).toEqual(["ctx_to_1"]);
+        const first = await review();
+        const store = new SqliteV1Store(dbPath);
+        const latest = store.findLatestCase({ role: "reviewer", kind: "review" });
+        const active = store.countActiveRunningAgents(new Date(Date.now() - 60_000).toISOString());
+        store.close();
+        expect(starts).toBe(1);
+        expect(active.size).toBe(0);
+        const timely = delay < 300;
+        expect(first.exitCode).toBe(timely ? 0 : 10);
+        if (timely) expect(first.output.data).toMatchObject({ verdict: "PASS", headSha });
+        else expect(first.output.error?.code).toBe("REVIEW_TIMEOUT");
+        expect(latest?.status).toBe(timely ? "pass" : "error");
+        expect(stopCalls).toEqual(timely ? [] : ["ctx_to_1"]);
+        expect(releases).toEqual(state === "completed" ? ["ctx_to_1"] : []);
+
+        const second = await review();
+        expect(second.exitCode).toBe(0);
+        expect(second.output.data).toMatchObject({ verdict: "PASS", headSha });
+        expect(starts).toBe(timely ? 1 : 2);
+        if (timely) expect(second.output.data).toHaveProperty("alreadyPassed", true);
+        else expect(second.output.data).not.toHaveProperty("alreadyPassed");
       } finally {
         vi.useRealTimers();
       }
