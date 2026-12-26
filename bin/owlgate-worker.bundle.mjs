@@ -7606,6 +7606,8 @@ import { homedir as homedir3 } from "node:os";
 import { join as join4 } from "node:path";
 var ORCA_BIN_CACHE = /* @__PURE__ */ new Map(), ORCA_BIN_FOUND_TTL_MS = 3e4, ORCA_BIN_FALLBACK_TTL_MS = 2e3;
 function resolveOrcaCliBin(platform = process.platform, homeDir = homedir3(), env = process.env) {
+  let sessionCommand = env.ORCA_CLI_COMMAND;
+  if (sessionCommand?.trim()) return sessionCommand;
   let dataDir = env.ORCA_USER_DATA_PATH, appDataRaw = env.APPDATA, localAppDataRaw = env.LOCALAPPDATA, xdgRaw = env.XDG_CONFIG_HOME, cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`, now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
   if (hit && now < hit.expiresAt) return hit.bin;
   let candidates = [];
@@ -7651,7 +7653,7 @@ function readLauncher(file, env) {
   return { file: node, before: [HAPPY_EYEBALLS_TIMEOUT_FLAG, script], env: userData && !clean.ORCA_USER_DATA_PATH ? { ...clean, ORCA_USER_DATA_PATH: userData } : clean };
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync4(file))
+  if (process.platform !== "win32" && file.includes("/") && existsSync4(file))
     try {
       let real = realpathSync(file), start = findInApp(real, baseEnv) ?? readLauncher(real, baseEnv);
       if (start) return { file: start.file, args: [...start.before, ...args], env: start.env };
@@ -13700,7 +13702,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.5", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
