@@ -11193,7 +11193,13 @@ var statesFailure = (receipt, result) => result ? result.state === "failed" || (
 ];
 function classifyReceipt(input) {
   let { receipt, notes } = readReceipt(input.stdout ?? ""), result = resultOf2(receipt), state = result?.state, unobserved = isUnobservedTurnStart(result), turnNote = unobserved ? ["turn start was not observed"] : [], as = (status, ...more) => ({ status, notes: [...notes, ...more], receipt, result });
-  return isUnknownState(state) ? as("unknown", `receipt state=${state}`, ...turnNote) : statesFailure(receipt, result) ? as("failed") : input.exitCode === 0 && !input.timedOut && !input.signal && receipt?.ok === !0 && state === "ready" && !unobserved && hasRequiredIds(result) ? as("ready", "concise receipt state=ready with run/task/dispatch ids", ...textOf(result.recoveredFrom) ? ["recovered_from_start_unknown"] : []) : as("unknown", ...turnNote, ...describeProcess(input));
+  if (isUnknownState(state)) return as("unknown", `receipt state=${state}`, ...turnNote);
+  if (statesFailure(receipt, result)) return as("failed");
+  if (input.exitCode === 0 && !input.timedOut && !input.signal && receipt?.ok === !0 && (state === "ready" || state === "starting") && !unobserved && hasRequiredIds(result)) {
+    let recovered = state === "ready" && textOf(result.recoveredFrom) ? ["recovered_from_start_unknown"] : [], blocked = state === "starting" && textOf(result.blockedReason) ? [`blocked_reason=${textOf(result.blockedReason)}`] : [];
+    return as(state, `concise receipt state=${state} with run/task/dispatch ids`, ...recovered, ...blocked);
+  }
+  return as("unknown", ...turnNote, ...describeProcess(input));
 }
 function isRecoverableStartUnknown(start) {
   let { process: ended, classification, receipt } = start ?? {}, result = resultOf2(receipt);
@@ -11212,6 +11218,7 @@ function workerStartResult(ended) {
     terminal: field("terminal"),
     workspace: textOf(result?.workspace),
     state: field("state"),
+    blockedReason: textOf(result?.blockedReason),
     keptOpen: typeof keptOpen == "boolean" ? keptOpen : void 0,
     errorCode: textOf(error?.code),
     errorMessage: textOf(error?.message) ?? textOf(result?.lastError) ?? textOf(ended.stderr),
@@ -13528,27 +13535,109 @@ function policyHasRepoOverride(policy) {
   return policy?.layers ? !!policy.layers.repo : policy?.source === "repo" ? !0 : void 0;
 }
 var repoPolicyPathOf = (policy) => policy?.layers?.repo ?? (policy?.source === "repo" ? policy.path : null);
-function parsePolicyObject(raw, source, path, { layers, fieldSources, hashes, locale } = {}) {
+function parsePolicyObject(raw, source, path, { layers, fieldSources, rubricFieldSources, hashes, locale } = {}) {
   let checked = validateOwlGatePolicy2(raw);
-  return checked.ok ? { ...policyObjectToSummaryView(checked.value, source, path, locale), ...compact({ layers, fieldSources: cleanPolicyFieldSources(fieldSources), hashes }) } : null;
+  return checked.ok ? { ...policyObjectToSummaryView(checked.value, source, path, locale), ...compact({ layers, fieldSources: cleanPolicyFieldSources(fieldSources), rubricFieldSources: cleanRubricFieldSources(rubricFieldSources), hashes }) } : null;
 }
+var isLayerSource = (v) => v === "default" || v === "global" || v === "repo";
 function cleanPolicyFieldSources(raw) {
-  let known2 = Object.entries(fieldsOf3(raw)).filter((entry) => entry[1] === "default" || entry[1] === "global" || entry[1] === "repo");
+  let known2 = Object.entries(fieldsOf3(raw)).filter((entry) => isLayerSource(entry[1]));
   return known2.length > 0 ? Object.fromEntries(known2) : void 0;
+}
+function cleanRubricFieldSources(raw) {
+  if (!isPlainObject(raw)) return;
+  let out = {};
+  for (let [id, entry] of Object.entries(raw)) {
+    if (!isPlainObject(entry)) continue;
+    let enforcement = isLayerSource(entry.enforcement) ? entry.enforcement : void 0, paths = isLayerSource(entry.paths) ? entry.paths : void 0;
+    (enforcement || paths) && (out[id] = { ...enforcement ? { enforcement } : {}, ...paths ? { paths } : {} });
+  }
+  return out;
 }
 
 // src/apps/plugin/policy/after-change.ts
-var orNull = (text4) => text4?.trim() ? text4 : null, withSources = (before, keys, sourceOf) => {
-  let fieldSources = { ...before, ...Object.fromEntries(keys.map((key) => [key, sourceOf(key)])) };
+var RUBRIC_ITEM_PREFIX = "rubrics.items.", RUBRIC_SUBKEY_RE = /^rubrics\.items\.(.+)\.(enforcement|paths)$/, orNull = (text4) => text4?.trim() ? text4 : null, withSources = (before, keys, sourceOf) => {
+  let fieldSources = { ...before, ...Object.fromEntries(keys.filter((key) => !RUBRIC_SUBKEY_RE.test(key)).map((key) => [key, sourceOf(key)])) };
   return Object.keys(fieldSources).length > 0 ? { fieldSources } : {};
 }, touchesDelegation = ({ keys }) => keys.some((key) => key === "delegation" || key.startsWith("delegation."));
-function globalAfter(before, { kind, keys }, reply) {
-  let hash2 = orNull(reply.hash === void 0 ? before.hashes?.global : reply.hash), path = reply.path ?? before.layers?.global ?? before.path ?? "~/.config/owlgate/policy.yaml";
-  return parsePolicyObject(reply.policy, hash2 ? "global" : "default", path, { layers: { global: hash2 ? path : null, repo: null }, ...withSources(before.fieldSources, keys, () => kind === "save" ? "global" : "default"), hashes: { global: hash2, repo: null } });
+function fallbackRubricSource(id, items, lower) {
+  let item = items?.[id];
+  if (!item) return;
+  let next = { ...item.enforcement !== void 0 ? { enforcement: lower } : {}, ...item.paths !== void 0 ? { paths: lower } : {} };
+  return next.enforcement || next.paths ? next : void 0;
 }
-function repoAfter(before, below, repoRoot, { kind, keys }, reply) {
-  let firstKnown = (...hashes) => orNull(hashes.find((hash2) => hash2 !== void 0)), globalHash = firstKnown(reply.globalHash, before.hashes?.global ?? below?.hashes?.global), repoHash = firstKnown(reply.repoHash, reply.hash, before.hashes?.repo), globalPath = reply.globalPath ?? before.layers?.global ?? below?.layers?.global ?? null, repoPath = reply.repoPath ?? reply.path ?? before.layers?.repo ?? `${repoRoot}/.owlgate/policy.yaml`, lower = globalPath ? "global" : "default", source = repoHash ? "repo" : lower, sourceOf = (key) => kind === "save" ? "repo" : kind === "promote" ? "global" : below?.fieldSources?.[key] ?? lower;
-  return parsePolicyObject(reply.policy, source, repoHash ? repoPath : globalPath ?? repoPath, { layers: { global: globalPath, repo: repoHash ? repoPath : null }, ...withSources(before.fieldSources, keys, sourceOf), hashes: { global: globalHash, repo: repoHash } });
+function inheritedRubricSource(id, scope2, below, items, lower) {
+  return scope2 === "repo" ? below ? below[id] : fallbackRubricSource(id, items, lower) : void 0;
+}
+function rubricSourcesAfterSave(before, edit, scope2, below, items, lower) {
+  if (!edit.patch && edit.keys.some((key) => key.startsWith(RUBRIC_ITEM_PREFIX))) return;
+  let next = { ...before };
+  for (let [id, entry] of Object.entries(edit.patch?.rubrics?.items ?? {})) {
+    let updated = entry === null ? inheritedRubricSource(id, scope2, below, items, lower) : { ...next[id], ...entry.enforcement !== void 0 ? { enforcement: scope2 } : {}, ...entry.paths !== void 0 ? { paths: scope2 } : {} };
+    updated && (updated.enforcement || updated.paths) ? next[id] = updated : delete next[id];
+  }
+  return next;
+}
+function unsetRubricKey(next, key, scope2, below, items, lower) {
+  if (key === "rubrics" || key === "rubrics.items") {
+    for (let id of Object.keys(next)) delete next[id];
+    if (scope2 === "repo") for (let id of /* @__PURE__ */ new Set([...Object.keys(below ?? {}), ...Object.keys(items ?? {})])) {
+      let inherited2 = inheritedRubricSource(id, scope2, below, items, lower);
+      inherited2 && (next[id] = inherited2);
+    }
+    return;
+  }
+  if (!key.startsWith(RUBRIC_ITEM_PREFIX)) return;
+  let rest = key.slice(RUBRIC_ITEM_PREFIX.length), sub = /^(.*)\.(enforcement|paths)$/.exec(rest);
+  if (sub) {
+    let id = sub[1], field = sub[2], other = field === "enforcement" ? "paths" : "enforcement", kept = next[id]?.[other], inherited2 = inheritedRubricSource(id, scope2, below, items, lower)?.[field], updated = { ...kept ? { [other]: kept } : {}, ...inherited2 ? { [field]: inherited2 } : {} };
+    updated.enforcement || updated.paths ? next[id] = updated : delete next[id];
+    return;
+  }
+  let inherited = inheritedRubricSource(rest, scope2, below, items, lower);
+  inherited ? next[rest] = inherited : delete next[rest];
+}
+function promoteRubricKey(next, key) {
+  if (!key.startsWith(RUBRIC_ITEM_PREFIX)) return;
+  let rest = key.slice(RUBRIC_ITEM_PREFIX.length), sub = /^(.*)\.(enforcement|paths)$/.exec(rest);
+  if (sub) {
+    let id = sub[1], field = sub[2], cur2 = next[id];
+    cur2?.[field] === "repo" && (next[id] = { ...cur2, [field]: "global" });
+    return;
+  }
+  let cur = next[rest];
+  cur && (next[rest] = { ...cur.enforcement ? { enforcement: cur.enforcement === "repo" ? "global" : cur.enforcement } : {}, ...cur.paths ? { paths: cur.paths === "repo" ? "global" : cur.paths } : {} });
+}
+function nextRubricSources(before, below, edit, scope2, lower, items) {
+  if (!before) return;
+  if (edit.kind === "save") return rubricSourcesAfterSave(before, edit, scope2, below, items, lower);
+  let next = { ...before };
+  for (let key of edit.keys) edit.kind === "unset" ? unsetRubricKey(next, key, scope2, below, items, lower) : promoteRubricKey(next, key);
+  return next;
+}
+function rubricEntrySource(sub, fallback) {
+  return sub?.enforcement === "repo" || sub?.paths === "repo" ? "repo" : sub?.enforcement === "global" || sub?.paths === "global" ? "global" : fallback;
+}
+function syncRubricSubkeyFieldSources(parsed, edit, rubricFieldSources, lower) {
+  let subIds = [...new Set(edit.keys.map((key) => RUBRIC_SUBKEY_RE.exec(key)?.[1]).filter((id) => !!id))];
+  if (subIds.length === 0 || !rubricFieldSources) return rubricFieldSources ? { ...parsed, rubricFieldSources } : parsed;
+  let fieldSources = { ...parsed.fieldSources };
+  for (let id of subIds) fieldSources[`${RUBRIC_ITEM_PREFIX}${id}`] = rubricEntrySource(rubricFieldSources[id], lower);
+  return { ...parsed, fieldSources, rubricFieldSources };
+}
+function withRubricSources(parsed, before, below, edit, scope2, lower) {
+  if (!parsed) return null;
+  let rubricFieldSources = nextRubricSources(before, below, edit, scope2, lower, parsed.rubrics?.items);
+  return syncRubricSubkeyFieldSources(parsed, edit, rubricFieldSources, lower);
+}
+function globalAfter(before, edit, reply) {
+  let { kind, keys } = edit, hash2 = orNull(reply.hash === void 0 ? before.hashes?.global : reply.hash), path = reply.path ?? before.layers?.global ?? before.path ?? "~/.config/owlgate/policy.yaml", parsed = parsePolicyObject(reply.policy, hash2 ? "global" : "default", path, { layers: { global: hash2 ? path : null, repo: null }, ...withSources(before.fieldSources, keys, () => kind === "save" ? "global" : "default"), hashes: { global: hash2, repo: null } });
+  return withRubricSources(parsed, before.rubricFieldSources, void 0, edit, "global", "default");
+}
+var firstHash = (...hashes) => orNull(hashes.find((hash2) => hash2 !== void 0));
+function repoAfter(before, below, repoRoot, edit, reply) {
+  let { kind, keys } = edit, globalHash = firstHash(reply.globalHash, before.hashes?.global, below?.hashes?.global), repoHash = firstHash(reply.repoHash, reply.hash, before.hashes?.repo), globalPath = reply.globalPath ?? before.layers?.global ?? below?.layers?.global ?? null, repoPath = reply.repoPath ?? reply.path ?? before.layers?.repo ?? `${repoRoot}/.owlgate/policy.yaml`, lower = globalPath ? "global" : "default", source = repoHash ? "repo" : lower, sourceOf = (key) => kind === "save" ? "repo" : kind === "promote" ? "global" : below?.fieldSources?.[key] ?? lower, parsed = parsePolicyObject(reply.policy, source, repoHash ? repoPath : globalPath ?? repoPath, { layers: { global: globalPath, repo: repoHash ? repoPath : null }, ...withSources(before.fieldSources, keys, sourceOf), hashes: { global: globalHash, repo: repoHash } });
+  return withRubricSources(parsed, before.rubricFieldSources, below?.rubricFieldSources, edit, "repo", lower);
 }
 var changedFile = (reply, before, repoRoot) => reply.repoPath ?? reply.path ?? repoPolicyPathOf(before) ?? `${repoRoot}/.owlgate/policy.yaml`, { max_concurrent_per_agent: _agents, generated_paths: _paths, ...REVIEW } = DEFAULT_REVIEW_CONFIG, DELEGATION = { enabled: !0, quiet_window: null, script: null, default_lease_ttl: "8h", max_decisions_per_lease: 5, allowed_paths: null }, LayerPicker = class {
   constructor(own) {
@@ -13566,20 +13655,36 @@ var changedFile = (reply, before, repoRoot) => reply.repoPath ?? reply.path ?? r
     return Object.fromEntries(Object.entries(defaults).map(([key, fallback]) => [key, this.one(`${prefix}.${key}`, ofRepo?.[key], ofGlobal?.[key]) ?? fallback]));
   }
 };
+function pickRubricSubfield(field, own, below, repoItem, globalItem, rest) {
+  if (own?.[field] === "repo") return { value: repoItem?.[field], source: "repo" };
+  let value = globalItem?.[field];
+  return { value, source: value !== void 0 ? below?.[field] ?? rest : void 0 };
+}
+function mergeRubricItems(repo, global, pick2, rest) {
+  let repoItems = repo.rubrics?.items ?? {}, globalItems = global.rubrics?.items ?? {};
+  if (!repo.rubricFieldSources) return { items: pick2.each("rubrics.items", repoItems, globalItems) };
+  let items = {}, sources = {};
+  for (let id of /* @__PURE__ */ new Set([...Object.keys(globalItems), ...Object.keys(repoItems)])) {
+    let enf = pickRubricSubfield("enforcement", repo.rubricFieldSources[id], global.rubricFieldSources?.[id], repoItems[id], globalItems[id], rest), paths = pickRubricSubfield("paths", repo.rubricFieldSources[id], global.rubricFieldSources?.[id], repoItems[id], globalItems[id], rest);
+    (enf.value !== void 0 || paths.value !== void 0) && (items[id] = { ...enf.value !== void 0 ? { enforcement: enf.value } : {}, ...paths.value !== void 0 ? { paths: paths.value } : {} }), (enf.source || paths.source) && (sources[id] = { ...enf.source ? { enforcement: enf.source } : {}, ...paths.source ? { paths: paths.source } : {} });
+  }
+  return { items, rubricFieldSources: sources };
+}
 function mergeGlobalIntoRepoPolicy(repo, global) {
   let own = repo.fieldSources;
   if (!own || !isValidPolicySummary(repo) || !isValidPolicySummary(global)) return null;
-  let pick2 = new LayerPicker(own), rest = global.hashes?.global ? "global" : "default", { rubrics } = repo, lower = global.rubrics;
+  let pick2 = new LayerPicker(own), rest = global.hashes?.global ? "global" : "default", { rubrics } = repo, lower = global.rubrics, mergedRubrics = rubrics || lower ? mergeRubricItems(repo, global, pick2, rest) : null;
   return {
     ...repo,
     layers: { global: global.layers?.global ?? null, repo: repo.layers?.repo ?? repo.path },
     hashes: { global: global.hashes?.global ?? null, repo: repo.hashes?.repo ?? null },
     fieldSources: { ...global.fieldSources, ...Object.fromEntries(Object.entries(own).map(([key, source]) => [key, source === "repo" ? source : global.fieldSources?.[key] ?? rest])) },
+    ...mergedRubrics?.rubricFieldSources ? { rubricFieldSources: mergedRubrics.rubricFieldSources } : {},
     crossFamily: { reviewer: pick2.one("cross_family.reviewer", repo.crossFamily.reviewer, global.crossFamily.reviewer), oracle: pick2.one("cross_family.oracle", repo.crossFamily.oracle, global.crossFamily.oracle) },
     review: pick2.fields("review", repo.review, global.review, REVIEW),
     quota: { agents: pick2.each("quota.agents", repo.quota?.agents, global.quota?.agents) },
     ...repo.delegation || global.delegation ? { delegation: pick2.fields("delegation", repo.delegation, global.delegation, DELEGATION) } : {},
-    ...rubrics || lower ? { rubrics: { ...pick2.fields("rubrics", rubrics, lower, { max_tokens_per_stage: 800 }), items: pick2.each("rubrics.items", rubrics?.items, lower?.items) } } : {},
+    ...mergedRubrics ? { rubrics: { ...pick2.fields("rubrics", rubrics, lower, { max_tokens_per_stage: 800 }), items: mergedRubrics.items } } : {},
     oracle: pick2.fields("oracle", repo.oracle, global.oracle, { confirm_plans: !1 }),
     oracleCandidates: pick2.one("roles.oracle", repo.oracleCandidates, global.oracleCandidates),
     reviewerCandidates: pick2.one("roles.reviewer", repo.reviewerCandidates, global.reviewerCandidates),
@@ -13595,7 +13700,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13886,7 +13991,23 @@ function pathsOfRepo(repoRoot, repos) {
 }
 
 // src/apps/plugin/policy/known.ts
-var fileOf = (repoRoot) => normRepoPathKey(`${repoRoot.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`), isSame = (a, b) => normRepoPathKey(a) === normRepoPathKey(b), KnownPolicies = class {
+var fileOf = (repoRoot) => normRepoPathKey(`${repoRoot.replace(/[\\/]+$/, "")}/.owlgate/policy.yaml`), isSame = (a, b) => normRepoPathKey(a) === normRepoPathKey(b), snapTime = (snap) => Date.parse(snap.lastSuccessAt ?? snap.refreshedAt) || 0;
+function matchesExpected(policy, expected, scope2) {
+  if (!expected) return !0;
+  if (expected.hash !== void 0 && (policy.hashes ? policy.hashes[scope2] ?? "absent" : void 0) !== expected.hash)
+    return !1;
+  if (scope2 === "repo" && expected.path?.trim()) {
+    let actualPath = repoPolicyPathOf(policy);
+    if (!actualPath || !isSame(actualPath, expected.path)) return !1;
+  }
+  return !0;
+}
+function pickCandidate(candidates, expected, scope2) {
+  let usable = candidates.filter((c) => !!(c && matchesExpected(c.policy, expected, scope2)));
+  if (usable.length !== 0)
+    return usable.reduce((best, cur) => cur.at > best.at ? cur : best).policy;
+}
+var KnownPolicies = class {
   constructor(parts) {
     this.parts = parts;
   }
@@ -13895,9 +14016,13 @@ var fileOf = (repoRoot) => normRepoPathKey(`${repoRoot.replace(/[\\/]+$/, "")}/.
   familyOf(hostId, repoRoot, repos = []) {
     return pathsOfRepo(repoRoot, [...repos, ...this.parts.snapshots.knownRepos(hostId)]);
   }
-  policyOf(base, repoRoot) {
-    let { snapshots, policies } = this.parts, { hostId } = base;
-    return base.repoRoot === repoRoot ? base.policy : snapshots.goodRepo(hostId, repoRoot)?.snap.policy ?? policies.get(hostId, repoRoot)?.policy;
+  policyOf(base, repoRoot, expected) {
+    let { snapshots, policies } = this.parts, { hostId } = base, cached = policies.get(hostId, repoRoot), goodRepo = snapshots.goodRepo(hostId, repoRoot), goodHost = snapshots.good(hostId), fromBase = base.repoRoot && isSame(base.repoRoot, repoRoot) ? { policy: base.policy, at: goodHost?.liveAt ?? snapTime(base) } : null, fromGoodRepo = goodRepo ? { policy: goodRepo.snap.policy, at: goodRepo.liveAt ?? snapTime(goodRepo.snap) } : null;
+    return pickCandidate([cached && { policy: cached.policy, at: cached.fetchedAtMs }, fromBase, fromGoodRepo], expected, "repo");
+  }
+  globalPolicyOf(base, expected) {
+    let { snapshots, policies } = this.parts, { hostId } = base, cached = policies.get(hostId, null), goodHost = snapshots.good(hostId), fromBase = base.globalPolicy ? { policy: base.globalPolicy, at: goodHost?.liveAt ?? snapTime(base) } : null, fallback = !base.globalPolicy && base.policy.source !== "repo" ? { policy: base.policy, at: snapTime(base) } : null;
+    return pickCandidate([cached && { policy: cached.policy, at: cached.fetchedAtMs }, fromBase, fallback], expected, "global");
   }
   /** The other paths of a repository. */
   forgetFamily(hostId, repoRoot) {
@@ -14034,16 +14159,16 @@ var PolicyEditor = class {
   async write(target, { patch, expectHash, expectPath, context: { locale, isScopeImplied } }) {
     let { clients, log, now } = this.parts, { hostId, scope: scope2, repoRoot } = target, startedAt = now(), envName = envNameOf(hostId), lo = { locale }, change = await (await clients.for(hostId, locale)).savePolicy({ scope: scope2, repoRoot, patch, expectHash, expectPath, isScopeImplied });
     log.add({ level: change.ok ? "info" : "error", event: "v1.config.save", hostId, durationMs: now() - startedAt, detail: change.ok ? `saved ${scope2} policy` : change.error ?? "failed" });
-    let done2 = scope2 === "global" ? m.worker_config_saved_global({}, lo) : envName ? m.worker_config_saved_remote({ envName }, lo) : m.worker_config_saved_local({}, lo);
-    return { result: await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch) }, { done: done2, failed: m.worker_config_save_failed({}, lo) }), isOk: change.ok, isConflict: change.conflict === !0, hash: change.ok && change.hash?.trim() || null, path: change.ok && scope2 === "repo" ? change.repoPath ?? change.path ?? void 0 : void 0 };
+    let done2 = scope2 === "global" ? m.worker_config_saved_global({}, lo) : envName ? m.worker_config_saved_remote({ envName }, lo) : m.worker_config_saved_local({}, lo), expected = expectHash !== void 0 || scope2 === "repo" && expectPath ? { hash: expectHash, path: scope2 === "repo" ? expectPath : void 0 } : void 0;
+    return { result: await this.finish(target, change, { kind: "save", keys: patchedPolicyKeys(patch), patch, ...expected ? { expected } : {} }, { done: done2, failed: m.worker_config_save_failed({}, lo) }), isOk: change.ok, isConflict: change.conflict === !0, hash: change.ok && change.hash?.trim() || null, path: change.ok && scope2 === "repo" ? change.repoPath ?? change.path ?? void 0 : void 0 };
   }
   unset({ keys, expectHash, expectPath, ...request3 }) {
-    let lo = { locale: this.parts.session.localeOf(request3) };
-    return this.changeKeys(request3, { kind: "unset", keys }, { empty: m.worker_config_unset_empty({}, lo), done: m.settings_unset_ok({}, lo), failed: m.worker_config_unset_failed({}, lo) }, (client, { scope: scope2, repoRoot }) => client.unsetPolicy({ scope: scope2, repoRoot, keys, expectHash, expectPath: scope2 === "repo" ? expectPath : void 0 }));
+    let lo = { locale: this.parts.session.localeOf(request3) }, isRepo = request3.scope !== "global", expected = expectHash !== void 0 || isRepo && expectPath ? { hash: expectHash, path: isRepo ? expectPath : void 0 } : void 0;
+    return this.changeKeys(request3, { kind: "unset", keys, ...expected ? { expected } : {} }, { empty: m.worker_config_unset_empty({}, lo), done: m.settings_unset_ok({}, lo), failed: m.worker_config_unset_failed({}, lo) }, (client, { scope: scope2, repoRoot }) => client.unsetPolicy({ scope: scope2, repoRoot, keys, expectHash, expectPath: scope2 === "repo" ? expectPath : void 0 }));
   }
   promote({ keys, expectRepoHash, expectGlobalHash, expectRepoPath, ...request3 }) {
-    let lo = { locale: this.parts.session.localeOf(request3) };
-    return this.changeKeys({ ...request3, scope: "repo" }, { kind: "promote", keys }, { empty: m.worker_config_promote_empty({}, lo), done: m.settings_promoted_ok({}, lo), failed: m.worker_config_promote_failed({}, lo) }, (client, { repoRoot }) => client.promotePolicy({ repoRoot: repoRoot ?? "", keys, expectRepoHash, expectGlobalHash, expectRepoPath }));
+    let lo = { locale: this.parts.session.localeOf(request3) }, expected = expectRepoHash !== void 0 || expectRepoPath ? { hash: expectRepoHash, path: expectRepoPath } : void 0;
+    return this.changeKeys({ ...request3, scope: "repo" }, { kind: "promote", keys, ...expected ? { expected } : {} }, { empty: m.worker_config_promote_empty({}, lo), done: m.settings_promoted_ok({}, lo), failed: m.worker_config_promote_failed({}, lo) }, (client, { repoRoot }) => client.promotePolicy({ repoRoot: repoRoot ?? "", keys, expectRepoHash, expectGlobalHash, expectRepoPath }));
   }
   async changeKeys(request3, edit, words, run2) {
     let locale = this.parts.session.localeOf(request3), target = await this.target(request3), isPromoted = edit.kind === "promote";
@@ -14073,10 +14198,14 @@ var PolicyEditor = class {
   }
   computeAfter({ scope: scope2, repoRoot }, base, change, edit) {
     if (scope2 === "global") {
-      let policy2 = globalAfter(base.globalPolicy ?? base.policy, edit, change), shown = policy2 && (base.policy.source === "repo" ? mergeGlobalIntoRepoPolicy(base.policy, policy2) : policy2);
+      let before2 = this.known.globalPolicyOf(base, edit.expected), policy2 = before2 ? globalAfter(before2, edit, change) : null, shownRepo = base.repoRoot ? this.known.policyOf(base, base.repoRoot) ?? base.policy : base.policy, shown = policy2 && (shownRepo.source === "repo" ? mergeGlobalIntoRepoPolicy(shownRepo, policy2) : policy2);
       return policy2 && shown ? { policy: policy2, snapshot: this.known.changeGlobal(base, shown, policy2) } : null;
     }
-    let before = this.known.policyOf(base, repoRoot), policy = before ? repoAfter(before, base.globalPolicy, repoRoot, edit, change) : null;
+    let before = this.known.policyOf(base, repoRoot, edit.expected);
+    if (!before) return null;
+    let globalExpected = before.hashes ? { hash: before.hashes.global ?? "absent" } : void 0, below = this.known.globalPolicyOf(base, globalExpected);
+    if (edit.kind === "unset" && base.globalPolicy && globalExpected && !below) return null;
+    let policy = repoAfter(before, below, repoRoot, edit, change);
     return policy ? { policy, snapshot: this.known.changeRepo(base, { repoRoot, policy, isPromoted: edit.kind === "promote", file: changedFile(change, before, repoRoot), hadFile: !!repoPolicyPathOf(before) }) } : null;
   }
   /** Reads only the policies again. */
@@ -15170,16 +15299,20 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/policy-layers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"], ORACLE_SCALAR_KEYS = ["plan_max_rounds", "confirm_plans"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isSet = (v) => v !== void 0, isFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", isNumber = (v) => typeof v == "number", all = (keys, accepts) => Object.fromEntries(keys.map((k) => [k, accepts])), pick = (from, fields) => Object.fromEntries(Object.entries(fields).filter(([k, accepts]) => accepts(from[k])).map(([k]) => [k, structuredClone(from[k])])), SECTIONS2 = [
+var REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"], ORACLE_SCALAR_KEYS = ["plan_max_rounds", "confirm_plans"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isSet = (v) => v !== void 0, isFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", isNumber = (v) => typeof v == "number", RUBRIC_FIELDS = { enforcement: (v) => typeof v == "string", paths: Array.isArray }, all = (keys, accepts) => Object.fromEntries(keys.map((k) => [k, accepts])), pick = (from, fields) => Object.fromEntries(Object.entries(fields).filter(([k, accepts]) => accepts(from[k])).map(([k]) => [k, structuredClone(from[k])])), SECTIONS2 = [
   { name: "cross_family", fields: all(["reviewer", "oracle"], isFamily), keepEmpty: !0 },
   { name: "roles", fields: all(["oracle", "reviewer"], Array.isArray), keepEmpty: !0 },
   { name: "review", fields: { ...all(REVIEW_SCALAR_KEYS, isSet), generated_paths: Array.isArray }, keepEmpty: !0 },
   { name: "oracle", fields: { ...all(ORACLE_SCALAR_KEYS, isSet), require_plan_for: Array.isArray } },
   { name: "quota", fields: {}, entries: { key: "agents", idOf: (raw) => raw.trim().toLowerCase(), merge: (_, own) => pick(own, { session: isNumber, weekly: isNumber }) } },
   { name: "delegation", fields: all(DELEGATION_KEYS, isSet), nullRemoves: !0 },
-  { name: "rubrics", fields: { max_tokens_per_stage: isNumber }, entries: { key: "items", idOf: (raw) => raw, merge: (below, own) => ({ ...below, ...pick(own, { enforcement: (v) => typeof v == "string", paths: Array.isArray }) }) } }
+  { name: "rubrics", fields: { max_tokens_per_stage: isNumber }, entries: { key: "items", idOf: (raw) => raw, merge: (below, own) => ({ ...below, ...pick(own, RUBRIC_FIELDS) }) } }
 ], copyOf = (v) => isPlainObject(v) ? { ...v } : {};
-function applyPolicyOverlayLayer(merged, fieldSources, layer, source) {
+function noteRubricSources(into, id, entry, source) {
+  let hasEnf = RUBRIC_FIELDS.enforcement(entry.enforcement), hasPaths = RUBRIC_FIELDS.paths(entry.paths);
+  (hasEnf || hasPaths) && (into[id] = { ...into[id], ...hasEnf ? { enforcement: source } : {}, ...hasPaths ? { paths: source } : {} });
+}
+function applyPolicyOverlayLayer(merged, fieldSources, layer, source, rubricFieldSources) {
   isPlainObject(merged.cross_family) || (merged.cross_family = { ...DEFAULT_CROSS_FAMILY_CONFIG });
   for (let { name, fields, entries, keepEmpty, nullRemoves } of SECTIONS2) {
     let own = layer[name];
@@ -15192,7 +15325,7 @@ function applyPolicyOverlayLayer(merged, fieldSources, layer, source) {
       let below = copyOf(into[entries.key]);
       for (let [raw, entry] of Object.entries(ownEntries)) {
         let id = entries.idOf(raw);
-        !id || !isPlainObject(entry) || (below[id] = entries.merge(copyOf(below[id]), entry), fieldSources[`${name}.${entries.key}.${id}`] = source);
+        !id || !isPlainObject(entry) || (below[id] = entries.merge(copyOf(below[id]), entry), fieldSources[`${name}.${entries.key}.${id}`] = source, rubricFieldSources && name === "rubrics" && noteRubricSources(rubricFieldSources, id, entry, source));
       }
       Object.keys(below).length > 0 && (into[entries.key] = below);
     }
@@ -15211,8 +15344,8 @@ var NAMED_DEFAULTS = [
   ...DELEGATION_KEYS.map((k) => `delegation.${k}`)
 ];
 function startPolicyLayers(base) {
-  let { reviewer, oracle } = resolveCrossFamilyConfig(base), merged = { version: 1, cross_family: { reviewer, oracle } }, fieldSources = Object.fromEntries(NAMED_DEFAULTS.map((k) => [k, "default"]));
-  return applyPolicyOverlayLayer(merged, fieldSources, { ...base, delegation: base.delegation && { ...base.delegation, script: void 0 }, review: base.review && Object.keys(base.review).length > 0 ? base.review : void 0 }, "default"), { merged, fieldSources };
+  let { reviewer, oracle } = resolveCrossFamilyConfig(base), merged = { version: 1, cross_family: { reviewer, oracle } }, fieldSources = Object.fromEntries(NAMED_DEFAULTS.map((k) => [k, "default"])), rubricFieldSources = {};
+  return applyPolicyOverlayLayer(merged, fieldSources, { ...base, delegation: base.delegation && { ...base.delegation, script: void 0 }, review: base.review && Object.keys(base.review).length > 0 ? base.review : void 0 }, "default", rubricFieldSources), { merged, fieldSources, rubricFieldSources };
 }
 
 // src/kernel/policy-edit.ts
@@ -15611,10 +15744,10 @@ function loadDefaultPolicy(repoRoot, override) {
   let loaded = checkDefault(file ? readPolicyYaml(file, "default") : parsePolicyYaml(embedded, path, "default"), path);
   return loaded.ok && version && (DEFAULTS.size >= MAX_CACHED_DEFAULTS && DEFAULTS.clear(), DEFAULTS.set(path, { version, policy: loaded.policy })), loaded;
 }
-function applyGlobalLayer({ merged, fieldSources }, base, path) {
+function applyGlobalLayer({ merged, fieldSources, rubricFieldSources }, base, path) {
   let parsed = parsePolicyOverlayFile(path, "global");
   if (!parsed.ok) return parsed.err;
-  applyPolicyOverlayLayer(merged, fieldSources, parsed.overlay, "global");
+  applyPolicyOverlayLayer(merged, fieldSources, parsed.overlay, "global", rubricFieldSources);
   let checked = validateOwlGatePolicy2(merged);
   return checked.ok ? parsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(checked.value) ? failLoad("global", path, `Global policy ${path} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]) : { ok: !0, path, sha256: parsed.sha256, policy: structuredClone(checked.value), relaxations: detectPolicyRelaxation({ previous: base, next: checked.value }, new PicomatchGlobMatcher()) } : failLoad("global", path, `Invalid merged policy after global layer ${path}: ${formatIssues(checked.issues)}`, checked.issues);
 }
@@ -15645,8 +15778,8 @@ function describeRelaxations({ globalRelaxations, inheritedRepoRelaxations }, gl
     ...inheritedRepoRelaxations ? [`Primary repo policy ${repo.path} relaxed default gates: ${inheritedRepoRelaxations.join("; ")}`] : []
   ];
 }
-function applyRepoLayer({ merged, fieldSources }, { parsed, inherited }) {
-  return parsed.ok ? (applyPolicyOverlayLayer(merged, fieldSources, parsed.overlay, "repo"), parsed) : { ...parsed.err, ...inherited ? { inheritedFromPrimary: !0 } : {} };
+function applyRepoLayer({ merged, fieldSources, rubricFieldSources }, { parsed, inherited }) {
+  return parsed.ok ? (applyPolicyOverlayLayer(merged, fieldSources, parsed.overlay, "repo", rubricFieldSources), parsed) : { ...parsed.err, ...inherited ? { inheritedFromPrimary: !0 } : {} };
 }
 function loadPolicy(repoRoot, options = {}) {
   let base = loadDefaultPolicy(repoRoot, options.defaultPolicyOverride);
@@ -15666,6 +15799,7 @@ function loadPolicy(repoRoot, options = {}) {
     layers: { ...global ? { global: global.path } : {}, ...repo ? { repo: repo.path } : {} },
     hashes: { global: global?.sha256 ?? null, repo: own?.sha256 ?? null },
     fieldSources: layers.fieldSources,
+    rubricFieldSources: layers.rubricFieldSources,
     warnings: describeRelaxations(relaxations, global, repo),
     ...relaxations
   };
@@ -15829,6 +15963,7 @@ var summarizeLoadedPolicy = (loaded, locale) => loaded.ok ? {
   ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale),
   layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null },
   fieldSources: loaded.fieldSources,
+  rubricFieldSources: loaded.rubricFieldSources,
   hashes: loaded.hashes
 } : emptyPolicySummary("error", loaded.path, loaded.error);
 function loadLocalScopedPolicy(scope2, repoPath, { env, platform, locale } = {}) {
@@ -15845,10 +15980,10 @@ function loadCachedGlobalScopedPolicy({ locale = DEFAULT_LOCALE } = {}) {
   return cachedGlobal?.stamp !== stamp && (cachedGlobal = { stamp, policy: loadLocalScopedPolicy("global", null, { locale }) }), cachedGlobal.policy;
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, { globalPath, repoPath, globalExists, repoExists, hashes, locale }) {
-  let base = loadPolicy(NO_REPO, { ignoreGlobal: !0, repoPolicyOverride: null }), merged = base.ok ? { ...structuredClone(base.policy) } : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] }, named = ["cross_family.reviewer", "cross_family.oracle", "roles.reviewer", "roles.oracle", "rules", ...REVIEW_SCALAR_KEYS.map((key) => `review.${key}`)], fieldSources = Object.fromEntries(named.map((key) => [key, "default"])), repoFile = repoExists ? repoPath : null;
-  globalExists && applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global"), repoExists && applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo");
+  let base = loadPolicy(NO_REPO, { ignoreGlobal: !0, repoPolicyOverride: null }), merged = base.ok ? { ...structuredClone(base.policy) } : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] }, named = ["cross_family.reviewer", "cross_family.oracle", "roles.reviewer", "roles.oracle", "rules", ...REVIEW_SCALAR_KEYS.map((key) => `review.${key}`)], fieldSources = Object.fromEntries(named.map((key) => [key, "default"])), repoFile = repoExists ? repoPath : null, rubricFieldSources = base.ok ? structuredClone(base.rubricFieldSources) : {};
+  globalExists && applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global", rubricFieldSources), repoExists && applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo", rubricFieldSources);
   let source = repoExists ? "repo" : globalExists ? "global" : "default", path = repoFile ?? (globalExists ? globalPath : base.ok ? base.path : "policy/default.yaml");
-  return parsePolicyObject(merged, source, path, { layers: { global: globalExists ? globalPath : null, repo: repoFile }, fieldSources, hashes, locale }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
+  return parsePolicyObject(merged, source, path, { layers: { global: globalExists ? globalPath : null, repo: repoFile }, fieldSources, rubricFieldSources, hashes, locale }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 function refuse({ code, error }, locale = DEFAULT_LOCALE) {
   return code !== "POLICY_CONFLICT" ? { ok: !1, error } : error.startsWith("Policy target changed") ? { ok: !1, conflict: !0, conflictKind: "target_path", error: m.worker_target_conflict({}, { locale }) } : { ok: !1, conflict: !0, conflictKind: "content_hash", error: m.notice_conflict_reloaded({}, { locale }) };
@@ -16899,7 +17034,7 @@ var readHashes = (raw) => isPlainObject(raw) ? { global: textOrNull(raw.global) 
 function readPolicyReply(raw) {
   if (!isPlainObject(raw)) return null;
   let file = text2(raw.path), path = file ?? ".owlgate/policy.yaml", layers = readLayers(raw.layers), hashes = readHashes(raw.hashes), source = oneOf(raw.source, ["repo", "global"]) ?? "default";
-  if (raw.ok !== !1) return parsePolicyObject(raw.policy, source, path, { layers, fieldSources: cleanPolicyFieldSources(raw.fieldSources), hashes });
+  if (raw.ok !== !1) return parsePolicyObject(raw.policy, source, path, { layers, fieldSources: cleanPolicyFieldSources(raw.fieldSources), rubricFieldSources: cleanRubricFieldSources(raw.rubricFieldSources), hashes });
   let repo = layers?.repo ?? (source === "repo" ? file : null);
   return { ...emptyPolicySummary("error", path, text2(raw.error) ?? "Policy config error"), ...compact({ layers: repo ? { ...layers, repo } : layers, hashes }) };
 }
