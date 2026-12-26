@@ -13078,31 +13078,40 @@ function formatPickNotes(pick2) {
 
 // src/kernel/model-pick.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var normalizeFamily = (v) => {
+var emptySkips = () => ({ quota: [], unavailable: [], unsupported: [] }), normalizeFamily = (v) => {
   let t = v?.trim().toLowerCase();
   return t && t !== "unknown" ? t : null;
 }, provenFamilies = (exclude) => (typeof exclude == "string" ? [exclude] : exclude ?? []).map(normalizeFamily).filter((f) => f !== null), agentKey = (agent) => agent.trim().toLowerCase(), belowThreshold = (name, detail) => ({ quotaFallback: !0, ...detail ? { quotaNote: `All candidates below quota threshold; falling back to ${name} (${detail})` } : {} });
+function unsupportedEffort(search, { agent, model, efforts }, effort) {
+  if (!(!search.checkEffort || !efforts?.length || efforts.includes(effort)))
+    return `Skipped ${agent}/${model}: unsupported effort ${effort} (listed: ${efforts.join(", ")})`;
+}
 function scan(search, exclude, pass) {
-  let excluded = provenFamilies(exclude), quota = [], unavailable = [], skips = { quota, unavailable };
+  let excluded = provenFamilies(exclude), skips = emptySkips();
   for (let c of search.candidates) {
     if (c.enabled === !1) continue;
     let { agent, model } = c, found = search.available.find((a) => a.agent === agent && a.model === model), family = found?.family?.trim().toLowerCase() || inferModelFamily(model);
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
     if (!found) {
       let detail2 = search.unavailableAgents?.[agentKey(agent)];
-      detail2 && unavailable.push({ agent, model, detail: detail2 });
+      detail2 && skips.unavailable.push({ agent, model, detail: detail2 });
+      continue;
+    }
+    let effort = search.overrideEffort ?? c.effort ?? search.defaultEffort, unsupported = unsupportedEffort(search, found, effort);
+    if (unsupported) {
+      skips.unsupported.push(unsupported);
       continue;
     }
     let { state, detail } = classifyModelQuota(found.quota, getAgentQuotaThreshold(search.quotaConfig, agent)), degraded = state === "degraded" && !search.degradedIsHealthy;
     if (state === "exhausted" || degraded && !pass.acceptDegraded) {
-      quota.push({ agent, model, detail: detail ?? (degraded ? "below quota threshold" : "quota exhausted") });
+      skips.quota.push({ agent, model, detail: detail ?? (degraded ? "below quota threshold" : "quota exhausted") });
       continue;
     }
     if (!(pass.idleOnly && search.busyAgents?.has(agentKey(agent))))
       return { skips, pick: {
         agent,
         model,
-        effort: search.overrideEffort ?? c.effort ?? search.defaultEffort,
+        effort,
         family,
         crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family),
         ...degraded ? belowThreshold(`${agent}/${model}`, detail) : {},
@@ -13121,7 +13130,7 @@ function formatSkippedQuotaNote(skipped2) {
   return first.size ? `Skipped due to quota: ${[...first].map(([name, detail]) => `${name} (${detail})`).join(", ")}` : void 0;
 }
 function withNotes(pick2, skips) {
-  let other = (s) => !(s.agent === pick2.agent && s.model === pick2.model), quotaNote = [formatSkippedQuotaNote(skips.quota.filter(other)), pick2.quotaNote].filter(Boolean).join("; "), catalogNote = [formatSkippedUnavailableNote(skips.unavailable.filter(other)), pick2.catalogNote].filter(Boolean).join("; ");
+  let other = (s) => !(s.agent === pick2.agent && s.model === pick2.model), quotaNote = [formatSkippedQuotaNote(skips.quota.filter(other)), pick2.quotaNote].filter(Boolean).join("; "), catalogNote = [formatSkippedUnavailableNote(skips.unavailable.filter(other)), ...new Set(skips.unsupported), pick2.catalogNote].filter(Boolean).join("; ");
   return { ...pick2, ...quotaNote ? { quotaNote } : {}, ...catalogNote ? { catalogNote } : {} };
 }
 function exclusions(mode, author, avoid) {
@@ -13139,15 +13148,16 @@ function exclusions(mode, author, avoid) {
   }
 }
 function selectByFamily(search, want) {
-  let { mode, authorFamily: author } = want, quota = [], unavailable = [];
+  let { mode, authorFamily: author } = want, skipped2 = emptySkips();
   for (let acceptDegraded of search.degradedIsHealthy ? [!1] : [!1, !0])
     for (let exclude of exclusions(mode, author, want.avoidFamily ?? null)) {
       let { pick: pick2, skips } = scanIdleFirst(search, exclude, acceptDegraded);
-      if (acceptDegraded || (quota.push(...skips.quota), unavailable.push(...skips.unavailable)), !pick2) continue;
+      if (acceptDegraded || (skipped2.quota.push(...skips.quota), skipped2.unavailable.push(...skips.unavailable), skipped2.unsupported.push(...skips.unsupported)), !pick2) continue;
       let branch = author === null ? "unknown_author" : mode === "any" ? "any" : exclude === null ? "same_fallback" : "cross", crossFamily = author === null ? null : branch === "cross" || isProvenCrossFamily(author, pick2.family);
-      return { ok: !0, branch, pick: withNotes({ ...pick2, crossFamily }, { quota, unavailable }) };
+      return { ok: !0, branch, pick: withNotes({ ...pick2, crossFamily }, skipped2) };
     }
-  return { ok: !1, branch: author === null ? "unknown_author" : mode, notes: [formatSkippedUnavailableNote(unavailable), formatSkippedQuotaNote(quota)].filter(Boolean).join("; ") };
+  let notes = [formatSkippedUnavailableNote(skipped2.unavailable), ...new Set(skipped2.unsupported), formatSkippedQuotaNote(skipped2.quota)];
+  return { ok: !1, branch: author === null ? "unknown_author" : mode, notes: notes.filter(Boolean).join("; ") };
 }
 
 // src/kernel/review-loop.ts
@@ -13702,7 +13712,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.3.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.3.8", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
