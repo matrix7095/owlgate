@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.10
+
+### Patch Changes
+
+- 3d11f30: `owlgate report` now counts the original Oracle dispatch once. Confirming an unchanged plan no longer adds a model round or a missing session ID to the report.
+- 002bc2a: `owlgate why --help` now says that the command also shows a question that waits for the owner, as it has since 5.3.0.
+
 ## 5.3.9
 
 ### Patch Changes
