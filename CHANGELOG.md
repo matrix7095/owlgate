@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.3.4
+
+### Patch Changes
+
+- 6fa6cf6: Time out when Orca reports completion at or after the worker deadline. A late review can no longer approve a commit or supply a reusable PASS.
+
 ## 5.3.3
 
 ### Patch Changes
