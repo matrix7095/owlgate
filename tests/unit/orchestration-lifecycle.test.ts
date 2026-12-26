@@ -443,7 +443,7 @@ describe("orchestration lifecycle & prompt loading", () => {
     expect(lateConsumed).toBe(true);
   });
 
-  it("teardownWorker releases oldest-first on settled dispatches, stops-first when unsettled, and falls back only when needed", async () => {
+  it("teardownWorker releases settled dispatches oldest-first, including after an already settled stop", async () => {
     const releaseCalls: OrcaWorkerReleaseRequest[] = [];
     const closeCalls: string[] = [];
     const reuseOrca = {
@@ -457,54 +457,14 @@ describe("orchestration lifecycle & prompt loading", () => {
         closeCalls.push(h);
         return { ok: true, handle: h };
       },
-    } as unknown as OrcaPort;
+    };
 
     await teardownWorker(reuseOrca, {
       dispatchIds: ["ctx_1", "ctx_2"],
-      terminalHandle: "term_1",
       settled: true,
     });
     expect(releaseCalls.map((r) => r.dispatchId)).toEqual(["ctx_1", "ctx_2"]);
     expect(closeCalls).toEqual([]);
-
-    const retainedClose: string[] = [];
-    const allRetainedOrca = {
-      workerRelease: async (req: OrcaWorkerReleaseRequest) => ({
-        ok: true,
-        dispatchId: req.dispatchId,
-        state: "retained",
-      }),
-      closeTerminal: async (h: string) => {
-        retainedClose.push(h);
-        return { ok: true, handle: h };
-      },
-    } as unknown as OrcaPort;
-    await teardownWorker(allRetainedOrca, {
-      dispatchIds: ["ctx_1"],
-      terminalHandle: "term_ret",
-      settled: true,
-    });
-    expect(retainedClose).toEqual([]);
-
-    const stopCalls: OrcaWorkerStopRequest[] = [];
-    const stopClose: string[] = [];
-    const stopClosedOrca = {
-      workerStop: async (req: OrcaWorkerStopRequest) => {
-        stopCalls.push(req);
-        return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: "closed_agent_terminal" };
-      },
-      closeTerminal: async (h: string) => {
-        stopClose.push(h);
-        return { ok: true, handle: h };
-      },
-    } as unknown as OrcaPort;
-    await teardownWorker(stopClosedOrca, {
-      dispatchIds: ["ctx_1", "ctx_2"],
-      terminalHandle: "term_2",
-      settled: false,
-    });
-    expect(stopCalls.map((s) => s.dispatchId)).toEqual(["ctx_2"]);
-    expect(stopClose).toEqual([]);
 
     const alreadySettledReleases: string[] = [];
     const alreadySettledClose: string[] = [];
@@ -524,15 +484,50 @@ describe("orchestration lifecycle & prompt loading", () => {
         alreadySettledClose.push(h);
         return { ok: true, handle: h };
       },
-    } as unknown as OrcaPort;
+    };
     await teardownWorker(alreadySettledOrca, {
       dispatchIds: ["ctx_old", "ctx_new"],
-      terminalHandle: "term_3",
       settled: false,
     });
     expect(alreadySettledReleases).toEqual(["ctx_old", "ctx_new"]);
     expect(alreadySettledClose).toEqual([]);
   });
+
+  it.each(["retained", "release_pending", "released", "already_released", "release_unknown", "error", "timeout"])(
+    "teardownWorker keeps release scoped to the dispatch on %s",
+    async (state) => {
+      const calls: string[] = [];
+      const orca = {
+        workerRelease: async ({ dispatchId }: OrcaWorkerReleaseRequest) => {
+          calls.push(`release:${dispatchId}`);
+          if (state === "timeout") throw new Error("timeout");
+          if (state === "error") return { ok: false, dispatchId };
+          return { ok: state !== "release_unknown", dispatchId, state };
+        },
+        closeTerminal: async (handle: string) => calls.push(`close:${handle}`),
+      };
+      await teardownWorker(orca, { dispatchIds: ["ctx_1"], settled: true });
+      expect(calls).toEqual(["release:ctx_1"]);
+    },
+  );
+
+  it.each(["closed_agent_terminal", "none", "unknown", "timeout"])(
+    "teardownWorker keeps stop scoped to the active dispatch on %s",
+    async (processAction) => {
+      const calls: string[] = [];
+      const orca = {
+        workerStop: async ({ dispatchId }: OrcaWorkerStopRequest) => {
+          calls.push(`stop:${dispatchId}`);
+          if (processAction === "timeout") throw new Error("timeout");
+          const ok = processAction !== "unknown";
+          return { ok, dispatchId, state: ok ? "stopped" : "stop_unknown", alreadySettled: false, processAction };
+        },
+        closeTerminal: async (handle: string) => calls.push(`close:${handle}`),
+      };
+      await teardownWorker(orca, { dispatchIds: ["ctx_1", "ctx_2"], activeDispatchId: "ctx_1", settled: false });
+      expect(calls).toEqual(["stop:ctx_1"]);
+    },
+  );
 
   it("resolveV1StateDir prefers explicit stateDir, then OWLGATE_STATE_DIR, then a ctx-only DB directory", () => {
     const env = { HOME: "/home/u" };
@@ -1250,18 +1245,16 @@ describe("orchestration lifecycle & prompt loading", () => {
     );
   });
 
-  it("property: teardownAndDrainWorker stops only active unsettled dispatch and never closes orca_session_id handles", async () => {
+  it("property: teardownAndDrainWorker stops only the active unsettled dispatch and drains its mail without closing terminals", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.integer({ min: 1, max: 4 }),
         fc.boolean(),
-        fc.boolean(),
         fc.constantFrom("closed_agent_terminal" as const, "none" as const),
-        fc.constantFrom("released" as const, "none" as const),
-        async (attemptCount, settled, useSessionHandle, stopProcessAction, releaseState) => {
+        fc.constantFrom("released" as const, "none" as const, "timeout" as const),
+        async (attemptCount, settled, stopProcessAction, releaseState) => {
           const dispatchIds = Array.from({ length: attemptCount }, (_, idx) => `ctx_attempt_${idx + 1}`);
           const activeDispatchId = dispatchIds[dispatchIds.length - 1]!;
-          const terminalHandle = useSessionHandle ? "orca_session_id:sess_chat_prop" : "term_pty_prop";
           const stoppedIds: string[] = [];
           const releasedIds: string[] = [];
           const closedTerminals: string[] = [];
@@ -1274,6 +1267,7 @@ describe("orchestration lifecycle & prompt loading", () => {
             },
             workerRelease: async (req: OrcaWorkerReleaseRequest) => {
               releasedIds.push(req.dispatchId);
+              if (releaseState === "timeout") throw new Error("timeout");
               return releaseState === "released"
                 ? { ok: true, dispatchId: req.dispatchId, state: "released" }
                 : { ok: false, dispatchId: req.dispatchId };
@@ -1300,7 +1294,6 @@ describe("orchestration lifecycle & prompt loading", () => {
           await teardownAndDrainWorker(orca, {
             dispatchIds,
             activeDispatchId,
-            terminalHandle,
             settled,
             runId: "run_td",
             fromTerminal: "term_coord",
@@ -1308,27 +1301,10 @@ describe("orchestration lifecycle & prompt loading", () => {
             pollIntervalMs: 1,
           });
 
-          if (useSessionHandle) {
-            expect(closedTerminals).toEqual([]);
-          }
-          if (settled) {
-            expect(stoppedIds).toEqual([]);
-            expect(drained).toBe(false);
-            if (releaseState === "released") {
-              expect(releasedIds).toEqual(dispatchIds);
-              expect(closedTerminals).toEqual([]);
-            } else if (!useSessionHandle) {
-              expect(closedTerminals).toEqual([terminalHandle]);
-            }
-          } else {
-            expect(stoppedIds).toEqual([activeDispatchId]);
-            expect(drained).toBe(true);
-            if (stopProcessAction === "closed_agent_terminal") {
-              expect(closedTerminals).toEqual([]);
-            } else if (!useSessionHandle) {
-              expect(closedTerminals).toEqual([terminalHandle]);
-            }
-          }
+          expect(closedTerminals).toEqual([]);
+          expect(stoppedIds).toEqual(settled ? [] : [activeDispatchId]);
+          expect(releasedIds).toEqual(settled ? dispatchIds : []);
+          expect(drained).toBe(!settled);
         },
       ),
       { numRuns: 40 },

@@ -1678,13 +1678,14 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
     return m[1];
   }
 
-  it("handles BLOCK -> round 2 terminal reuse PASS -> close tab, why/status lookup, tamper exit 5, retry-once, and --skip", async () => {
+  it("handles BLOCK -> round 2 PASS -> release dispatches, why/status lookup, tamper exit 5, retry-once, and --skip", async () => {
     const { dir, headSha: sha1 } = initRepo();
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-review-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
     try {
       const startCalls: OrcaWorkerStartRequest[] = [];
       const retained: string[] = [];
+      const released: string[] = [];
       const closedTerminals: string[] = [];
       let nextMode: "block" | "pass" | "tamper" | "invalid_once" | "question" = "block";
       let invalidAttempts = 0;
@@ -1700,12 +1701,16 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
             : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
         listAgents: async () => [{ agent: "claude", state: "working", paneKey: "t:l", orcaSessionId: "orca-sess-1" }],
         showTerminal: async (handle) =>
-          closedTerminals.includes(handle)
+          released.includes(`ctx_${startCalls.length}`)
             ? null
             : { handle, tabId: "t", leafId: "l", paneKey: "t:l", status: "running" },
         closeTerminal: async (handle) => {
           closedTerminals.push(handle);
           return { ok: true, handle };
+        },
+        workerRelease: async ({ dispatchId }) => {
+          released.push(dispatchId);
+          return { ok: true, dispatchId, state: "released" };
         },
         workerKeepOpen: async (dispatchId) => {
           retained.push(dispatchId);
@@ -1772,7 +1777,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r1Lines = formatCliStdout(r1).trim().split("\n");
       expect(r1Lines.at(-3)).toContain("Next:");
       expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
-      expect(closedTerminals).toEqual(["term_review_1"]);
+      expect(released).toEqual(["ctx_1"]);
       expect(startCalls[0]?.terminal).toBeUndefined();
       expect(buildWorkerStartArgs(startCalls[0]!)).not.toContain("--keep-open");
       expect(retained).toEqual([]);
@@ -1788,7 +1793,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r2.output.data?.["scope"]).toMatchObject({ kind: "re_review", priorSha: sha1, fileCount: 1 });
       expect(r2.output.data?.["reusedSession"]).toBe(false);
       expect((await runCli(["review", "--json"], ctx)).output.data?.["scope"]).toMatchObject({ kind: "already_passed", priorSha: sha2 });
-      expect(closedTerminals).toContain("term_review_1");
+      expect(released).toContain("ctx_2");
 
       const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
       const old = await runCli(["why", sha1], ctx);
@@ -1828,7 +1833,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(retained).toEqual([]);
 
       nextMode = "question";
-      const closedBefore = closedTerminals.length;
+      const releasedBefore = released.length;
       const question = await runCli(["review", "--force"], observed);
       expect(question.output.error?.code).toBe("REVIEWER_QUESTION");
       const questionCase = question.output.error?.details?.["caseId"];
@@ -1844,12 +1849,13 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         expect(JSON.parse(records.listRounds(String(questionCase)).at(-1)!.result!)).toEqual({ attention: "reviewer_question", attempts: 1, timing_ms: { queue: expect.any(Number), start: expect.any(Number), worker: expect.any(Number), validation: expect.any(Number), publish: expect.any(Number) } });
       } finally { records.close(); }
       expect(retained).toEqual(["ctx_5"]);
-      expect(closedTerminals).toHaveLength(closedBefore);
+      expect(released).toHaveLength(releasedBefore);
       expect(stages.join("\n")).toContain("could not keep");
 
       const qSkip = await runCli(["review", "--skip", "--reason", "answered elsewhere"], ctx);
       expect(qSkip.exitCode).toBe(0);
-      expect(closedTerminals.slice(closedBefore)).toEqual(["term_review_1"]);
+      expect(released.slice(releasedBefore)).toEqual(["ctx_5"]);
+      expect(closedTerminals).toEqual([]);
 
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);
