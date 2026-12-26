@@ -26,6 +26,7 @@ import {
 } from "../../src/kernel/worktree-badge.js";
 import type { OrcaWorkerReadResult } from "../../src/ports/orca.js";
 import type { DelegationDecisionRecord, RoundRecord } from "../../src/ports/store.js";
+import { sourceRoot } from "../helpers/source-root.js";
 
 describe("Kernel Slice C3: CLI-neutral guidance hints, cast-free helpers, port narrowing, and R-04 exhaustiveness", () => {
   it("emits pure CLI guidance actionHint for partial and paused_by_switch while panel i18n renders its own keys", () => {
@@ -174,7 +175,7 @@ describe("Kernel Slice C3: CLI-neutral guidance hints, cast-free helpers, port n
   });
 
   it("ratchets src/kernel/ TypeScript AST non-const `as` casts to <= 1, `any` to 0, and every file to <= 400 LOC", () => {
-    const kDir = join(process.cwd(), "src", "kernel");
+    const kDir = join(sourceRoot(), "src", "kernel");
     let nonConstAs = 0, anyCount = 0;
     for (const file of readdirSync(kDir).filter((n) => n.endsWith(".ts") && !n.endsWith(".d.ts"))) {
       const fullPath = join(kDir, file);

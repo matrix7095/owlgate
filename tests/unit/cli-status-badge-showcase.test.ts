@@ -14,6 +14,7 @@ import type { WorktreeBadgeLease } from "../../src/kernel/worktree-badge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { CaseRecord } from "../../src/ports/store.js";
 import { checkDocsConsistency, extractDocumentedCliInvocations } from "../../tools/showcase-sync.js";
+import { sourceRoot } from "../helpers/source-root.js";
 
 function makeCase(overrides: Partial<CaseRecord> = {}): CaseRecord {
   const now = "2026-12-10T00:00:00.000Z";
@@ -251,7 +252,7 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       expect(briefJson.docsCheck.ok).toBe(false);
       expect(briefJson.docsCheck.errors.some((e) => e.includes("owlgate extra-cmd"))).toBe(true);
       expect(briefJson.docsCheck.errors.some((e) => e.includes("target-only"))).toBe(false);
-      const defChk = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" });
+      const defChk = spawnSync(process.execPath, [join(sourceRoot(), "tools/showcase-sync.ts"), "--check"], { encoding: "utf8" });
       expect(defChk.status).toBe(0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
