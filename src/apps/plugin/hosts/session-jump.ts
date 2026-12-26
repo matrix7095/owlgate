@@ -41,7 +41,7 @@ async function jumpHere(jump: Jump): Promise<V1JumpResult> {
   const { host, req, isOpenOnly } = jump, { worktreePath, startedAt = null } = req, agent = req.agent ?? null, sessions = await listSessions(host);
   let paths: WorkspacePaths | null = null, found = req.sessionId ? sessions.find(({ sessionId }) => sessionId === req.sessionId) ?? null : null;
   const readPaths = async () => (paths ??= await listWorkspacePaths(host));
-  if (!isOpenOnly && !found && agent && worktreePath) found = matchSession(sessions, { sessionId: null, worktreePath, agent, startedAt }, await readPaths());
+  if (!isOpenOnly && !req.sessionId && agent && worktreePath) found = matchSession(sessions, { sessionId: null, worktreePath, agent, startedAt }, await readPaths());
   const workspaceId = found?.workspaceId ?? findWorkspace(await readPaths(), worktreePath) ?? jump.hint;
   if (isOpenOnly || found?.running === true) return showRunning(jump, found, workspaceId, paths ?? new Map());
   const resumeAs = (found?.agent || agent || "").trim();
