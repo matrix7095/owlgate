@@ -54,6 +54,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly project_scope?: ScopeBasis;
   readonly project_source?: ProjectSource;
   readonly linked_stops?: readonly string[];
+  readonly answered_plan_questions?: readonly string[];
   readonly effective_result?: "APPROVE" | "REVISE" | "CONFIRM" | "ESCALATE_HUMAN" | undefined;
   readonly soft_landed?: true;
   readonly confirmed?: true;
@@ -107,6 +108,8 @@ export interface RoundOutcome {
   readonly projectSource: ProjectSource | null;
   /** The earlier stops that this round was linked to. */
   readonly linkedStops: readonly string[];
+  /** Earlier ASK_OWNER rounds answered in this plan, as <case>/r<round>. Only effective approval ends their reminders. */
+  readonly answeredPlanQuestions: readonly string[];
   /** The reviewer conclusion exactly as stored, for validating it again. */
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
   readonly baseSha: string | null;
@@ -191,6 +194,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     revisitWhen: nonEmptyString(p["revisit_when"]),
     projectSource: isPlainObject(source) && typeof source["common_dir"] === "string" ? { origin: nonEmptyString(source["origin"]), common_dir: source["common_dir"] } : null,
     linkedStops: strings(p["linked_stops"]) ?? [],
+    answeredPlanQuestions: strings(p["answered_plan_questions"]) ?? [],
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),

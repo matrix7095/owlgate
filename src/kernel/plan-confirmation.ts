@@ -19,6 +19,22 @@ export function keepsOwnerDecisions(earlier: string, plan: string): boolean {
 
 /** The last earlier line can have gained trailing space. */
 const startsWithLines = (after: readonly string[], before: readonly string[]): boolean => before.every((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) === line);
+
+/** Evidence for the handoff report only. A quoted choice never grants approval. */
+export function answersOwnerQuestion(snapshot: string, plan: string, pending: { readonly caseId: string; readonly round: number }, question: OwnerQuestionView): boolean {
+  const before = lines(snapshot), after = lines(plan);
+  if (!startsWithLines(after, before) || before.reduce<string | null>(stepMarkdownFence, null)) return false;
+  const added = after.slice(before.length), sections = parsePlanMarkdownSections(added.join("\n")), [section] = sections;
+  if (!section || sections.length !== 1 || (section.level !== 0 && section.normalizedHeading !== DECISION)) return false;
+  const answer = ownerDecisions(plan).slice(ownerDecisions(snapshot).length).trim();
+  if (!answer || answer !== section.body || added.some((line) => stepMarkdownFence(null, line)) || CONFIRM_LINE.test(answer)) return false;
+  const { caseId, round } = pending, refs = answer.match(/plan-[0-9a-f]{8}(?:\/r\d+)?/gi) ?? [];
+  if (refs.some((ref) => ref !== caseId && ref !== `${caseId}/r${round}`)) return false;
+  // The panel copies a parenthesized ID. In prose an ordinary word like "trial" alone is ambiguous.
+  const markers = ['""', "''", "“”", "‘’", "「」", "()", "（）", "[]", "``"];
+  return question.options.filter(({ id }) => answer === id || markers.some(([left, right]) => answer.includes(`${left}${id}${right}`))).length === 1;
+}
+
 const approves = (record: RegExpExecArray, pending: { readonly caseId: string; readonly round: number }): boolean =>
   record[1] === pending.caseId && Number(record[2]) === pending.round && record[3]!.toLowerCase() === "approve";
 

@@ -37,6 +37,23 @@ const canonicalPath = (path: string | null): string | null => { const known = no
 const isReview = (c: CaseRecord): boolean => c.role === "reviewer" && c.kind === "review";
 const isPlan = (c: CaseRecord): boolean => c.role === "oracle" && c.kind === "plan";
 
+/** Both queues use the same scoped evidence. The original cases stay in history. */
+export function actionableReportCases(cases: readonly CaseRecord[], rounds: ReadonlyMap<string, RoundRecord>, recoveredReviewIds: ReadonlySet<string>): readonly CaseRecord[] {
+  const key = (c: CaseRecord, ref: string) => JSON.stringify([c.repo, c.worktreePath, ref]);
+  const answered = new Set(cases.flatMap((c) => {
+    if (!isPlan(c) || c.status !== "approve") return [];
+    const round = rounds.get(c.caseId), outcome = decodeRoundOutcome(round?.result);
+    return round?.endedAt && outcome?.effectiveResult === "APPROVE" && outcome.planHash && outcome.planHash === c.planHash
+      ? outcome.answeredPlanQuestions.map((ref) => key(c, ref)) : [];
+  }));
+  return cases.filter((c) => {
+    if (c.status !== "human") return true;
+    const outcome = decodeRoundOutcome(rounds.get(c.caseId)?.result);
+    if (isReview(c)) return !(recoveredReviewIds.has(c.caseId) && outcome?.attention === "reviewer_question");
+    return !(isPlan(c) && outcome?.effectiveResult === "ASK_OWNER" && answered.has(key(c, `${c.caseId}/r${c.round}`)));
+  });
+}
+
 /** What was judged: the commit, together with the base of a review or the text of a plan. Null unless every part is known. */
 function snapshotKey(c: CaseRecord, headSha: string | null, version: string | null): string | null {
   const branch = nonEmptyString(c.branch), parts = [branch === "HEAD" ? null : branch, canonicalPath(c.worktreePath), nonEmptyString(headSha), nonEmptyString(version), ...(isPlan(c) ? [canonicalPath(c.planPath)] : [])];

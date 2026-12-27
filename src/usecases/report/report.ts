@@ -12,7 +12,7 @@ import { locateProject, projectScope, REAL_GIT, type ProjectGit } from "../statu
 import { matchesReportProjectScope, type ReportProjectScope } from "../status/same-project.js";
 import { oncePerFolder } from "../status/snapshot.js";
 import { summarizeActivity } from "./activity.js";
-import { partitionReportAttention } from "./attention.js";
+import { actionableReportCases, partitionReportAttention } from "./attention.js";
 import { computeReportPlanCoverage, type IsRenamedLineage } from "./plan-coverage.js";
 
 /** What happened since a date, in all projects or in one. */
@@ -43,8 +43,7 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
   });
   const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
   const { activity, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
-  const actionableCases = cases.filter((c) => !(c.status === "human" && c.role === "reviewer" && c.kind === "review"
-    && recoveredReviewIds.has(c.caseId) && decodeRoundOutcome(rounds.get(c.caseId)?.result)?.attention === "reviewer_question"));
+  const actionableCases = actionableReportCases(cases, rounds, recoveredReviewIds);
   const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
   const report = {
     since, totalCases: cases.length,
