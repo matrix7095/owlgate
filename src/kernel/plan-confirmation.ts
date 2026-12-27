@@ -28,11 +28,20 @@ export function answersOwnerQuestion(snapshot: string, plan: string, pending: { 
   if (!section || sections.length !== 1 || (section.level !== 0 && section.normalizedHeading !== DECISION)) return false;
   const answer = ownerDecisions(plan).slice(ownerDecisions(snapshot).length).trim();
   if (!answer || answer !== section.body || added.some((line) => stepMarkdownFence(null, line)) || CONFIRM_LINE.test(answer)) return false;
-  const { caseId, round } = pending, refs = answer.match(/plan-[0-9a-f]{8}(?:\/r\d+)?/gi) ?? [];
+  const { caseId, round } = pending, refs = answer.match(/(?:plan|dec|rev|arb)-[0-9a-f]{8}(?:\/r\d+)?/gi) ?? [];
   if (refs.some((ref) => ref !== caseId && ref !== `${caseId}/r${round}`)) return false;
-  // The panel copies a parenthesized ID. In prose an ordinary word like "trial" alone is ambiguous.
+  return recordsOneChoice(answer.replace(/^>\s*/, ""), caseId, question);
+}
+
+/** Match the whole decision or a complete panel reply. Even a quoted ID can be part of a question. */
+function recordsOneChoice(answer: string, caseId: string, question: OwnerQuestionView): boolean {
+  const choice = answer.replace(/^(?:Owner|负责人)\s*[:：]\s*/iu, "").replace(/[.。]$/u, "").trim();
   const markers = ['""', "''", "“”", "‘’", "「」", "()", "（）", "[]", "``"];
-  return question.options.filter(({ id }) => answer === id || markers.some(([left, right]) => answer.includes(`${left}${id}${right}`))).length === 1;
+  return question.options.filter(({ id, label }) =>
+    answer === id || choice === id || markers.some(([left, right]) => choice === `${left}${id}${right}`) ||
+    answer === `On the question of ${caseId}: I choose “${label}” (${id}).` ||
+    answer === `${caseId} 的提问，我选「${label}」（${id}）。`
+  ).length === 1;
 }
 
 const approves = (record: RegExpExecArray, pending: { readonly caseId: string; readonly round: number }): boolean =>

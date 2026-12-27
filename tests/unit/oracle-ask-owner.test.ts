@@ -6,6 +6,7 @@ import { createGitRepoTemplate } from "../helpers/git-template.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildOracleDecideSpec, buildOraclePlanSpec } from "../../src/kernel/oracle-specs.js";
 import { enforcePlanConvergenceFreeze } from "../../src/kernel/plan-convergence.js";
 import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
@@ -156,28 +157,36 @@ describe("oracle plan with ASK_OWNER", () => {
     ["a changed plan at the same path", "# Different goal\n\n## Owner decision\nOwner: \"trial\"."],
     ["a fenced example", "## Owner decision\n```\ntrial\n```"],
     ["an incidental mention", "## Owner decision\nNo decision on the trial yet."],
+    ["a bracketed mention", "## Owner decision\nNo decision on [trial] yet."],
+    ["a conflicting choice", '## Owner decision\nOwner: "trial" or reject, still undecided.'],
     ["two options", "## Owner decision\n[trial] or [reject]"],
     ["another question", "## Owner decision\nOn plan-00000000 I choose (trial)."],
+    ["a copied decision answer", "## Owner decision\nOn the question of dec-12345678: I choose “Events with polling fallback” (trial)."],
+    ["a copied answer in Chinese for another case", "## Owner decision\ndec-12345678 的提问，我选「Keep polling」（reject）。"],
+    ["a wrong round", '## Owner decision\nOwner: "trial" for CASE/r2.'],
   ])("keeps the question after approval with %s", async (_, addition) => {
     let result: object = askOwner();
     const p = project(() => result), caseId = (await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"];
-    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + addition);
+    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + addition.replace("CASE", String(caseId)));
     result = approval;
     expect((await p.cli("oracle", "plan", p.plan)).output.data).toMatchObject({ result: "APPROVE" });
-    expect((await p.cli("report", "--project")).output.data).toMatchObject({ attention: [{ caseId }], humanNeeded: [{ caseId }] });
+    for (const scope of [[], ["--project"]]) {
+      expect((await p.cli("report", ...scope)).output.data).toMatchObject({ attention: [{ caseId }], humanNeeded: [{ caseId }] });
+    }
   });
 
-  it("keeps successive questions until both answers reach a confirmed approval", async () => {
+  it.each(["plan", "decide"])("checks the first %s reply through a second question and confirmation", async (source) => {
     let result: object = askOwner();
     const p = project(() => result, "oracle:\n  confirm_plans: true\n");
     const submit = async () => (await p.cli("oracle", "plan", p.plan)).output.data!;
     const append = (answer: string) => writeFileSync(p.plan, readFileSync(p.plan, "utf8") + "\n## Owner decision\n" + answer + "\n");
     const first = await submit();
-    append(`On the question of ${first["caseId"]}: I choose “Events with polling fallback” (trial).`);
+    const firstId = String(first["caseId"]), replyTo = source === "plan" ? firstId : "dec-12345678";
+    append(m.timeline_owner_answer({ caseId: replyTo, ...options[0]! }, { locale: "en" }));
     result = askOwner({ summary: "Also trial the change on the second host?" });
     const second = await submit();
     expect(second["result"]).toBe("ASK_OWNER");
-    append(`${second["caseId"]} 的提问，我选「Keep polling」（reject）。`);
+    append(m.timeline_owner_answer({ caseId: String(second["caseId"]), ...options[1]! }, { locale: "zh-CN" }));
     result = approval;
     const pending = await submit();
     expect(pending["result"]).toBe("CONFIRM");
@@ -186,20 +195,22 @@ describe("oracle plan with ASK_OWNER", () => {
     append(`${pending["confirmLine"]}\n> Go ahead.`);
     expect(await submit()).toMatchObject({ caseId: pending["caseId"], result: "APPROVE" });
     expect(p.specs).toHaveLength(3);
-    expect((await p.cli("report")).output.data).toMatchObject({ totalCases: 3, attention: [], humanNeeded: [] });
+    const remaining = source === "plan" ? [] : [{ caseId: firstId }];
+    expect((await p.cli("report")).output.data).toMatchObject({ totalCases: 3, attention: remaining, humanNeeded: remaining });
   });
 
-  it("carries an answer through a verified rework, without clearing on REVISE", async () => {
+  it.each([["trial", true], ["No decision on [trial] yet.", false]] as const)("checks the answer before carrying it through a verified rework: %s", async (answer, answered) => {
     let result: object = askOwner();
     const p = project(() => result), caseId = (await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"];
-    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + "\n## Owner decision\nOwner: \"trial\".\n");
+    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + "\n## Owner decision\n" + answer + "\n");
     result = { kind: "plan", result: "REVISE", summary: "Rollback missing", findings: [blocker], resolved_prior_ids: [] };
     expect((await p.cli("oracle", "plan", p.plan)).output.data).toMatchObject({ result: "REVISE" });
     expect((await p.cli("report")).output.data).toMatchObject({ attention: [{ caseId }], humanNeeded: [{ caseId }] });
     writeFileSync(p.plan, readFileSync(p.plan, "utf8") + "\n## Rollback\nRestore polling.\n");
     result = { ...approval, same_plan: true, resolved_prior_ids: [blocker.id] };
     expect((await p.cli("oracle", "plan", p.plan)).output.data).toMatchObject({ result: "APPROVE", round: 2 });
-    expect((await p.cli("report")).output.data).toMatchObject({ attention: [], humanNeeded: [] });
+    const remaining = answered ? [] : [{ caseId }];
+    expect((await p.cli("report")).output.data).toMatchObject({ attention: remaining, humanNeeded: remaining });
   });
 
   it("prints numbered options and dispatches a fresh review on every re-run", async () => {
