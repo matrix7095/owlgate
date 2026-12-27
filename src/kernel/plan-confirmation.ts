@@ -19,6 +19,31 @@ export function keepsOwnerDecisions(earlier: string, plan: string): boolean {
 
 /** The last earlier line can have gained trailing space. */
 const startsWithLines = (after: readonly string[], before: readonly string[]): boolean => before.every((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) === line);
+
+/** Evidence for the handoff report only. A quoted choice never grants approval. */
+export function answersOwnerQuestion(snapshot: string, plan: string, pending: { readonly caseId: string; readonly round: number }, question: OwnerQuestionView): boolean {
+  const before = lines(snapshot), after = lines(plan);
+  if (!startsWithLines(after, before) || before.reduce<string | null>(stepMarkdownFence, null)) return false;
+  const added = after.slice(before.length), sections = parsePlanMarkdownSections(added.join("\n")), [section] = sections;
+  if (!section || sections.length !== 1 || (section.level !== 0 && section.normalizedHeading !== DECISION)) return false;
+  const answer = ownerDecisions(plan).slice(ownerDecisions(snapshot).length).trim();
+  if (!answer || answer !== section.body || added.some((line) => stepMarkdownFence(null, line)) || CONFIRM_LINE.test(answer)) return false;
+  const { caseId, round } = pending, refs = answer.match(/(?:plan|dec|rev|arb)-[0-9a-f]{8}(?:\/r\d+)?/gi) ?? [];
+  if (refs.some((ref) => ref !== caseId && ref !== `${caseId}/r${round}`)) return false;
+  return recordsOneChoice(answer.replace(/^>\s*/, ""), caseId, question);
+}
+
+/** Match the whole decision or a complete panel reply. Even a quoted ID can be part of a question. */
+function recordsOneChoice(answer: string, caseId: string, question: OwnerQuestionView): boolean {
+  const choice = answer.replace(/^(?:Owner|负责人)\s*[:：]\s*/iu, "").replace(/[.。]$/u, "").trim();
+  const markers = ['""', "''", "“”", "‘’", "「」", "()", "（）", "[]", "``"];
+  return question.options.filter(({ id, label }) =>
+    answer === id || choice === id || markers.some(([left, right]) => choice === `${left}${id}${right}`) ||
+    answer === `On the question of ${caseId}: I choose “${label}” (${id}).` ||
+    answer === `${caseId} 的提问，我选「${label}」（${id}）。`
+  ).length === 1;
+}
+
 const approves = (record: RegExpExecArray, pending: { readonly caseId: string; readonly round: number }): boolean =>
   record[1] === pending.caseId && Number(record[2]) === pending.round && record[3]!.toLowerCase() === "approve";
 

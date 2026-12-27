@@ -4,7 +4,7 @@ import type { OraclePlanFinding } from "../../contracts/index.js";
 import { isWorktreeTampered, resolveCurrentBranch } from "../../adapters/git/index.js";
 import { mergeFindings } from "../../kernel/findings.js";
 import { buildOraclePlanSpec } from "../../kernel/oracle-specs.js";
-import { confirmationState } from "../../kernel/plan-confirmation.js";
+import { answersOwnerQuestion, confirmationState } from "../../kernel/plan-confirmation.js";
 import { computePlanSectionDiff } from "../../kernel/plan-sections.js";
 import { resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
 import { encodeConfirmedPlan, encodeRoundResult, nonEmptyString } from "../../kernel/round-outcome.js";
@@ -90,6 +90,16 @@ function recordConfirmation(desk: Desk, { headSha, hash: planHash, text }: PlanB
 interface Preparation {
   readonly record: CaseRecord; readonly rework: CaseRecord | null; readonly prior: PriorRounds; readonly choice: OracleChoice; readonly maxRounds: number;
   readonly rubrics: ReturnType<typeof loadOracleRubrics>; readonly history: ReturnType<typeof collectPlanHistory>;
+  readonly answeredQuestions: readonly string[];
+}
+
+function answeredQuestions(desk: Desk, basis: PlanBasis, rework: CaseRecord | null): readonly string[] {
+  // A rework keeps all earlier decisions, and is recorded only if Oracle verifies same_plan.
+  if (rework) return basis.last?.outcome.answeredPlanQuestions ?? [];
+  const { latest, outcome, snapshot, text, store, headSha } = basis;
+  if (latest?.status !== "human" || outcome?.effectiveResult !== "ASK_OWNER" || !outcome.ownerQuestion || snapshot === null || !store) return [];
+  if (!answersOwnerQuestion(snapshot, text, latest, outcome.ownerQuestion) || !heldPlanAnswer(desk, store, latest, headSha)) return [];
+  return [...outcome.answeredPlanQuestions, `${latest.caseId}/r${latest.round}`];
 }
 
 async function judgePlan(desk: Desk, request: PlanRequest, basis: PlanBasis, rework: CaseRecord | null): Promise<PlanResult> {
@@ -103,7 +113,7 @@ async function judgePlan(desk: Desk, request: PlanRequest, basis: PlanBasis, rew
     caseId: rework?.caseId ?? `plan-${randomUUID().slice(0, 8)}`, role: "oracle", kind: "plan", repo: desk.repo, branch: desk.branch, worktreePath: desk.worktreePath, status: "running", round,
     lastReviewedSha: basis.headSha, planPath: request.path, planHash: rework?.planHash ?? basis.hash, createdAt: rework?.createdAt ?? new Date().toISOString(),
   });
-  const ready: Preparation = { record, rework, prior, choice, history, maxRounds: resolveOracleConfig(rules.policy).plan_max_rounds, rubrics: loadOracleRubrics(repoRoot, "plan", { ...rules, round, ...(desk.env ? { env: desk.env } : {}) }) };
+  const ready: Preparation = { record, rework, prior, choice, history, answeredQuestions: answeredQuestions(desk, basis, rework), maxRounds: resolveOracleConfig(rules.policy).plan_max_rounds, rubrics: loadOracleRubrics(repoRoot, "plan", { ...rules, round, ...(desk.env ? { env: desk.env } : {}) }) };
   const held = await askAboutPlan(desk, request, basis, ready);
   return held.kind === "refused" ? held : settlePlan(desk, request, basis, ready, held);
 }
@@ -183,6 +193,7 @@ function encodeVerdict(basis: PlanBasis, ready: Preparation, verdict: PlanVerdic
   const effective = result === "CONFIRM" || (softLanded && result === "APPROVE") || (result === "REVISE" && conclusion.result === "APPROVE") ? { effective_result: result } : {};
   return encodeRoundResult({
     ...conclusion, same_plan: ready.rework ? true : null, plan_hash: basis.hash, plan_max_rounds: ready.maxRounds, plan_rules: basis.rules.key, project_scope: scopeBasis(basis.scope), project_source: basis.source, ...linksOf(ready),
+    ...(ready.answeredQuestions.length ? { answered_plan_questions: ready.answeredQuestions } : {}),
     ...(recoveredFrom ? { recovered_from: recoveredFrom } : {}), ...effective, ...(softLanded ? { soft_landed: true as const } : {}),
     ...(downgraded.length ? { convergence_downgrades: downgraded } : {}), ...(rekeyedIds.length ? { rekeyed_finding_ids: rekeyedIds } : {}), ...(rubricDowngrades.length ? { rubric_downgrades: rubricDowngrades } : {}),
   });
