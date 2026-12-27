@@ -42,14 +42,16 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
     reviews, approvedPlans: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(isInScope), rounds, priorVerdicts: store.reportPriorVerdicts(since), scopeRepo: scope?.repo ?? null, isRenamedWorktreeLineage: host.isRenamedWorktreeLineage,
   });
   const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
-  const { activity, usage } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
+  const { activity, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
+  const actionableCases = cases.filter((c) => !(c.status === "human" && c.role === "reviewer" && c.kind === "review"
+    && recoveredReviewIds.has(c.caseId) && decodeRoundOutcome(rounds.get(c.caseId)?.result)?.attention === "reviewer_question"));
   const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
   const report = {
     since, totalCases: cases.length,
     scope: project ? { mode: "project", repo: project.scope.repo, repoRoot: project.primaryRoot, days } as const : { mode: "all", days } as const,
     windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
     unconfirmed: cases.flatMap((c) => { const last = store.unconfirmedSince(c); return last ? [{ caseId: c.caseId, kind: c.kind, since: last }] : []; }),
-    ...partitionReportAttention(cases, decisions, { rounds, successRounds: store.reportCompletedSuccessRounds(since) }), activity, ...(usage ? { usage } : {}),
+    ...partitionReportAttention(actionableCases, decisions, { rounds, successRounds: store.reportCompletedSuccessRounds(since) }), activity, ...(usage ? { usage } : {}),
     reviews: {
       total: reviews.length, passed: countReviews("pass"), blocked: countReviews("block"), skipped: countReviews("skipped"), tampered: countReviews("tampered"), sameFamilyFallbacks: reviews.filter((c) => isSameFamily(rounds.get(c.caseId))).length,
       withApprovedPlan: planned, withoutApprovedPlan: reviews.length - planned, unconfirmed: planCoverage.filter((r) => r.unconfirmed).length,
@@ -57,7 +59,7 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
     quality: computeReviewerQualitySummary(store.readReviewerCasesHistory({ sinceIso: since }).filter(({ c }) => isInScope(c))), planCoverage,
     oracles: { total: oracles.length, plans: countOracles("plan"), decisions: countOracles("decide"), arbitrations: countOracles("arbitrate") }, delegationDecisions: decisions,
     rubricStats: scope ? store.listRubricStatsForCases(cases.map((c) => c.caseId)) : store.listRubricStats(since),
-    humanNeeded: cases.filter((c) => c.status === "human").map(({ caseId, role, kind, branch, updatedAt }): { caseId: string; role: CaseRole; kind: CaseKind; branch: string | null; updatedAt: string } => ({ caseId, role, kind, branch, updatedAt })),
+    humanNeeded: actionableCases.filter((c) => c.status === "human").map(({ caseId, role, kind, branch, updatedAt }): { caseId: string; role: CaseRole; kind: CaseKind; branch: string | null; updatedAt: string } => ({ caseId, role, kind, branch, updatedAt })),
     skips: reviews.filter((c) => c.status === "skipped").map((c) => ({ caseId: c.caseId, branch: c.branch, reason: rounds.get(c.caseId)?.reason ?? "User skipped" })),
     oracleItems: oracles.map((c) => describeOracleCase(c, rounds.get(c.caseId), watchpoints.get(c.caseId))),
   };

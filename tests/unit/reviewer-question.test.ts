@@ -57,6 +57,9 @@ it("keeps the question until review checks the original answer and releases just
   expect((await p.run(["status", "--attention"])).data).toMatchObject({
     attentionCount: 1, worktrees: [{ next: expect.stringContaining("owlgate review") }],
   });
+  expect((await p.run(["report"])).data).toMatchObject({
+    attention: [{ caseId: first.caseId }], humanNeeded: [{ caseId: first.caseId }],
+  });
   state.waiting = false;
   state.working = true;
   writeFileSync(file, answer);
@@ -73,6 +76,7 @@ it("keeps the question until review checks the original answer and releases just
   expect(source()).toMatchObject({ orcaDispatchId: "dispatch_a", orcaTaskId: "task_a", orcaRunId: "run_a" });
   expect(decodeRoundOutcome(source().result)?.attention).toBe("reviewer_question");
   expect((await p.run(["status", "--attention"])).data).toMatchObject({ attentionCount: 0 });
+  expect((await p.run(["report"])).data).toMatchObject({ totalCases: 2, attention: [], humanNeeded: [] });
   expect((await p.run(["review"])).dispatched).toBe(0);
   expect(releases).toHaveLength(1);
 });
@@ -95,11 +99,14 @@ it("records blockers from the retained reviewer", async () => {
   expect(result).toMatchObject({ dispatched: 0, data: { verdict: "BLOCK", recoveredFrom: first.caseId } });
   expect(p.store(s => s.listFindings(result.caseId))).toMatchObject([{ findingId: "F1" }]);
   expect(p.statuses).not.toContain("success");
+  expect((await p.run(["report"])).data).toMatchObject({
+    attention: [{ caseId: result.caseId, status: "block" }], humanNeeded: [],
+  });
 });
 
 it.each(["foreign", "unknown", "failed", "changed policy", "missing", "malformed", "wrong head", "stale", "preexisting", "deadline", "expired", "changed base", "changed scope", "changed head", "forced"])(
   "requires a new reviewer for %s evidence", async reason => {
-    const { p, state, file, answer, checkpoint, releases } = await question(reason === "preexisting");
+    const { first, p, state, file, answer, checkpoint, releases } = await question(reason === "preexisting");
     state.waiting = reason === "foreign";
     if (reason === "foreign") state.id = "other";
     if (reason === "failed") state.success = false;
@@ -118,6 +125,9 @@ it.each(["foreign", "unknown", "failed", "changed policy", "missing", "malformed
     const review = await p.run(reason === "forced" ? ["review", "--force"] : ["review"]);
     expect(review).toMatchObject({ dispatched: 1, exit: 0 });
     expect(review.data).not.toHaveProperty("recoveredFrom");
+    if (reason === "forced") expect((await p.run(["report"])).data).toMatchObject({
+      attention: [{ caseId: first.caseId }], humanNeeded: [{ caseId: first.caseId }],
+    });
     expect(releases).toHaveLength(1);
   },
 );
