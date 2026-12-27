@@ -24,7 +24,10 @@ export function summarizeActivity(rows: readonly ActivityRow[], usageRequested: 
     timings: timings.totals, dispatchedReviewerRounds: dispatched.length, reusedSessions: count(dispatched, isSessionReused), carriedForward: reviews.length - skipped.length - judged.length,
     manualSkips: count(skipped, (r) => !r.outcome?.policySkip), policySkips: count(skipped, (r) => r.outcome?.policySkip), repeatedBlocks: findRepeatedBlocks(judged), models: timeModels(worked),
   };
-  return { activity, usage: usageRequested ? estimateUsage(worked, home) : null };
+  // A recovered BLOCK can have later rounds, so use the full activity window.
+  const recoveredReviewIds = new Set(judged.flatMap(({ kind, round, outcome }) =>
+    kind === "review" && round.endedAt && outcome?.verdict && outcome.recoveredFrom ? [outcome.recoveredFrom] : []));
+  return { activity, recoveredReviewIds, usage: usageRequested ? estimateUsage(worked, home) : null };
 }
 
 const isSessionReused = ({ round: r, prevSession, prevTerminal }: Run): boolean => (r.sessionId && prevSession ? r.sessionId === prevSession : Boolean(r.terminalHandle) && r.terminalHandle === prevTerminal);
