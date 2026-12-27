@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.11
+
+### Patch Changes
+
+- b0597e9: The project-improve skill now asks agents to trace successful tasks, investigate new capabilities and explain which opportunities the evidence supports or rules out.
+- 6a1916b: `owlgate review --pr` now resolves pull request links for the current repository and stops if it cannot determine the target branch. A failed lookup no longer reviews the default branch range.
+
 ## 5.3.10
 
 ### Patch Changes
