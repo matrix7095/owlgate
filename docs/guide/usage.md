@@ -52,6 +52,20 @@ owlgate why HEAD
 
 On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. OwlGate does not require it. Branch rules that cannot be fully read produce a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
 
+## Avoid duplicate reminders
+
+New users get brief plan and review reminders without configuration. The skill links to individual operations. Looking up an issue or following a repository link needs no manual.
+
+If Codex already receives both instructions in this clone, declare their names and keep the rules in their original location.
+
+```sh
+git config --local owlgate.codex.instructions both
+```
+
+Use `plan` or `review` to cover just that instruction. A local value replaces the global one. Use `none` to restore both reminders. Unknown values also show both. Run `git config --local --unset owlgate.codex.instructions` to inherit again. Use `--global` only if the client gets those instructions in every project. Replace `codex` with `claude`, `agy`, `opencode` or `pi` for other clients. Remove the declaration if the instructions go away. OwlGate neither reads personal memory nor infers which instructions a client loaded.
+
+An identified session that resumes skips unchanged defaults already sent. Clearing or compacting the conversation resets that history. Missing plans, unreviewed commits, required evidence, scope warnings and owner confirmation still get reminders. Review decisions stay the same.
+
 ## Upgrade the paired CLI
 
 Run `owlgate upgrade --check --json` on the paired host. This only checks the release. When `data.updateAvailable` is true and `data.commands.apply` is present, you or an authorized agent can run the following command in a shell with a byte-preserving pipe and GitHub CLI access.

@@ -97,6 +97,14 @@ describe("plan evidence", () => {
     expect((await p.cli("review")).output.error?.code).toBe("PLAN_REQUIRED");
   });
 
+  it("still calls out required evidence when the client has both workflow instructions", async () => {
+    const p = project();
+    p.git("config", "--local", "owlgate.codex.instructions", "both");
+    const result = await runCli(["remind", "--client", "codex", "--event", "session_start"], p);
+    expect(result.plainText).toContain("OwlGate-Plan");
+    expect(result.plainText).not.toContain("owlgate review");
+  });
+
   it("rejects missing, forged or duplicate attribution, even on skip and a narrow explicit base", async () => {
     const p = project();
     const plan = await p.approve();

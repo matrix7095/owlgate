@@ -333,7 +333,8 @@ describe("oracle plan with confirm_plans", () => {
     writeFileSync(p.globalPolicy, "version: 1\noracle:\n  confirm_plans: true\n");
     const primer = (await run("session_start")).plainText;
     expect(primer).toContain("Plan confirmation is on");
-    expect(primer).toContain("Plan confirmation and required plan evidence still apply");
+    expect(primer).not.toContain("trivial");
+    expect(primer).toContain("before any edit");
     for (let i = 0; i < 2; i++) expect((await run("turn_start")).plainText).toContain("Plan confirmation is on");
     expect((await run("turn_start")).plainText).toContain("When Oracle approves, `oracle plan` returns CONFIRM (exit 3)");
   });

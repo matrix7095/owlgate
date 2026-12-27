@@ -60,6 +60,8 @@ npm install -g owlgate
 owlgate guidance install
 ```
 
+已有项目或个人规则？[让 OwlGate 只提醒缺少的部分](./docs/guide/usage.zh-CN.md#避免重复提醒)。
+
 固定版本：
 
 ```sh

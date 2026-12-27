@@ -22,6 +22,15 @@ const bundledFiles = (): Record<string, string> => {
   return files;
 };
 
+/** Read from the shipped manual, never an installed or project-owned copy. */
+export function reminderRule(name: "plan" | "confirm" | "review"): string {
+  const topic = name === "confirm" ? "plan" : name;
+  const text = getEmbeddedPackagedAssets()[`${SKILL_ASSET_PREFIX}references/${topic}.md`];
+  const line = text?.split(`<!-- owlgate:${name} -->`)[1]?.trim().split(/\r?\n\r?\n/)[0];
+  if (!line) throw new Error(`Missing bundled reminder: ${name}`);
+  return line;
+}
+
 const entryExists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 function listFiles(dir: string): string[] {

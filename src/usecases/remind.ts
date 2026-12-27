@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { installAgentSkill } from "../adapters/fs/agent-skill.js";
+import { installAgentSkill, reminderRule } from "../adapters/fs/agent-skill.js";
 import { PicomatchGlobMatcher } from "../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../adapters/fs/policy.js";
 import { NOTHING_REMINDED, readRemindState, writeRemindState } from "../adapters/fs/remind-state.js";
-import { collectRangeChangedFiles, getMergeBase, listDirtyPaths, resolveDefaultBranchAndTarget, resolveHeadSha } from "../adapters/git/index.js";
+import { collectRangeChangedFiles, getMergeBase, listDirtyPaths, resolveDefaultBranchAndTarget, resolveHeadSha, tryRunGit } from "../adapters/git/index.js";
 import { readRemindDbState, type ActiveWorkerRoundRef, type RemindDbState } from "../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, resolveV1StateDir } from "../adapters/sqlite/paths.js";
-import { buildMissingPlanReminderText, buildSessionStartPrimerText, buildUnreviewedCommitsReminderText, isOwlgateSpecPrompt, PLAN_CONFIRMATION_NOTE } from "../kernel/guidance-text.js";
+import { buildMissingPlanReminderText, buildUnreviewedCommitsReminderText, isOwlgateSpecPrompt } from "../kernel/guidance-text.js";
 import { type GuidanceClient, type GuidanceEvent } from "../kernel/guidance-types.js";
 import type { HookInput } from "../kernel/hook-input.js";
 import { listOrcaEnvHandles, resolveOrcaCallerHandle } from "../kernel/orca-handle.js";
@@ -81,12 +81,22 @@ function stateFile({ ctx, input }: Hook, repoRoot: string, caller: string | null
   return join(resolveV1StateDir(ctx), "remind-state", `${createHash("sha256").update(session).digest("hex").slice(0, 24)}.json`);
 }
 
-function greet({ input: { source = "startup" }, repo: { repoRoot }, db, mustConfirmPlans, statePath, nowMs }: Session): Reminder {
+function greet({ client, input: { source = "startup", sessionId }, repo: { repoRoot }, db, mustConfirmPlans, statePath, nowMs }: Session): Reminder {
   if (source === "startup" && isRunningCaseFresh(db?.latestRunningCaseUpdatedAt, nowMs, STARTUP_SUPPRESSION_WINDOW_MS)) return silent("running_case_startup_window");
-  // The agent has lost its memory of the session, and so of the reminders.
-  if (source === "compact") writeRemindState(statePath, NOTHING_REMINDED, nowMs);
-  const notes = [planRulesNote(repoRoot), scopeNote(repoRoot), mustConfirmPlans ? PLAN_CONFIRMATION_NOTE : null].filter((note) => note !== null);
-  return { text: [buildSessionStartPrimerText(), ...notes.map((note) => `- ${note}`)].join("\n"), about: { kind: "primer", source } };
+  const covered = tryRunGit(repoRoot, ["config", "--get", `owlgate.${client}.instructions`]);
+  const rules = [];
+  if (!mustConfirmPlans && covered !== "plan" && covered !== "both") rules.push(reminderRule("plan"));
+  if (covered !== "review" && covered !== "both") rules.push(reminderRule("review"));
+  const reset = source === "compact" || source === "clear";
+  const prior = reset ? NOTHING_REMINDED : readRemindState(statePath);
+  const primer = createHash("sha256").update(JSON.stringify([client, rules])).digest("hex");
+  const resumed = Boolean(sessionId && source === "resume" && prior.primer === primer);
+  if (reset || (sessionId && !resumed)) writeRemindState(statePath, { ...prior, primer }, nowMs);
+
+  // A resumed session may have the same instructions but different policy or scope.
+  const notes = [...(resumed ? [] : rules), planRulesNote(repoRoot), scopeNote(repoRoot), mustConfirmPlans ? reminderRule("confirm") : null].filter((note) => note !== null);
+  if (!notes.length) return silent("nothing_to_remind");
+  return { text: ["[OwlGate Workflow Reminder]", ...notes.map((note) => `- ${note}`)].join("\n"), about: { kind: "primer", source } };
 }
 
 function planRulesNote(repoRoot: string): string | null {
@@ -105,7 +115,7 @@ function remindOfTurn(session: Session): Reminder {
   const { repo: { repoRoot, branch }, env, headSha, db, mustConfirmPlans, statePath, nowMs } = session, reminded = readRemindState(statePath), branchKey = branch || "HEAD";
   const edited = listDirtyPaths(repoRoot), committed = isReviewed(session) ? [] : headSha ? listCommittedChanges(repoRoot, branch, headSha) : null;
   const hasEdits = needsGate(repoRoot, edited?.map((path) => ({ path, added: 1, deleted: 0 })), env), hasCommits = needsGate(repoRoot, committed, env);
-  const withNote = (text: string) => (mustConfirmPlans ? `${text}\n${PLAN_CONFIRMATION_NOTE}` : text);
+  const withNote = (text: string) => (mustConfirmPlans ? `${text}\n${reminderRule("confirm")}` : text);
   if ((hasEdits || hasCommits) && !db?.approvedPlanCaseId && !reminded.planReminded[branchKey]) {
     writeRemindState(statePath, { ...reminded, planReminded: { ...reminded.planReminded, [branchKey]: nowMs } }, nowMs);
     return { text: withNote(buildMissingPlanReminderText(branch)), about: { kind: "missing_plan", branch, confirmPlans: mustConfirmPlans } };
@@ -114,7 +124,7 @@ function remindOfTurn(session: Session): Reminder {
     writeRemindState(statePath, { ...reminded, reviewReminded: { ...reminded.reviewReminded, [headSha]: nowMs } }, nowMs);
     return { text: withNote(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7))), about: { kind: "unreviewed_commits", headSha, confirmPlans: mustConfirmPlans } };
   }
-  if (mustConfirmPlans) return { text: PLAN_CONFIRMATION_NOTE, about: { kind: "confirm_plans", branch } };
+  if (mustConfirmPlans) return { text: reminderRule("confirm"), about: { kind: "confirm_plans", branch } };
   return silent(edited === null || committed === null ? "git_state_unknown" : "nothing_to_remind");
 }
 

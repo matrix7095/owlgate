@@ -12,7 +12,7 @@ const PLUGIN_ID = "owlgate-guidance", PRIMER_KEY = "owlgate-guidance:primer", TU
 async function runSessionPromptReminds(opts) {
   const { cwd, sessionID, promptText, serveMode, primed, compacted, isDisposed, onDisabled } = opts;
   const wasCompacted = compacted.has(sessionID);
-  let primerRes = { ok: true, text: null, disabled: false };
+  let primerRes = { ok: false, text: null, disabled: false };
   if (!primed.has(sessionID) || wasCompacted) {
     primerRes = await runRemind("session_start", { cwd, session_id: sessionID, source: wasCompacted ? "compact" : "startup", prompt: promptText }, serveMode);
     if (isDisposed()) return null;
@@ -52,6 +52,7 @@ async function setupOpenCode2Guidance(ctx) {
       if (!res) return;
       if (hasPut) {
         if (res.primerRes.text) try { await ctx.session.instructions.entry.put({ sessionID, key: PRIMER_KEY, value: res.primerRes.text }); boundedAdd(activePrimer, sessionID); } catch {}
+        else if (res.primerRes.ok) await removeKey(sessionID, PRIMER_KEY, activePrimer);
         if (res.turnRes.text) try { await ctx.session.instructions.entry.put({ sessionID, key: TURN_KEY, value: res.turnRes.text }); boundedAdd(activeTurn, sessionID); } catch {}
         else await removeKey(sessionID, TURN_KEY, activeTurn);
       } else {

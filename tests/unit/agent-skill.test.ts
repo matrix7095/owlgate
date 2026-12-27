@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installAgentSkill, inspectAgentSkill } from "../../src/adapters/fs/agent-skill.js";
+import { installAgentSkill, inspectAgentSkill, reminderRule } from "../../src/adapters/fs/agent-skill.js";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
@@ -53,6 +53,35 @@ beforeEach(() => { home = mkdtempSync(join(tmpdir(), "owlgate-skill-")); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
 describe("agent skill install", () => {
+  it("keeps the entry short and all operation guides reachable after installation", () => {
+    installAgentSkill("codex", options());
+    const dir = at(".agents"), entry = read(dir);
+    expect(entry.length).toBeLessThan(1600);
+    const topics = readdirSync(join(dir, "references"));
+    expect(topics.length).toBeGreaterThan(0);
+    for (const name of topics) expect(entry).toContain(`(./references/${name})`);
+    for (const file of ["SKILL.md", ...topics.map(name => `references/${name}`)]) {
+      for (const [, target] of read(dir, file).replace(/`[^`\n]*`/g, "").matchAll(/\]\((?!https?:)([^)#]+)(?:#[^)]*)?\)/g)) {
+        expect(existsSync(join(dir, dirname(file), target!)), target).toBe(true);
+      }
+    }
+  });
+
+  it("keeps the same pre-edit rule for a one-line fix with confirmation on and guidance off", async () => {
+    await run("install");
+    await run("off");
+    const path = join(home, "policy.yaml");
+    writeFileSync(path, "version: 1\noracle:\n  confirm_plans: true\n");
+    expect((await remind({ OWLGATE_GLOBAL_POLICY_PATH: path })).output.data).toMatchObject({ reason: "guidance_disabled" });
+    const dir = at(".agents"), plan = read(dir, "references/plan.md");
+    expect(read(dir, "references/owner.md")).toContain("(plan.md#owner-confirmation)");
+    expect(plan).toContain(reminderRule("plan"));
+    expect(plan).toContain("one-line fix");
+    expect(plan.split("## Owner confirmation")[1]).toContain(reminderRule("confirm"));
+    expect(reminderRule("confirm")).toMatch(/before any edit.*owlgate oracle plan.*wait for explicit approval/);
+    expect(read(dir, "references/review.md")).toContain(reminderRule("review"));
+  });
+
   it("installs the bundled skill at the three documented locations and is idempotent", async () => {
     expect(skillState("claude")).toBe("missing");
     await run("install");
