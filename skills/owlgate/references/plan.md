@@ -1,10 +1,26 @@
 # Prepare a plan for Oracle
 
+## When to plan
+
+<!-- owlgate:plan -->
+Before code edits except trivial 1-2 line fixes, get APPROVE via `owlgate oracle plan <file>` (file outside repo). Threshold priority: repo > user > default. Explicit user waivers preserve required confirmation or evidence.
+
+Apply the default to features, multi-file code changes, cross-module refactors and schema, protocol or workflow changes. Ordinary docs-only, test-only, config-only and typo fixes are exempt unless a project rule applies or a responsibility moves.
+
+## Owner confirmation
+
+Check `oracle.confirm_plans` before deciding that an edit is exempt. If enabled, the following overrides every size exception, even for a one-line fix with reminders off.
+
+<!-- owlgate:confirm -->
+Plan confirmation is on (oracle.confirm_plans): before any edit, even a small one, run `owlgate oracle plan` with a plan file outside the repo. When Oracle approves, `oracle plan` returns CONFIRM (exit 3). Show the owner the plan and result and wait for explicit approval.
+
+## Submit a plan
+
 Copy the [sample plan](../examples/plan.md) outside the worktree. Replace the examples with the actual constraints, files, commands and verification steps.
 
 1. Keep the shareable original request (mark redactions) or reproducible observation in the plan, along with its source, scope baseline SHA, success criteria and non-goals. Branch edits cannot authorize themselves.
 2. Drop unsolicited extras without creating follow-up work. If an explicit request conflicts with scope, pause that part. Explain the new responsibility, offer an in-scope alternative and ask whether to retain scope, grant a bounded exception, revise it permanently or drop the request. Preserve explicit constraints and all safety checks.
-3. For external research, test one hypothesis against the same baseline inputs. Prefer simplification, reuse or no change when gains do not cover maintenance. Scheduling, budgets and research stay with the external agent. A one-line change that moves a responsibility still needs `owlgate oracle plan`.
+3. For external research, test one hypothesis against the same baseline inputs. Prefer simplification, reuse or no change when gains do not cover maintenance. Scheduling, budgets and research stay with the external agent.
 4. Verify local choices directly. For [delegated decisions](delegation.md), follow the separate authorization and evidence requirements.
 5. Before committing, compare actual changes with the request. Remove unrelated work of your own. For necessary new callers document the failure path and repeat applicable authorization and plan checks. Verify the scope even on a reused pass. Report results, added maintenance, reversions and any remaining owner decision.
 

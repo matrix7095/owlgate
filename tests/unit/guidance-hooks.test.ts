@@ -797,6 +797,7 @@ describe("OpenCode interim guidance plugin", () => {
           'if (mode === "disabled") { process.stdout.write(JSON.stringify({ disabled: true }) + "\\n"); process.exit(0); }',
           'if (mode === "error") { process.exit(1); }',
           'if (mode === "empty_turn" && event === "turn_start") { process.stdout.write("{}\\n"); process.exit(0); }',
+          'if (mode === "empty_primer" && event === "session_start") { process.stdout.write("{}\\n"); process.exit(0); }',
           'if (event === "session_start") { process.stdout.write(JSON.stringify({ text: "PRIMER:" + (payload.source || "") }) + "\\n"); process.exit(0); }',
           'process.stdout.write(JSON.stringify({ text: "TURN:" + (payload.prompt || "") }) + "\\n");',
         ].join("\n"),
@@ -828,6 +829,7 @@ describe("OpenCode interim guidance plugin", () => {
             'if [ "$MODE" = "disabled" ]; then printf \'{"disabled":true}\\n\'; exit 0; fi',
             'if [ "$MODE" = "error" ]; then exit 1; fi',
             'if [ "$MODE" = "empty_turn" ] && [ "$EVENT" = "turn_start" ]; then printf \'{}\\n\'; exit 0; fi',
+            'if [ "$MODE" = "empty_primer" ] && [ "$EVENT" = "session_start" ]; then printf \'{}\\n\'; exit 0; fi',
             'if [ "$EVENT" = "session_start" ]; then printf \'{"text":%s}\\n\' "$(json_str "PRIMER:$(extract_field source)")"; exit 0; fi',
             'printf \'{"text":%s}\\n\' "$(json_str "TURN:$(extract_field prompt)")"',
             "",
@@ -930,6 +932,12 @@ describe("OpenCode interim guidance plugin", () => {
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "after compact" } });
       expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:compact");
       expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:after compact");
+
+      writeFileSync(modeFile, "empty_primer", "utf8");
+      await hookMap.get("compaction")!({ sessionID: "sess-1" });
+      await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "covered" } });
+      expect(entries.get("sess-1")?.has("owlgate-guidance:primer")).toBe(false);
+      expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:covered");
 
       writeFileSync(modeFile, "error", "utf8");
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "failing remind" } });
@@ -1436,6 +1444,8 @@ describe("OpenCode interim guidance plugin", () => {
     expect(existsSync(bundlePath)).toBe(true);
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-real-cli-"));
     const savedKeys = [
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_GLOBAL",
       "PATH",
       "HOME",
       "USERPROFILE",
@@ -1471,6 +1481,8 @@ describe("OpenCode interim guidance plugin", () => {
         chmodSync(shim, 0o755);
       }
       process.env["PATH"] = `${binDir}${delimiter}${prevEnv["PATH"] ?? ""}`;
+      process.env["GIT_CONFIG_COUNT"] = "0";
+      process.env["GIT_CONFIG_GLOBAL"] = join(isolatedHome, ".gitconfig");
       process.env["HOME"] = isolatedHome;
       process.env["USERPROFILE"] = isolatedHome;
       process.env["LOCALAPPDATA"] = join(isolatedHome, "AppData", "Local");
@@ -1511,13 +1523,6 @@ describe("OpenCode interim guidance plugin", () => {
 
       await hookMap.get("prompt")!({ sessionID: "sess-real", prompt: { text: "实现新功能" } });
       expect(entries.get("owlgate-guidance:primer")).toContain("[OwlGate Workflow Reminder]");
-      expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
-      execFileSync("git", ["config", "--local", "owlgate.opencode.instructions", "both"], { cwd: repoDir });
-      await hookMap.get("prompt")!({ sessionID: "sess-real" });
-      expect(entries.has("owlgate-guidance:primer")).toBe(true);
-      await hookMap.get("compaction")!({ sessionID: "sess-real" });
-      await hookMap.get("prompt")!({ sessionID: "sess-real" });
-      expect(entries.has("owlgate-guidance:primer")).toBe(false);
       expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
       await dispose();
     } finally {

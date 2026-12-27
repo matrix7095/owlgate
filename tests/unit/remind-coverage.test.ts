@@ -20,6 +20,7 @@ const hook = async (source = "startup", session_id = "s", client = "codex", even
 
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), "owlgate-primer-"));
+  vi.stubEnv("GIT_CONFIG_COUNT", "0");
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(cwd, ".git", "global"));
   runGit(cwd, ["init", "-q", "-b", "main"]);
   runGit(cwd, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "init"]);

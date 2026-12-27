@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
@@ -34,6 +34,12 @@ function initGitRepo(baseDir: string, branch = "feat/demo"): string {
 const PLAN_THRESHOLD = "repo > user > default";
 
 describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
+  beforeEach(() => {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(tmpdir(), "owlgate-no-global-gitconfig"));
+    vi.stubEnv("GIT_CONFIG_COUNT", "0");
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it("ignores inherited history without consuming the first real edit's reminder", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-clean-"));
     try {

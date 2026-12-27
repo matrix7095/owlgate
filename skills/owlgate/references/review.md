@@ -1,5 +1,8 @@
 # Review committed changes
 
+<!-- owlgate:review -->
+Before push or PR, get PASS via `owlgate review`. Only explicit user authorization permits `--skip`.
+
 Run `owlgate review --json` in a clean Orca terminal or chat (`git status --porcelain` empty, `ORCA_TERMINAL_HANDLE` or `ORCA_AGENT_SESSION_ID` set). Check `data.verdict`, `data.headSha` and, when present, `data.forgeStatus.written`. Report `data.status: skipped` separately. For `SCOPE_OWNER_REQUIRED`, see [scope changes](setup.md#maintain-project-scope).
 
 - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (starts a fresh Reviewer with the prior blockers and the incremental diff).
@@ -14,4 +17,4 @@ Run `owlgate review --json` in a clean Orca terminal or chat (`git status --porc
   owlgate oracle arbitrate <case_id>
   ```
 
-For an override authorized under [operating principles](../principles.md), have the owner provide or approve the reason and run `owlgate review --skip --reason "<reason>"`.
+For an authorized override, have the owner provide or approve the reason and run `owlgate review --skip --reason "<reason>"`.
