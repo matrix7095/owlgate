@@ -6,7 +6,7 @@ import { startDetached } from "../../adapters/process.js";
 import { FORWARD_FLAG } from "../../adapters/host-status/forward-config.js";
 import { STATUS_SESSION_FLAG } from "../../kernel/panel-status.js";
 import { AFTER_PUSH_FLAG, AFTER_PUSH_LIMIT_MS, publishAfterPush, type PushedReview } from "../../usecases/push/after-push.js";
-import { parseCliArgs, requestsHelp } from "./args.js";
+import { boolFlag, parseCliArgs, requestsHelp } from "./args.js";
 import type { CliRuntimeContext } from "./context.js";
 import { CLI_VERSION, dispatchCli, formatCliStdout, type CliExecutionResult } from "./dispatch.js";
 import { servePanelStatus } from "./panel-status.js";
@@ -22,13 +22,20 @@ const SIGNALS = { SIGTERM: 143, SIGINT: 130, SIGHUP: 129 } as const;
 
 /** Undefined when nothing is sent. An agent can leave the input open without ever writing to it, so only a pipe, a socket or a file is read. */
 async function readStdin(argv: readonly string[]): Promise<string | undefined> {
-  const [command = "", target] = parseCliArgs(argv).positionals;
-  if (requestsHelp(argv) || !READS_STDIN.has(command) || (command === "why" && target !== undefined) || process.stdin.isTTY) return undefined;
+  const { positionals: [command = "", target], flags } = parseCliArgs(argv);
+  const apply = command === "upgrade" && boolFlag(flags, "apply") && flags.size === 1;
+  if (requestsHelp(argv) || !(apply || READS_STDIN.has(command)) || (command === "why" && target !== undefined) || process.stdin.isTTY) return undefined;
   try {
     const input = process.platform === "win32" ? null : fstatSync(0);
     if (input && !input.isFIFO() && !input.isFile() && !input.isSocket()) return undefined;
     const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as Buffer | string));
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      const bytes = Buffer.from(chunk as Buffer | string);
+      size += bytes.length;
+      if (apply && size > 16 * 1024 * 1024) return undefined;
+      chunks.push(bytes);
+    }
     return Buffer.concat(chunks).toString("utf8");
   } catch { return undefined; }
 }
