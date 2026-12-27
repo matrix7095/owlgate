@@ -73,10 +73,12 @@ async function resolveRange(desk: ReviewDesk, request: ReviewRequest, headSha: s
 }
 
 /** The base of a pull request. Publishing without a review needs proof that the request is open and about this commit. */
-async function findPullRequestBase(desk: ReviewDesk, ref: string, isSyncOnly: boolean, headSha: string): Promise<{ readonly base: string | undefined } | ReviewRefusal> {
+async function findPullRequestBase(desk: ReviewDesk, ref: string, isSyncOnly: boolean, headSha: string): Promise<{ readonly base: string } | ReviewRefusal> {
   if (isSyncOnly && !/^[1-9]\d*$/.test(ref)) return syncMiss("invalid_pr_number");
   const pr = await (await desk.forge()).getPullRequest(ref).catch(() => null);
-  if (!isSyncOnly) return { base: pr?.baseBranch };
+  if (!isSyncOnly) return typeof pr?.baseBranch === "string" && pr.baseBranch.trim()
+    ? { base: pr.baseBranch }
+    : refuseReview("BASE_UNRESOLVABLE", "Cannot determine the base branch for --pr. Check the pull request and forge access.");
   const isVerified = pr?.number === ref && pr.state === "open" && pr.headSha === headSha && pr.baseBranch && pr.baseSha && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(pr.baseSha);
   return isVerified ? { base: pr.baseSha } : syncMiss("unverified_pr");
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractOriginBase, type FetchLike } from "../../src/adapters/forge/http.js";
-import { GitHubForgePort, GitLabForgePort } from "../../src/adapters/forge/status-port.js";
+import { GiteaForgePort, GitHubForgePort, GitLabForgePort } from "../../src/adapters/forge/status-port.js";
 import { parseRepoSlugFromUrl } from "../../src/adapters/git/index.js";
 
 interface Call { readonly url: string; readonly method: string; readonly body?: string }
@@ -53,6 +53,36 @@ describe("forge remote URL parsing", () => {
 });
 
 describe("getPullRequest answers null instead of throwing", () => {
+  it("resolves repository web links through the configured numeric API endpoints", async () => {
+    const { fetchFn, calls } = fakeForge({
+      "GET /repos/o/r/pulls/7": { status: 200, json: { number: 7, base: { ref: "release" } } },
+      "GET /projects/o%2Fr/merge_requests/7": { status: 200, json: { iid: 7, target_branch: "release" } },
+    });
+    const options = { repo: "o/r", fetchFn };
+    for (const [port, link] of [
+      [new GitHubForgePort(options), "https://github.com/o/r/pull/7?view=1#discussion"],
+      [new GitLabForgePort(options), "https://gitlab.com/o/r/-/merge_requests/7"],
+      [new GiteaForgePort({ ...options, apiBaseUrl: "https://git.example:8443/team/api/v1" }), "https://git.example:8443/team/o/r/pulls/7/"],
+    ] as const) {
+      expect(await port.getPullRequest(link)).toMatchObject({ number: "7", baseBranch: "release" });
+    }
+    expect(calls.map(c => c.url)).toEqual([
+      "https://api.github.com/repos/o/r/pulls/7",
+      "https://gitlab.com/api/v4/projects/o%2Fr/merge_requests/7",
+      "https://git.example:8443/team/api/v1/repos/o/r/pulls/7",
+    ]);
+  });
+
+  it("rejects unrelated or malformed links before lookup and rejects another PR in the response", async () => {
+    const { fetchFn, calls } = fakeForge({ "GET /repos/o/r/pulls/7": { status: 200, json: { number: 8, base: { ref: "main" } } } });
+    const port = new GitHubForgePort({ repo: "o/r", fetchFn });
+    for (const ref of ["https://other.example/o/r/pull/7", "https://github.com/o/other/pull/7", "https://github.com/o/r/issues/7", "7/extra", "0"]) {
+      expect(await port.getPullRequest(ref)).toBeNull();
+    }
+    expect(calls).toHaveLength(0);
+    expect(await port.getPullRequest("7")).toBeNull();
+  });
+
   it("only exposes a sync base for an identified open pull request", async () => {
     for (const fields of [{ number: 7, state: "open" }, { number: 7 }, { state: "open" }]) {
       const gh = fakeForge({ "GET /repos/o/r/pulls/7": { status: 200, json: { ...fields, head: { sha: "abc" }, base: { ref: "main", sha: "def" } } } });
