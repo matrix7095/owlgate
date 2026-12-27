@@ -9002,6 +9002,7 @@ function decodeRoundOutcome(raw) {
     revisitWhen: nonEmptyString(p.revisit_when),
     projectSource: isPlainObject(source) && typeof source.common_dir == "string" ? { origin: nonEmptyString(source.origin), common_dir: source.common_dir } : null,
     linkedStops: strings(p.linked_stops) ?? [],
+    answeredPlanQuestions: strings(p.answered_plan_questions) ?? [],
     reviewerConclusion: { verdict, head_sha: p.head_sha, summary: p.summary, findings: p.findings, resolved_prior_ids: p.resolved_prior_ids },
     baseSha: nonEmptyString(p.base_sha),
     syncFingerprint: nonEmptyString(p.sync_fingerprint),
@@ -13736,7 +13737,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -22301,7 +22302,8 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 var DECISION = "owner decision", CONFIRM_LINE = /^\s*OwlGate-Confirm:\s*(plan-[0-9a-f]{8})\/r(\d+)\s+(approve|revise|drop)\s*$/im, lines = (text4) => text4.replace(/\r\n/g, `
 `).trimEnd().split(`
 `);
-var startsWithLines = (after, before) => before.every((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) === line), approves = (record, pending) => record[1] === pending.caseId && Number(record[2]) === pending.round && record[3].toLowerCase() === "approve";
+var startsWithLines = (after, before) => before.every((line, i) => (i === before.length - 1 ? after[i]?.trimEnd() : after[i]) === line);
+var approves = (record, pending) => record[1] === pending.caseId && Number(record[2]) === pending.round && record[3].toLowerCase() === "approve";
 function confirmationState(snapshot, plan, pending) {
   let before = lines(snapshot), after = lines(plan);
   if (!startsWithLines(after, before)) return "changed";
