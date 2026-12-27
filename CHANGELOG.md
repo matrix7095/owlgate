@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.1
+
+### Patch Changes
+
+- 7ddc93a: The project-improve skill suggests questions about user workflows, engineering practices and project health. Agents choose their own research methods and can use the skill without a particular search service.
+
 ## 5.4.0
 
 ### Minor Changes
