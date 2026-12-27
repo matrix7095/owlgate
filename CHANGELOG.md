@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.4.2
+
+### Patch Changes
+
+- 897b3e1: Stop listing answered reviewer questions in the report after OwlGate recovers the original verdict. Any blockers from that verdict still appear.
+- 059c619: Shorten startup reminders and skip rules already declared in Git for each agent. Resumed sessions avoid repeating unchanged defaults. The operator skill now links to separate task guides.
+
 ## 5.4.1
 
 ### Patch Changes
