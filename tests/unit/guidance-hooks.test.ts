@@ -1512,6 +1512,13 @@ describe("OpenCode interim guidance plugin", () => {
       await hookMap.get("prompt")!({ sessionID: "sess-real", prompt: { text: "实现新功能" } });
       expect(entries.get("owlgate-guidance:primer")).toContain("[OwlGate Workflow Reminder]");
       expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
+      execFileSync("git", ["config", "--local", "owlgate.opencode.instructions", "both"], { cwd: repoDir });
+      await hookMap.get("prompt")!({ sessionID: "sess-real" });
+      expect(entries.has("owlgate-guidance:primer")).toBe(true);
+      await hookMap.get("compaction")!({ sessionID: "sess-real" });
+      await hookMap.get("prompt")!({ sessionID: "sess-real" });
+      expect(entries.has("owlgate-guidance:primer")).toBe(false);
+      expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
       await dispose();
     } finally {
       process.argv.length = 0;

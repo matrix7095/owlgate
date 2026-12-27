@@ -60,6 +60,8 @@ npm install -g owlgate
 owlgate guidance install
 ```
 
+Already have project or personal instructions? [Keep only the reminders you need](./docs/guide/usage.md#avoid-duplicate-reminders).
+
 A fixed version:
 
 ```sh

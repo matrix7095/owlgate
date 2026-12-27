@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as CommandSpecModule from "../src/apps/cli/command-spec.js";
@@ -67,6 +67,7 @@ export interface DocsConsistencyInput {
   readonly usageEn?: string;
   readonly usageZh?: string;
   readonly skillDoc?: string;
+  readonly skillTopics?: Readonly<Record<string, string>>;
   readonly manifest: {
     readonly description?: unknown;
     readonly icon?: unknown;
@@ -306,6 +307,7 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
       ...(input.usageEn !== undefined ? [["docs/guide/usage.md", input.usageEn, false] as const] : []),
       ...(input.usageZh !== undefined ? [["docs/guide/usage.zh-CN.md", input.usageZh, false] as const] : []),
       ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
+      ...Object.entries(input.skillTopics ?? {}).map(([name, text]) => [`skills/owlgate/references/${name}`, text, true] as const),
     ];
     for (const [label, content, checkUnknownCmd] of flagDocs) {
       for (const inv of extractDocumentedCliInvocations(content)) {
@@ -497,6 +499,7 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
   const usagePath = (name: string) => join(repoDir, "docs/guide", name);
   const usageEn = existsSync(usagePath("usage.md")) ? readFileSync(usagePath("usage.md"), "utf8") : undefined;
   const usageZh = existsSync(usagePath("usage.zh-CN.md")) ? readFileSync(usagePath("usage.zh-CN.md"), "utf8") : undefined;
+  const topics = join(repoDir, "skills/owlgate/references");
   const skillPath = join(repoDir, "skills/owlgate/SKILL.md");
   const skillDoc = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
   const manifest = JSON.parse(readFileSync(join(repoDir, "orca-plugin.json"), "utf8")) as {
@@ -522,6 +525,7 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
     ...(usageEn !== undefined ? { usageEn } : {}),
     ...(usageZh !== undefined ? { usageZh } : {}),
     ...(skillDoc !== undefined ? { skillDoc } : {}),
+    skillTopics: Object.fromEntries((existsSync(topics) ? readdirSync(topics) : []).filter((name) => name.endsWith(".md")).map((name) => [name, readFileSync(join(topics, name), "utf8")])),
     manifest,
     iconPng,
     coverPng,

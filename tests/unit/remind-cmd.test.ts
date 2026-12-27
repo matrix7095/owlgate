@@ -31,7 +31,7 @@ function initGitRepo(baseDir: string, branch = "feat/demo"): string {
 }
 
 // Repository rules win over the user's; neither lifts plan confirmation or evidence.
-const PLAN_THRESHOLD = "one set in the repository's instructions, or else in the user's, replaces it. Plan confirmation and required plan evidence still apply.";
+const PLAN_THRESHOLD = "repo > user > default";
 
 describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
   it("ignores inherited history without consuming the first real edit's reminder", async () => {
@@ -561,6 +561,7 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       expect(rStart.exitCode).toBe(0);
       expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain("[OwlGate Workflow Reminder]");
       expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain(PLAN_THRESHOLD);
+      expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain("required confirmation or evidence");
 
       const rSpecStart = await runCli(["remind", "--client", "opencode", "--event", "session_start"], {
         cwd: repoDir,
@@ -585,7 +586,7 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         env: {},
       });
       expect((parsePlain(rTurn.plainText) as { text?: string }).text).toContain("owlgate oracle plan");
-      expect((parsePlain(rTurn.plainText) as { text?: string }).text).toContain(PLAN_THRESHOLD);
+      expect((parsePlain(rTurn.plainText) as { text?: string }).text).not.toContain(PLAN_THRESHOLD);
 
       const store = new SqliteV1Store(dbPath);
       try {

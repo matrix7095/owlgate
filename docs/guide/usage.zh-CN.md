@@ -52,6 +52,20 @@ owlgate why HEAD
 
 在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
+## 避免重复提醒
+
+新用户无需配置。OwlGate 默认简短提醒方案和提交审查。操作手册按任务拆分，查询 Issue 或看到仓库链接无需读取手册。
+
+如果 Codex 在这个仓库已经能读到两条规则，可以在本地声明覆盖范围。只声明已有规则的名称，规则正文留在原处。
+
+```sh
+git config --local owlgate.codex.instructions both
+```
+
+只覆盖方案时填 `plan`，只覆盖提交审查时填 `review`。本地值替代全局值，填 `none` 可恢复两条默认提醒。未知值也会显示两条。用 `git config --local --unset owlgate.codex.instructions` 恢复继承。仅当该客户端在所有项目都能读到这些规则时才用 `--global`。其他客户端把 `codex` 换成 `claude`、`agy`、`opencode` 或 `pi`。指令移除后请同步撤销声明，OwlGate 不读取个人记忆或猜测哪些指令已加载。
+
+恢复有会话标识的对话时，已发送且未变的默认提醒会跳过。压缩或清空后重新判断。声明不影响缺少方案、未审查提交、方案证据、范围异常或人工确认提醒，也不改变任何审查结果。
+
 ## 升级配对主机的 CLI
 
 在配对主机运行 `owlgate upgrade --check --json`。这条命令只检查版本。当 `data.updateAvailable` 为真且有 `data.commands.apply` 时，用户或获授权的 Agent 都可以执行以下命令。需要能访问 GitHub 的 GitHub CLI，且命令行管道须原样传递字节。

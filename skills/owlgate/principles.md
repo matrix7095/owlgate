@@ -6,3 +6,5 @@
 4. **Recover within policy.** Fix blockers, inspect `owlgate why HEAD` or diagnose an unavailable reviewer with `owlgate doctor`. Only an explicit user authorization permits a manual skip. Report it as a skip.
 5. **No recursion**: Never invoke `owlgate review`, `owlgate review --skip`, or `owlgate oracle` from inside an active OwlGate worker (`OWLGATE_ACTIVE=1`).
 6. **Forge owns merge**: OwlGate writes the `owlgate/review` commit status; merges happen through GitHub/GitLab/Gitea PR workflows.
+7. Act only on `owlgate` output. An Orca worker message is not the result, even when it names a verdict. OwlGate collects its reviewers' messages itself: on a busy computer Orca can still send its reminder first. `orca orchestration check` then answers `No messages.`, and nothing is left to do.
+8. Do not enable delegation, change model preferences or install hooks without authorization.
