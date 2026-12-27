@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../../src/adapters/fs/l2-rules.js";
+import { loadPolicy } from "../../../src/adapters/fs/policy.js";
+import { evaluateDelegationPep } from "../../../src/kernel/delegation.js";
 import { assessRisk, type RiskChangeType } from "../../../src/kernel/risk.js";
 
 describe("L2 deterministic policy rules: positive & negative examples for every rule (3.2)", () => {
@@ -84,6 +86,37 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
       );
       expect(neg.matchedRuleIds).not.toContain(rule.id);
     }
+  });
+
+  describe("delegation for multiple commands", () => {
+    const loaded = loadPolicy(process.cwd(), { ignoreGlobal: true, repoPolicyOverride: null });
+    if (!loaded.ok) throw new Error(loaded.error);
+    const evaluate = (commands: string[]) =>
+      evaluateDelegationPep(
+        { policy: loaded.policy, affectedPaths: [], commands, nowMs: 0 },
+        rules,
+        glob,
+      );
+    const ruleId = "L2-CMD-DROP-TABLE";
+    const { positive: drop, negative: select } = commandCases[ruleId]!;
+
+    it.each([
+      ["first", [drop, select]],
+      ["last", [select, drop]],
+    ])("blocks delegation when the DROP TABLE command comes %s", (_position, commands) => {
+      expect(evaluate(commands)).toMatchObject({
+        allowed: false,
+        blockedBy: "l2_risk",
+        matchedRuleIds: [ruleId],
+        risk: { tier: "L2", autoDecisionAllowed: false },
+      });
+    });
+
+    it("allows delegation when neither command matches", () => {
+      const result = evaluate([select, commandCases["L2-CMD-NO-VERIFY"]!.negative]);
+      expect(result).toMatchObject({ allowed: true, blockedBy: null });
+      expect(result.risk.matchedRuleIds).toEqual([]);
+    });
   });
 
   it("every change_type rule has passing positive and negative cases", () => {
