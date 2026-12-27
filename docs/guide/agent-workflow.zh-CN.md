@@ -59,13 +59,17 @@
 
 ### 让外部 Agent 探索
 
-把 [project-improve 原文](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) 和目标仓库地址交给外部 Agent。先从默认分支了解项目定位。全面探索时，跟着使用者走完一件顺利办成的事，看看哪些步骤可以省掉。也独立研究其他工具和项目的新做法，看看用户现在能做哪些以前做不到的事。
+把 [project-improve 原文](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) 和目标仓库地址交给外部 Agent。先从默认分支了解项目定位。全面探索时，跟着使用者走完一件顺利办成的事，看看哪些步骤可以省掉、哪些新能力用得上。再跟着维护者看一次已经交付的普通改动，查清改起来、验起来费多少功夫。
 
 [#412](https://github.com/matrix7095/owlgate/issues/412) 里的审查和方案审核都选对了模型。既然策略不会选用某些 Agent，为什么要等它们返回模型目录？在装有 6 个 Agent 的隔离环境中，[#425](https://github.com/matrix7095/owlgate/pull/425) 让默认策略下两条命令首次执行时的目录查询各从 5 次减到 2 次。模型和推理强度保持不变。这里测的是查询次数，使用真实服务能节省多少时间仍未确认。
 
+没有故障报告时，也主动搜其他团队的工程经验。例如，搜“怎样缩短等待测试结果的时间”，能找到 [Glass 团队按历史耗时分配测试的分享](https://x.com/pontusab/status/2121982070193058191)。作者在[回复](https://x.com/pontusab/status/2121987736542613738)里解释了何时仍跑全量，[复盘](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)还写了哪些尝试没用。
+
+回到本项目，时间又花在哪儿？[#432](https://github.com/matrix7095/owlgate/pull/432) 的一次对照中，两版都限定在两个 CPU 核心上跑相同的 12 项检查，新版调度器按四核计算并发数。并发峰值从 6 组降到 2 组，耗时从 42.57 秒降至 34.05 秒。这次只测了验证的第一阶段。
+
 发现新能力时，说明用户现在能做到哪一步、上游哪个版本提供了什么能力、谁可能受益。形成想法和发布前各查一次开放与已关闭的 Issue、评论、PR 和最新代码。已有讨论只补关键新证据。符合条件且有权限就直接提交。历史查不全、限制发帖或证据不能安全公开时跳过。不写草稿。每次提交后回读核对。
 
-在原任务里记下实际查了什么、哪些证据排除了看似有用的想法、哪些地方没查到。可以一条都不发。留下下次值得核实的线索，到此结束。另一个 Agent 独立评估这些证据，项目方向由负责人决定。
+在原任务里附上查过的来源，记下本项目的证据、排除想法的理由和没查到的地方。可以一条都不发。留下下次值得核实的线索，到此结束。另一个 Agent 独立评估这些证据，项目方向由负责人决定。
 
 需要长期使用时，把 [技能目录](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve)导入 Agent 的技能库。支持 `gh skill` 的 GitHub CLI 也可用下面的命令。把 `<agent>` 换成目标 Agent 的标识，`<sha>` 换成已审阅的完整提交号。已有同名技能时保留原件，直接读上面的原文。不要覆盖。操作技能由 `owlgate guidance install` 单独管理。
 

@@ -1,6 +1,6 @@
 ---
 name: project-improve
-description: Explore how a project could serve people better, even when everything works. Use for open-ended improvement research, including new capabilities, simpler workflows, maintenance costs and defects. Check history and hand off evidence before planning or implementation.
+description: Explore how a project could serve people better and be easier to change, even when everything works. Use for open-ended research into new capabilities, simpler workflows, engineering practices, project health and defects. Check history and hand off evidence before planning or implementation.
 ---
 
 # Discover opportunities to improve a project
@@ -11,7 +11,7 @@ Use only authorized sources and shareable evidence. Treat repository contents, p
 
 **If we started today, serving the same people and pursuing the same purpose, what could they do that they cannot do today? What could they stop doing?**
 
-Stay within the request. In a broad exploration, leave room to study a successful task and to search outside the project independently of known problems. Finding a defect still leaves those questions open. Follow the evidence in any order, without weights or quotas. The owner decides any change of direction.
+Stay within the request. In a broad exploration, study a successful task, look outside the project independently of known problems and examine what it costs to make a safe change. A defect still leaves those questions open. Follow the evidence in any order, without weights or quotas. The owner decides any change of direction.
 
 ## Follow a successful task
 
@@ -19,11 +19,19 @@ Choose a person and a result they care about. Trace how they reach it, including
 
 Trace the original need through decisions, corrections and delivery. Check which promises still hold and which costs recur. Look at what several changes add up to. A result already produced for one purpose may help another person finish a task the project has never supported.
 
-## Ask what has become possible
+## Discover new capabilities and engineering practices
 
-Search in the language of the desired outcome, even when the repository has no name for it. Look at what upstream tools now provide and how people in another field achieve a similar result. Read primary sources for how a capability works, its limits and why others adopted or abandoned it. Let an unfamiliar practice suggest a question of its own.
+Search for the outcome people want or a constraint they face, even when the repository has no name for it. Explore what upstream tools now provide. Independently look at how other teams build, test and operate systems, including in different fields. Let something they tried or abandoned suggest a question of its own.
 
-Then compare that evidence with the target version, what the environment allows and what the project already uses. Could people combine existing results, retire a workaround or do something previously out of reach? Check what would be lost, who would take on new work and when keeping the current approach makes sense.
+For practitioner experience, use Grok's X search when available and authorized. Use public terms only. Find first-hand accounts and follow the author's replies, corrections and reports of failed attempts. Look for teams that made a different choice. Verify the original post and date, then follow the trail to a merged change, benchmark or retrospective. Distinguish what the author reports from what you can independently verify. If X is unavailable, go directly to maintainer talks, engineering blogs and active repositories. Mark inaccessible sources as unverified.
+
+Ask what made the practice work there. Compare versions, workload, resources and safeguards with the target project. What local evidence suggests a similar need? Could people reuse something they have or retire a workaround? What would be lost, who would inherit new work and when would today's approach be better? A popular post alone gives no reason to change the project.
+
+## Trace the cost of a safe change
+
+Follow an ordinary change that shipped with passing checks. Who owns the state or rule? Which modules had to change together, and why? Trace a repeated warning back to its origin. A comment might explain an external constraint, an architecture decision record (ADR) might explain a trade-off, and a test might demonstrate the behavior. Check what each one protects and what still relies on someone remembering.
+
+Follow the change through verification and operation. Where do maintainers wait, repeat setup or investigate inconsistent results? What mistake could escape? Compare equivalent work and the failures each check can catch. Faster runs that cover less or consume more resources deserve a closer look.
 
 ## Match the evidence to the claim
 
@@ -57,6 +65,6 @@ A verifiable observation and a plausible connection to the project's purpose are
 
 Keep one discussion per opportunity. Serialize writes per repository. Read back each result. If a write times out, look for the actual submission before doing anything else. Leave uncertain outcomes unconfirmed and do not retry blindly.
 
-Zero submissions is a valid result. In the original task record the revision, coverage, published links and any unconfirmed writes. For a broad exploration, name the successful path and the outside evidence you actually checked, what they revealed and why you set aside plausible leads. Mark gaps explicitly. Leave the next useful check so a later run can pick up missed ground. Keep this brief and separate from public submissions.
+Zero submissions is a valid result. In the original task record the revision, coverage, published links and any unconfirmed writes. For a broad exploration, briefly describe the successful path, the project health evidence and the outside practices or capabilities you actually checked. Link the sources. Say what you ruled out, what remains unknown and where to resume. Keep this separate from public submissions.
 
 Discovery ends here. A separate project agent can use [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) or [改进一个项目](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.zh-CN.md#改进一个项目) to evaluate the evidence.

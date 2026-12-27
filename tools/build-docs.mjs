@@ -162,7 +162,7 @@ writeFileSync(resolve(out,'llms.txt'),`# OwlGate
 
 ## Reference
 
-- [Discovery skill](${raw}skills/project-improve/SKILL.md) for external agents. Supply a repository URL. Explore successful tasks and new possibilities outside the project. Check history twice and post qualifying evidence directly where permitted. Otherwise skip it.
+- [Discovery skill](${raw}skills/project-improve/SKILL.md) for external agents. Supply a repository URL. Explore successful tasks, project health and what other teams have learned. Check history twice and post qualifying evidence directly where permitted. Otherwise skip it.
 - [Operator skill](${raw}skills/owlgate/SKILL.md): commands and rules, also installed by \`owlgate guidance install\`
 - [Protocol](${raw}docs/protocol.md): JSON fields and exit codes
 - [Usage guide](${raw}docs/guide/usage.md): installation, settings and the Orca sidebar
