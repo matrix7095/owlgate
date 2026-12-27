@@ -78,10 +78,10 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.4.0.ta
 
 ```text
 阅读 https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
-探索 <仓库地址>。看看顺利办成一件事还能省哪些步骤，维护者要花多少精力改动和验证。主动查外部新能力和工程实践。形成想法和发布前各查一次历史。符合条件且有权限就直接提 Issue 或补充新证据，否则跳过。说明查了什么、遗漏了什么，到此结束。
+探索 <仓库地址>。如果今天从头设计，用户和目标不变，哪些事用户以前做不到、现在能做了？哪些步骤可以省掉？从日常使用、项目健康和外部实践中寻找机会。形成想法和发布前各查一次历史。符合条件且有权限就直接提 Issue 或补充新证据，否则跳过。说明查了什么、遗漏了什么，到此结束。
 ```
 
-探索无需安装 OwlGate。[安装发现技能与接手工单](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)
+技能提供探索方向，具体怎么查由 Agent 决定。无需安装 OwlGate，也不依赖特定搜索服务。[安装发现技能与接手工单](./docs/guide/agent-workflow.zh-CN.md#改进一个项目)
 
 ### 在项目中处理改动
 
