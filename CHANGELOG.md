@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.0
+
+### Minor Changes
+
+- 5d8dc6a: Users and authorized agents can pipe the latest stable GitHub release into `owlgate upgrade --apply` to update an existing paired CLI in place. `owlgate upgrade --check --json` stays read-only and reports the command when supported.
+
 ## 5.3.12
 
 ### Patch Changes
