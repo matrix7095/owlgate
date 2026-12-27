@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.3
+
+### Patch Changes
+
+- c2e8328: Stop listing an Oracle question as pending in the handoff report when the approved plan records the owner's choice for that question. The original question remains available in history.
+
 ## 5.4.2
 
 ### Patch Changes
