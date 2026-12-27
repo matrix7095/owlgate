@@ -52,6 +52,19 @@ owlgate why HEAD
 
 On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. OwlGate does not require it. Branch rules that cannot be fully read produce a warning. [Check the publisher and release workflow](./forges.md#verify-the-default-branch).
 
+## Upgrade the paired CLI
+
+Run `owlgate upgrade --check --json` on the paired host. This only checks the release. When `data.updateAvailable` is true and `data.commands.apply` is present, you or an authorized agent can run the following command in a shell with a byte-preserving pipe and GitHub CLI access.
+
+```sh
+gh release download -R matrix7095/owlgate -p 'owlgate-*.mjs' -O - | owlgate upgrade --apply --json
+owlgate version --json
+```
+
+GitHub CLI downloads the file. OwlGate checks its size and SHA-256 against the latest stable release metadata from `matrix7095/owlgate`. This trusts the GitHub release publisher. It does not establish Orca directory approval. A failed version check restores the previous bundle. Read `data.updated` and confirm the version through the original launcher. The same version is a no-op.
+
+Only the paired CLI bundle changes. The launcher, policy, prompts and desktop plugin stay in place. An explicit plugin reinstall can overwrite the CLI. Older CLIs can ignore `--apply` and exit successfully. If the command is absent, first install a release supporting it via the paired installer or replace the paired bundle once with the [official release](https://github.com/matrix7095/owlgate/releases/latest) after checking its SHA-256. A global npm install may leave the paired launcher unchanged.
+
 ## Give your agent a starting point
 
 Say one of these in an agent session in your repository. The [OwlGate skill](../../skills/owlgate/SKILL.md) tells the agent which commands to run.
@@ -176,7 +189,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
 | `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
 | `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
-| `owlgate upgrade [--check] [--version]` | Check the latest OwlGate CLI release and print manual upgrade instructions |
+| `owlgate upgrade [--check] [--version <x.y.z>]` or `owlgate upgrade --apply` | Inspect a version or install the latest verified paired CLI from stdin |
 | `owlgate version` | Print CLI version and protocol range |
 
 ### Unified Exit Codes

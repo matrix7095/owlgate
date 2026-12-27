@@ -66,6 +66,8 @@ A fixed version:
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.3.12.tar.gz
 ```
 
+On a paired host, use `owlgate upgrade --check --json` to find the [non-interactive upgrade command](./docs/guide/usage.md#upgrade-the-paired-cli).
+
 </details>
 
 ## For agents

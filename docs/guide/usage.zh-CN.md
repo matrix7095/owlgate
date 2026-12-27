@@ -52,6 +52,19 @@ owlgate why HEAD
 
 在 GitHub 项目中，用 `owlgate doctor --json` 核对默认分支是否要求 `owlgate/review`。查看 `data.checks.reviewProtection`，本地钩子单独显示。OwlGate 不要求设置必需检查。无法完整读取分支规则时，命令会发出警告。[核对状态来源与发布流程](./forges.md#verify-the-default-branch)。
 
+## 升级配对主机的 CLI
+
+在配对主机运行 `owlgate upgrade --check --json`。这条命令只检查版本。当 `data.updateAvailable` 为真且有 `data.commands.apply` 时，用户或获授权的 Agent 都可以执行以下命令。需要能访问 GitHub 的 GitHub CLI，且命令行管道须原样传递字节。
+
+```sh
+gh release download -R matrix7095/owlgate -p 'owlgate-*.mjs' -O - | owlgate upgrade --apply --json
+owlgate version --json
+```
+
+GitHub CLI 下载文件。OwlGate 从 `matrix7095/owlgate` 的最新稳定版发布信息核对文件大小和 SHA-256 校验值。此校验信任 GitHub 发布者，不能证明 Orca 插件目录已审查该版本。替换后版本检查失败会恢复旧文件。查看 `data.updated`，再通过原启动脚本确认版本。同版本不会改写文件。
+
+升级只替换配对主机的 CLI 文件，保留启动脚本、策略、提示词和桌面插件。手动重装插件附带的 CLI 可能覆盖新版本。旧版可能忽略 `--apply` 并返回成功。如果没有该命令，首次可用配对安装程序安装支持该选项的版本，或核对 SHA-256 后用[官方发布包](https://github.com/matrix7095/owlgate/releases/latest)替换一次配对主机的 CLI 文件。全局安装 npm 包可能不会改变原启动脚本指向的版本。
+
 ## 给 Agent 一个起点
 
 在你的仓库里打开 Agent 会话，说下面任意一句。该运行哪些命令，[OwlGate Skill](../../skills/owlgate/SKILL.md) 会告诉它。
@@ -176,7 +189,7 @@ owlgate why HEAD
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
 | `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
 | `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
-| `owlgate upgrade [--check] [--version]` | 检查最新 OwlGate CLI 版本并输出手动升级指引 |
+| `owlgate upgrade [--check] [--version <x.y.z>]` 或 `owlgate upgrade --apply` | 检查版本，或从标准输入校验并安装配对主机 CLI 的最新稳定版 |
 | `owlgate version` | 输出版本与协议范围 |
 
 ### 统一退出码

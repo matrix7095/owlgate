@@ -89,6 +89,11 @@ function unquote(word: string): string {
   return word.startsWith('"') && word.endsWith('"') ? word.slice(1, -1).replace(/\\(["\\])/g, "$1") : word;
 }
 
+export function pointsToManagedBundle(home: string, platform: NodeJS.Platform, bundle: string): boolean {
+  const isWindows = platform === "win32", shim = readShim(shimPathIn(home, platform), isWindows);
+  return Boolean(shim.isManaged && shim.content && entryOf(shim.content, isWindows) === bundle);
+}
+
 /** Renews the shim after an update of the plugin has removed the folder that it points to. It never creates one. */
 export function repairStaleManagedLocalCliShim(
   pluginRoot = resolvePluginRoot(), homeDir = homedir(), platform: NodeJS.Platform = process.platform, nodeExec = process.execPath,
