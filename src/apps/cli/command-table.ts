@@ -31,7 +31,7 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     syntax: "review", group: "Review & Resolve", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)",
     usage: "owlgate review [--base <ref>] [--pr <id>] [--sync-only | --force] [--timeout <minutes>] [--from <handle>] [--repo-root <dir>] [--skip --reason <text>] [--json]",
     examples: ["owlgate review", "owlgate review --base origin/main", 'owlgate review --skip --reason "Emergency hotfix authorized by owner"'], maxPositionals: 1,
-    flags: [option("base", "<ref>", "Explicit comparison base commit or branch"), option("pr", "<number|url>", "Pull request number or URL to resolve base branch"), flag("sync-only", "Publish an exact PASS without starting a review"), FORCE, TIMEOUT, FROM, REPO_ROOT, flag("skip", "Record an authorized manual review skip (requires --reason)"), option("reason", "<text>", "Mandatory justification when running with --skip")],
+    flags: [option("base", "<ref>", "Explicit comparison base commit or branch"), option("pr", "<number|url>", "Pull request number or URL to resolve base branch", { missingValueCode: "INVALID_ARGUMENT" }), flag("sync-only", "Publish an exact PASS without starting a review"), FORCE, TIMEOUT, FROM, REPO_ROOT, flag("skip", "Record an authorized manual review skip (requires --reason)"), option("reason", "<text>", "Mandatory justification when running with --skip")],
   },
   oracle: {
     syntax: "oracle <plan|decide|arbitrate>", group: "Plan & Policy", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)",
