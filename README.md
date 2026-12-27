@@ -76,10 +76,10 @@ Give the agent the [project-improve directory](https://github.com/matrix7095/owl
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
-Explore <repository URL>. Study successful tasks and the cost of safe changes. Look for new capabilities and engineering practices elsewhere. Check history as ideas emerge and before posting. Post qualifying evidence directly where permitted. Otherwise skip it. Report coverage and gaps, then stop.
+Explore <repository URL>. If we started today with the same purpose, what could people do for the first time or stop doing? Consider successful workflows, project health and lessons from elsewhere. Check history as ideas emerge and before posting. Post qualifying evidence directly where permitted. Otherwise skip it. Report coverage and gaps, then stop.
 ```
 
-Discovery works without OwlGate installed. [Install the skill and hand off the findings](./docs/guide/agent-workflow.md#improve-a-project)
+The agent chooses how to explore. No OwlGate installation or specific search service is required. [Install the skill and hand off the findings](./docs/guide/agent-workflow.md#improve-a-project)
 
 ### Handle a change in the project
 
