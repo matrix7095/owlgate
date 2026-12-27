@@ -14,6 +14,7 @@ async function question(preexisting = false, flags: string[] = []) {
   const p = planProject(cleanup), port = p.ctx.orca;
   p.commit({ "src/b.ts": "b\n" });
   const head = p.commit({ "src/a.ts": "b\n" });
+  p.state.pr = { number: "23", headSha: head, baseBranch: "main", state: "open" };
   const releases: string[] = [], checks: string[] = [], closed: string[] = [];
   let file = "", answer = "";
   const state = { waiting: true, working: false, lost: false, id: "dispatch_a", success: true, delayUntil: 0 };

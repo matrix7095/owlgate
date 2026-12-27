@@ -140,7 +140,25 @@ abstract class BaseHttpForgePort implements ForgePort {
   }
 
   abstract setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
-  abstract getPullRequest(prRef: string): Promise<PullRequestInfo | null>;
+  private pullRequestNumber(ref: string): string | null {
+    if (/^[1-9]\d*$/.test(ref)) return ref;
+    const url = URL.parse(ref);
+    if (!url || url.username || url.password || !/^https?:$/.test(url.protocol)) return null;
+    const webBase = this.apiBaseUrl === "https://api.github.com" ? "https://github.com" : this.apiBaseUrl.replace(/\/api\/v[134]$/, "");
+    const route = this.kind === "github" ? "pull" : this.kind === "gitlab" ? "-/merge_requests" : "pulls";
+    const path = url.pathname.replace(/\/$/, ""), number = path.split("/").at(-1);
+    if (!number || !/^[1-9]\d*$/.test(number)) return null;
+    const actual = url.origin + path, expected = `${webBase}/${this.repo}/${route}/${number}`;
+    return (this.kind === "github" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected) ? number : null;
+  }
+
+  async getPullRequest(ref: string): Promise<PullRequestInfo | null> {
+    const number = this.pullRequestNumber(ref);
+    if (!number) return null;
+    const pr = await this.getPullRequestByNumber(number);
+    return pr?.number === number ? pr : null;
+  }
+  protected abstract getPullRequestByNumber(number: string): Promise<PullRequestInfo | null>;
 }
 
 export class GitHubForgePort extends BaseHttpForgePort {
@@ -157,7 +175,7 @@ export class GitHubForgePort extends BaseHttpForgePort {
   inspectRequiredStatus(context: string) {
     return inspectGitHubProtection(this.fetchFn, `${this.apiBaseUrl}/repos/${this.repo}`, this.repo && this.token ? this.headers() : null, context);
   }
-  getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+  protected getPullRequestByNumber(prRef: string): Promise<PullRequestInfo | null> {
     return this.repo ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`) : Promise.resolve(null);
   }
 }
@@ -178,7 +196,7 @@ export class GitLabForgePort extends BaseHttpForgePort {
       ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
     }, "GitLab");
   }
-  async getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+  protected async getPullRequestByNumber(prRef: string): Promise<PullRequestInfo | null> {
     if (!this.encodedProject) return null;
     const d = await this.getJson<{ iid?: number; sha?: string; source_branch?: string; target_branch?: string; state?: string }>(`${this.apiBaseUrl}/projects/${this.encodedProject}/merge_requests/${prRef}`);
     return d ? {
@@ -197,7 +215,7 @@ export class GiteaForgePort extends BaseHttpForgePort {
     if (!this.token) return { ok: false, message: "Gitea token unavailable" };
     return this.postStandardCommitStatus(input, 255, "Gitea");
   }
-  getPullRequest(prRef: string): Promise<PullRequestInfo | null> {
+  protected getPullRequestByNumber(prRef: string): Promise<PullRequestInfo | null> {
     return this.apiBaseUrl && this.repo ? this.getStandardPullRequest(prRef, `${this.apiBaseUrl}/repos/${this.repo}/pulls/${prRef}`) : Promise.resolve(null);
   }
 }
@@ -214,8 +232,11 @@ export async function resolveRepoForgePort(
   const remoteUrl = resolveOriginUrl(repoRoot);
   const detected = await detectForge({ remoteUrl, ...(fetchFn ? { fetchFn } : {}), ...(detection.cacheDir ? { cache: fileForgeDetectionCache(detection.cacheDir), refreshCache: detection.refreshCache === true } : {}) });
   const token = detected.type === "generic-git" ? null : resolveForgeToken(remoteUrl);
+  // On GitLab.com every path segment belongs to the project, including subgroups.
+  const gitlabProject = detected.type === "gitlab" && detected.source === "hostname" && remoteUrl?.includes("://")
+    ? URL.parse(remoteUrl)?.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "") : undefined;
   const opts: ForgePortOptions = {
-    repo: parseRepoSlugFromUrl(remoteUrl, resolvePrimaryRepoName(repoRoot)),
+    repo: gitlabProject ?? parseRepoSlugFromUrl(remoteUrl, resolvePrimaryRepoName(repoRoot)),
     ...(detected.apiBaseUrl ? { apiBaseUrl: detected.apiBaseUrl } : {}), token, ...(fetchFn ? { fetchFn } : {}),
   };
   const forge: ForgePort = detected.type === "github" ? new GitHubForgePort(opts)
