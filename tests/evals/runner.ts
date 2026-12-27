@@ -174,18 +174,18 @@ export function evaluateEvalRun(
   const summaries = { controlAll, candidateAll, controlCompletedOnly, candidateCompletedOnly };
 
   for (const [variant, list] of [["control", controlTrials], ["candidate", candidateTrials]] as const) {
-    const completedBuggy = list.filter((t) => !t.failedMidway && taskMap.get(t.taskId)?.hasSeededBug === true).length;
-    const completedClean = list.filter((t) => !t.failedMidway && taskMap.get(t.taskId)?.hasSeededBug === false).length;
-    if (completedBuggy === 0 || completedClean === 0) {
-      return failClosedDecision(
-        `Variant "${variant}" lacks completed trial coverage (completedBuggy=${completedBuggy}, completedClean=${completedClean}).`,
-        summaries,
-      );
+    const completed = new Set(list.filter((t) => !t.failedMidway).map((t) => t.taskId));
+    for (const taskId of taskMap.keys()) {
+      if (!completed.has(taskId)) {
+        return failClosedDecision(
+          `Variant "${variant}" lacks completed trial coverage for ${variant}/${taskId}. Require at least one completed answer.`,
+          summaries,
+        );
+      }
     }
   }
 
   const recallDrop = controlAll.recall - candidateAll.recall;
-  const fprRise = candidateAll.falsePositiveRate - controlAll.falsePositiveRate;
 
   if (recallDrop > maxRecallDrop + THRESHOLD_EPS) {
     return failClosedDecision(
@@ -193,11 +193,17 @@ export function evaluateEvalRun(
       summaries,
     );
   }
-  if (fprRise > maxFalsePositiveRise + THRESHOLD_EPS) {
-    return failClosedDecision(
-      `False positive rate rose by ${(fprRise * 100).toFixed(1)}pp (limit ${(maxFalsePositiveRise * 100).toFixed(1)}pp).`,
-      summaries,
-    );
+  for (const [basis, control, candidate] of [
+    ["all attempts", controlAll, candidateAll],
+    ["completed answers", controlCompletedOnly, candidateCompletedOnly],
+  ] as const) {
+    const rise = candidate.falsePositiveRate - control.falsePositiveRate;
+    if (rise > maxFalsePositiveRise + THRESHOLD_EPS) {
+      return failClosedDecision(
+        `False positive rate rose by ${(rise * 100).toFixed(1)}pp (limit ${(maxFalsePositiveRise * 100).toFixed(1)}pp) among ${basis}.`,
+        summaries,
+      );
+    }
   }
   return {
     pass: true,
