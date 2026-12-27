@@ -232,8 +232,11 @@ export async function resolveRepoForgePort(
   const remoteUrl = resolveOriginUrl(repoRoot);
   const detected = await detectForge({ remoteUrl, ...(fetchFn ? { fetchFn } : {}), ...(detection.cacheDir ? { cache: fileForgeDetectionCache(detection.cacheDir), refreshCache: detection.refreshCache === true } : {}) });
   const token = detected.type === "generic-git" ? null : resolveForgeToken(remoteUrl);
+  // On GitLab.com every path segment belongs to the project, including subgroups.
+  const gitlabProject = detected.type === "gitlab" && detected.source === "hostname" && remoteUrl?.includes("://")
+    ? URL.parse(remoteUrl)?.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "") : undefined;
   const opts: ForgePortOptions = {
-    repo: parseRepoSlugFromUrl(remoteUrl, resolvePrimaryRepoName(repoRoot)),
+    repo: gitlabProject ?? parseRepoSlugFromUrl(remoteUrl, resolvePrimaryRepoName(repoRoot)),
     ...(detected.apiBaseUrl ? { apiBaseUrl: detected.apiBaseUrl } : {}), token, ...(fetchFn ? { fetchFn } : {}),
   };
   const forge: ForgePort = detected.type === "github" ? new GitHubForgePort(opts)

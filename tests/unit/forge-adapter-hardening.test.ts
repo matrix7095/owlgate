@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { extractOriginBase, type FetchLike } from "../../src/adapters/forge/http.js";
-import { GiteaForgePort, GitHubForgePort, GitLabForgePort } from "../../src/adapters/forge/status-port.js";
+import { GiteaForgePort, GitHubForgePort, GitLabForgePort, resolveRepoForgePort } from "../../src/adapters/forge/status-port.js";
 import { parseRepoSlugFromUrl } from "../../src/adapters/git/index.js";
+import { planProject } from "../helpers/plan-project.js";
 
 interface Call { readonly url: string; readonly method: string; readonly body?: string }
 type Reply = { readonly status: number; readonly json?: unknown } | Error;
@@ -50,6 +51,32 @@ describe("forge remote URL parsing", () => {
   ])("parseRepoSlugFromUrl(%j) -> %j", (remote, expected) => {
     expect(parseRepoSlugFromUrl(remote, "fallback")).toBe(expected);
   });
+});
+
+it.each(["https://gitlab.com/", "ssh://git@gitlab.com/", "git@gitlab.com:"])("binds review and status to the full GitLab subgroup for %s", async prefix => {
+  const cleanup: (() => void)[] = [];
+  vi.stubEnv("OWLGATE_FORGE_TOKEN", "fixture");
+  try {
+    const p = planProject(cleanup);
+    p.git("config", "remote.origin.url", prefix + "group/team/app.git");
+    const head = p.commit({ "src/b.ts": "b\n" });
+    const project = "https://gitlab.com/api/v4/projects/group%2Fteam%2Fapp";
+    const { fetchFn, calls } = fakeForge({
+      [`GET ${project}/merge_requests/7`]: { status: 200, json: { iid: 7, target_branch: "main" } },
+      [`POST ${project}/statuses/${head}`]: { status: 201 },
+    });
+    p.ctx.forge = (await resolveRepoForgePort(p.root, fetchFn)).forge;
+    const review = (path: string) => p.run(["review", "--pr", `https://gitlab.com/${path}/-/merge_requests/7`]);
+    expect(await review("team/app")).toMatchObject({ exit: 2, result: "BASE_UNRESOLVABLE", dispatched: 0 });
+    expect(calls).toHaveLength(0);
+    expect(await review("group/team/app")).toMatchObject({ result: "PASS", dispatched: 1 });
+    expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
+      `GET ${project}/merge_requests/7`, `POST ${project}/statuses/${head}`, `POST ${project}/statuses/${head}`,
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const fn of cleanup) fn();
+  }
 });
 
 describe("getPullRequest answers null instead of throwing", () => {
