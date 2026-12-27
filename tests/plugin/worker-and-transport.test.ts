@@ -860,19 +860,26 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         expect(timeoutRes.message).not.toContain("Command failed:");
         expect(timeoutRes.message).not.toContain(hangState.sent[1]!.slice(0, 40));
 
-        const silent = createInstallOrca(fakeHome, "silent-final-error");
-        const framedLen = "@@OG-PAYLOAD-BEGIN".length + packed.payload.base64.length + "@@OG-PAYLOAD-END".length;
-        const shortTailChunkSize = Math.floor((framedLen - 25) / 8);
-        const tailErrRes = await installCliOnPairedEnv("MockEnvTailErr", {
-          orcaBin: silent.bin,
-          pluginRoot: process.cwd(),
-          chunkSize: shortTailChunkSize,
-        });
-        const finalChunk = silent.read().sent.at(-1)!;
-        expect(finalChunk.length).toBeLessThan(80);
-        expect(tailErrRes.ok).toBe(false);
-        expect(tailErrRes.message).toContain("--text <omitted>");
-        expect(tailErrRes.message).not.toContain(finalChunk);
+        // A short relative executable path keeps even an unredacted tail within the error detail limit.
+        const silentDir = mkdtempSync(join("node_modules", ".owlgate-"));
+        try {
+          const silent = createInstallOrca(silentDir, "silent-final-error");
+          const framedLen = "@@OG-PAYLOAD-BEGIN".length + packed.payload.base64.length + "@@OG-PAYLOAD-END".length;
+          const shortTailChunkSize = Math.floor((framedLen - 25) / 8);
+          const tailErrRes = await installCliOnPairedEnv("MockEnvTailErr", {
+            orcaBin: silent.bin,
+            pluginRoot: process.cwd(),
+            chunkSize: shortTailChunkSize,
+          });
+          const finalChunk = silent.read().sent.at(-1)!;
+          expect(finalChunk).toContain("@@OG-PAYLOAD-END");
+          expect(finalChunk.length).toBeLessThan(80);
+          expect(tailErrRes.ok).toBe(false);
+          expect(tailErrRes.message).toContain("--text <omitted>");
+          expect(tailErrRes.message).not.toContain(finalChunk);
+        } finally {
+          rmSync(silentDir, { recursive: true, force: true });
+        }
       }
     } finally {
       if (wasUnloaded && !isTransportOff()) await clearSyncTerminals({ deactivate: true });
