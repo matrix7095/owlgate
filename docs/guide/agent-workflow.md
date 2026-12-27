@@ -59,13 +59,17 @@ This is the only setup procedure. It works with or without the OwlGate skill.
 
 ### Discover opportunities with an external agent
 
-Give the agent the [project-improve instructions](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) and the target repository URL. It reads the project's purpose on the default branch. For a broad search, follow a task that succeeds and look independently at what other tools and projects now make possible. Ask what someone could stop doing or do for the first time.
+Give the agent the [project-improve instructions](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) and the target repository URL. It reads the project's purpose on the default branch. For a broad search, follow a successful task and a routine change that shipped. What could users stop doing or do for the first time? What does it cost maintainers to change and verify the system?
 
 In [#412](https://github.com/matrix7095/owlgate/issues/412), both review and plan approval picked the expected models. Why did they wait for catalogs from agents the policy could never select? With six agents in a sandbox, [#425](https://github.com/matrix7095/owlgate/pull/425) reduced the first call to each command from five catalog queries to two under the default policy. The model and effort stayed the same. The experiment counted calls. Time saved with real providers remains unknown.
 
+Search for engineering experience even if nobody has reported a problem. A search for shorter test waits might turn up [how Glass divides tests by past run time](https://x.com/pontusab/status/2121982070193058191). The [follow-up](https://x.com/pontusab/status/2121987736542613738) explains when the full suite still runs. The [write-up](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster) also lists experiments that failed.
+
+Where does time go here? In [#432](https://github.com/matrix7095/owlgate/pull/432), both versions ran the same 12 checks on two CPUs. The new scheduler was given a four-CPU budget. In that comparison, peak concurrency fell from six groups to two and elapsed time fell from 42.57 to 34.05 seconds. The measurements cover only the first phase.
+
 For a new capability, show where the current task ends, what the upstream version supports and who could benefit. Check open and closed Issues, comments, pull requests and current code when the idea emerges and again just before posting. Add only material new evidence to existing discussions. Post qualifying findings directly when permitted. Skip incomplete history, restricted posts and evidence that cannot be shared safely. Do not prepare drafts. Read back each submission.
 
-In the original task, record what you checked, what ruled out a promising idea and what you could not cover. A round can end with no posts. Leave the next useful check and stop. A separate agent evaluates the evidence and the owner decides any change of direction.
+In the original task, link the sources you checked, describe what you found locally and say what ruled out a promising idea or remains unverified. A round can end with no posts. Leave the next useful check and stop. A separate agent evaluates the evidence and the owner decides any change of direction.
 
 For repeated use, import the [skill directory](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve) into the agent's skill library. With a GitHub CLI that supports `gh skill`, replace `<agent>` with the target agent ID and `<sha>` with the full commit you reviewed. If a skill with this name already exists, keep it and use the direct text above. Do not overwrite it. `owlgate guidance install` manages the operator skill separately.
 
