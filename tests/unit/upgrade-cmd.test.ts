@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
@@ -18,7 +21,42 @@ function makeMockFetch(
   }) as typeof fetch;
 }
 
-describe("owlgate upgrade command (read-only check & manual instructions)", () => {
+describe("owlgate upgrade command", () => {
+  it("applies only a matching stable bundle to the managed launcher and restores a failed readback", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-upgrade-")), root = join(home, ".local", "share", "owlgate");
+    const bin = join(root, "bin"), path = join(bin, "owlgate.bundle.mjs"), shim = join(home, ".local", "bin", "owlgate");
+    const launcher = `#!/bin/sh\n# owlgate-plugin-shim\nNODE_USE_ENV_PROXY=1 exec 'node' '${path}' "$@"\n`;
+    const script = (version: string) => `console.log(JSON.stringify({ok:true,data:{version:"${version}"}}))`;
+    const before = script("3.1.0"), after = script("3.2.0"), url = "https://api.github.com/repos/matrix7095/owlgate/releases/latest";
+    const run = (args: string[], stdinText = after, release = after, prerelease = false, version = "3.1.0") => {
+      const asset = { name: "owlgate-3.2.0.mjs", state: "uploaded", size: Buffer.byteLength(release), digest: "sha256:" + createHash("sha256").update(release).digest("hex") };
+      const fetcher = makeMockFetch({ [url]: { status: 200, body: JSON.stringify({ tag_name: "v3.2.0", draft: false, prerelease, assets: [asset] }) } });
+      return handleV1Upgrade(parseCliArgs(["upgrade", ...args, "--json"]), { cwd: home, env: { HOME: home }, stdinText }, version, { fetcher, currentModulePath: path, platform: "linux" });
+    };
+    try {
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(home, ".local", "bin"));
+      writeFileSync(path, before);
+      expect((await run(["--apply"])).output.error?.code).toBe("UPGRADE_UNAVAILABLE");
+      writeFileSync(shim, launcher);
+      expect((await run(["--check"])).output.data).toMatchObject({ manualOnly: false, updated: false, commands: { apply: expect.stringContaining("owlgate upgrade --apply") } });
+      expect((await run(["--version", "3.1.1"])).output.data?.["commands"]).not.toHaveProperty("apply");
+      expect((await run(["--check", "--apply"])).exitCode).toBe(2);
+      expect((await run(["--apply"], after, after, true)).exitCode).toBe(2);
+      expect((await run(["--apply"], before)).output.error?.message).toContain("SHA-256");
+      expect(readFileSync(path, "utf8")).toBe(before);
+      const failsWhenInstalled = `if (import.meta.url.endsWith("owlgate.bundle.mjs")) process.exit(1);\n${after}`;
+      expect((await run(["--apply"], failsWhenInstalled, failsWhenInstalled)).exitCode).toBe(1);
+      expect(readFileSync(path, "utf8")).toBe(before);
+      expect((await run(["--apply"])).output.data).toMatchObject({ updated: true, installedVersion: "3.2.0" });
+      expect((await run(["--apply"], "", after, false, "3.2.0")).output.data).toMatchObject({ updated: false, upToDate: true });
+      expect(readFileSync(path, "utf8")).toBe(after);
+      expect(readFileSync(shim, "utf8")).toBe(launcher);
+      expect(readdirSync(root)).toEqual(["bin"]);
+      expect(readdirSync(bin)).toEqual(["owlgate.bundle.mjs"]);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   it("exits 0 with full data and manual instructions for newer, equal, older, and forced equal targets", async () => {
     const requestedUrls: string[] = [];
     const fetcher = makeMockFetch({}, requestedUrls);

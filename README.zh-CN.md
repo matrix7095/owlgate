@@ -66,6 +66,8 @@ owlgate guidance install
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.3.12.tar.gz
 ```
 
+在配对主机上，运行 `owlgate upgrade --check --json` 获取[非交互升级命令](./docs/guide/usage.zh-CN.md#升级配对主机的-cli)。
+
 </details>
 
 ## 给 Agent

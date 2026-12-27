@@ -6,6 +6,8 @@ const option = (name: string, placeholder: string, description: string, more: Pa
 
 export const GLOBAL_CLI_FLAGS: readonly FlagSpec[] = [flag("json", "Emit machine-readable JSON envelope (`cli-output.schema.json`)"), flag("help", "Show command or subcommand help (`-h`, `--help`)")];
 
+export const APPLY_UPGRADE = "gh release download -R matrix7095/owlgate -p 'owlgate-*.mjs' -O - | owlgate upgrade --apply --json";
+
 const REPO_ROOT = option("repo-root", "<dir>", "Repository root directory override");
 const FORCE = flag("force", "Force a fresh run even when an unchanged pass/approval is cached");
 const TIMEOUT = option("timeout", "<minutes>", "Worker timeout override in minutes (positive number)");
@@ -250,10 +252,10 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     flags: [option("client", "<id>", "Calling agent hook client format (default: claude)"), option("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")],
   },
   upgrade: {
-    syntax: "upgrade", group: "Setup", summary: "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)",
-    usage: "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]",
-    examples: ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"],
-    flags: [flag("check", "Check for updates and print manual upgrade instructions"), option("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), option("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), flag("force", "Show manual upgrade instructions even when already on target version"), flag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")],
+    syntax: "upgrade", group: "Setup", summary: "Check or upgrade a paired CLI",
+    usage: "owlgate upgrade [--check | --apply] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", maxPositionals: 1,
+    examples: ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0", APPLY_UPGRADE],
+    flags: [flag("check", "Check only"), flag("apply", "Install latest stable .mjs from stdin. Only --json may accompany --apply"), option("version", "<x.y.z>", "Inspect this version", { missingValueCode: "INVALID_VERSION" }), option("source", "<auto|github|npm>", "Channel to inspect"), flag("force", "Show instructions even on target"), flag("sync-assets", "Removed. Prints instructions")],
   },
   version: {
     syntax: "version", group: "Setup", summary: "Print CLI version and protocolRange",
