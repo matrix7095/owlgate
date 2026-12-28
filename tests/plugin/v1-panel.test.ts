@@ -10568,15 +10568,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(savedPatches[0]).toEqual({ quota: { agents: { codex: { session: 0, weekly: 15 } } } });
   });
 
-  it("F5: discovers and persists thresholds for a 5th installed agent with no candidate, rule, or model-catalog entry on local and paired hosts", async () => {
+  it.each(["empty", "failed", "expired"])("keeps installed-only agent thresholds with %s quotas on local and paired hosts", async (scenario) => {
+    const pluginStore = new Map<string, unknown>();
     for (const hostId of ["local", "env:Gcp"] as const) {
+      let reads = 0;
+      const started = Date.now();
+      vi.setSystemTime(started);
       const savedPatches: Array<Record<string, unknown>> = [];
       const basePol = {
         source: "global" as const,
         path: "/home/dev/.config/owlgate/policy.yaml",
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
-        quota: { agents: {} },
+        quota: { agents: { claude: { weekly: 20 } } },
         oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
         reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
         rules: [],
@@ -10600,7 +10604,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         globalPolicy: basePol,
         refreshedAt: "2026-12-10T00:00:00.000Z",
       };
-      const h = loadV1PanelHarness(
+      const mount = () => loadV1PanelHarness(
         {
           "v1.workspaceHost": () => ({ hostId, workspaceId: null, repoRoot: "/repo", worktreePath: "/repo" }),
           "v1.snapshot": () => snap,
@@ -10613,25 +10617,52 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
             ],
           }),
-          "v1.quotas.list": () => ({
-            ok: true,
-            hostId,
-            installedAgents: ["claude", "codex", "cursor"],
-            agents: hostId === "local" ? [] : [{ agent: "cursor", status: "unavailable" }],
-          }),
+          "v1.quotas.list": () => {
+            reads++;
+            const installedAgents = ["claude", "codex", "cursor", hostId === "local" ? "local-only" : "paired-only"];
+            if (scenario === "failed") return { ok: false, hostId, installedAgents, agents: [], error: "offline" };
+            if (scenario === "empty") return { ok: true, hostId, installedAgents, agents: hostId === "local" ? [] : [{ agent: "cursor", status: "unavailable" }] };
+            if (reads === 2) return { ok: false, hostId, agents: [], error: "offline" };
+            const remainingPct = reads === 1 ? 13 : 67;
+            const sample = reads === 1 ? {} : { cached: true, fetchedAt: new Date(started + 100_000).toISOString() };
+            return { ok: true, hostId, installedAgents, ...sample, agents: [{ agent: "claude", status: "ok", weekly: { remainingPct, usedPercent: 100 - remainingPct, windowMinutes: 10080 } }] };
+          },
           "v1.config.save": (req: unknown) => {
             savedPatches.push((req as { patch: Record<string, unknown> }).patch);
             return { ok: true, message: "策略配置已保存", policy: basePol, snapshot: snap };
           },
         },
-        { initialStorage: { activeHost: hostId, panelTab: "settings", settingsTab: "review", settingsScope: "__global__", followWorkspace: false } },
+        { pluginStore, initialStorage: { activeHost: hostId, panelTab: "settings", settingsTab: "review", settingsScope: "__global__", followWorkspace: false } },
       );
+      const h = mount();
       h.setup({ subscriptions: [] });
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      expect(collectText(h.Panel())).not.toContain(hostId === "local" ? "paired-only" : "local-only");
 
+      if (scenario === "expired") {
+        expect(collectText(h.Panel())).toContain("周剩 13%，优先跳过");
+        const cached = pluginStore.get("panel.quotasCache");
+        expect(cached).toMatchObject({ [hostId]: { fetchedAt: started } });
+        vi.setSystemTime(started + 120_000);
+        pickTab(h.Panel(), "review");
+        expect(collectText(h.Panel())).not.toContain("13%");
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        expect(collectText(h.Panel())).toContain(m.quota_unavailable({}, { locale: "zh-CN" }));
+        expect(collectText(h.Panel())).not.toContain("13%");
+        expect(collectText(h.Panel())).toContain("cursor");
+        expect(pluginStore.get("panel.quotasCache")).toEqual(cached);
+        const reopened = mount();
+        reopened.setup({ subscriptions: [] });
+        expect(collectText(reopened.Panel())).not.toContain("13%");
+        for (let i = 0; i < 12; i += 1) await Promise.resolve();
+        expect(collectText(reopened.Panel())).toContain("67%");
+        expect(pluginStore.get("panel.quotasCache")).toMatchObject({ [hostId]: { fetchedAt: started + 100_000 } });
+        expect(reads).toBe(3);
+        continue;
+      }
       const tree = h.Panel();
       expect(collectText(tree)).toContain("cursor");
-      expect(collectText(tree)).toContain(m.quota_no_data({}, { locale: "zh-CN" }));
+      expect(collectText(tree)).toContain((scenario === "failed" ? m.quota_unavailable : m.quota_no_data)({}, { locale: "zh-CN" }));
       const cursorWeekly = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "cursor 周额度阈值")[0]!;
       (cursorWeekly.props["onChange"] as (v: string) => void)("20");
       const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;

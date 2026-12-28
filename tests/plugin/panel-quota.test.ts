@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
+import { OrcaCliPort } from "../../src/adapters/orca-cli/index.js";
+import { runCli } from "../../src/apps/cli/index.js";
+import { toCliResult } from "../../src/apps/plugin/hosts/cli-result.js";
+import type { V1QuotasListResponse } from "../../src/apps/plugin/views/replies.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines, formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap } from "../../src/apps/plugin/panel/policy/quota.js";
 import { loadRemoteQuotas } from "../helpers/paired-host.js";
@@ -39,7 +43,85 @@ const SAMPLE_QUOTAS: readonly OrcaAgentQuotaSnapshot[] = [
   { agent: "opencode", status: "unavailable" },
 ];
 
+function quotaWorker() {
+  const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
+  const store = new Map<string, unknown>();
+  const orca: OrcaWorkerApi = {
+    log: () => {},
+    host: { call: async () => ({ workspaces: [], projects: [], agents: [], sessions: [] }) },
+    panels: { handle: (m, fn) => { handlers.set(m, fn as (payload: unknown) => Promise<unknown> | unknown); }, post: () => {} },
+    hooks: { on: () => {} },
+    events: { on: () => {} },
+    storage: { get: async (k) => store.get(k), set: async (k, v) => { store.set(k, v); } },
+  };
+  return { handlers, orca };
+}
+
 describe("panel quota helpers & remote quota transport", () => {
+  it("keeps the last paired sample only for its original lifetime after a failed refresh", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-quota-refresh-"));
+    const { handlers, orca } = quotaWorker();
+    const port = new OrcaCliPort({ cliBin: process.execPath, defaultCwd: cwd });
+    const listInstalledAgents = async () => [{ id: " Codex ", name: "Codex" }, { id: "codex", name: "Codex" }];
+    let now = 0, calls = 0, rejected = false;
+    const listRateLimits = async () => {
+      if (rejected) throw new Error("private detail");
+      return port.listRateLimits();
+    };
+    const list = async (hostId = "env:Lab", flags: { force?: boolean; cachedOnly?: boolean } = {}) =>
+      await handlers.get("v1.quotas.list")!({ hostId, ...flags }) as V1QuotasListResponse;
+    try {
+      createPluginWorker({
+        now: () => now, v1DbPath: join(cwd, "state.sqlite"), listInstalledAgents, listRateLimits,
+        discoverHosts: async () => ({ hosts: [] }),
+        remoteOps: { runRemote: async (_, args) => {
+          calls++;
+          const { exitCode, output } = await runCli([...args, "--json"], { cwd, orca: { listRateLimits, listInstalledAgents } });
+          expect(exitCode).toBe(output.ok ? 0 : 1);
+          if (!output.ok) expect(output.error?.code).toBe("QUOTAS_UNAVAILABLE");
+          expect(JSON.stringify(output)).not.toContain("private detail");
+          return toCliResult({ ok: true, exitCode, jsonText: JSON.stringify(output) });
+        } },
+      })(orca);
+      const account = join(cwd, "account");
+      writeFileSync(account, 'console.log(JSON.stringify({ok:true,result:{rateLimits:{codex:{status:"ok",weekly:{usedPercent:25}}}}}))');
+      const first = await list();
+      expect(first).toMatchObject({ ok: true, agents: [{ weekly: { remainingPct: 75 } }], installedAgents: ["codex"], fetchedAt: expect.any(String) });
+      now = 50_000;
+      writeFileSync(account, "process.exitCode = 1");
+      const failure = { ok: false, agents: [], installedAgents: ["codex"], error: expect.any(String) };
+      expect(await list("local")).toMatchObject(failure);
+      const failed = await list("env:Lab", { force: true });
+      expect(failed).toMatchObject(failure);
+      expect(failed.fetchedAt).toBeUndefined();
+      now = 51_000;
+      writeFileSync(account, 'console.log(JSON.stringify({ok:true,result:{rateLimits:{}}}))');
+      expect(await list()).toEqual({ ...first, cached: true });
+      expect(calls).toBe(2);
+      expect(await list("env:Other", { cachedOnly: true })).toMatchObject({ ok: false, cached: false });
+      now = 120_000;
+      rejected = true;
+      expect(await list()).toMatchObject(failure);
+      expect(await list("env:Lab", { cachedOnly: true })).toEqual({ ...first, cached: true });
+      expect(calls).toBe(3);
+      rejected = false;
+      const empty = await list();
+      expect(empty).toMatchObject({ ok: true, agents: [], installedAgents: ["codex"], fetchedAt: expect.any(String) });
+      expect(await list()).toEqual({ ...empty, cached: true });
+      expect(calls).toBe(4);
+    } finally {
+      await deactivate();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an incomplete remote reply instead of inferring an empty snapshot", async () => {
+    const result = await loadRemoteQuotas("Lab", {
+      runRemote: async () => ({ ok: true, output: { schema_version: 1, protocol_version: 1, ok: true, command: "quotas", data: { installedAgents: ["Codex"] } } }),
+    });
+    expect(result).toMatchObject({ ok: false, installedAgents: ["codex"] });
+  });
+
   it("formats dual-window options while preserving custom YAML integers", () => {
     const opts = buildQuotaWindowOptions("session", 25);
     expect(opts.map((o) => o.value)).toEqual(["0", "10", "15", "20", "25", "30"]);
@@ -268,16 +350,7 @@ describe("panel quota helpers & remote quota transport", () => {
       execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
       writeFileSync(join(repoDir, "src.ts"), "export const a = 2;\n", "utf8");
 
-      const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
-      const store = new Map<string, unknown>();
-      const orca: OrcaWorkerApi = {
-        log: () => {},
-        host: { call: async () => ({ workspaces: [], projects: [], agents: [], sessions: [] }) },
-        panels: { handle: (m, fn) => { handlers.set(m, fn as (payload: unknown) => Promise<unknown> | unknown); }, post: () => {} },
-        hooks: { on: () => {} },
-        events: { on: () => {} },
-        storage: { get: async (k) => store.get(k), set: async (k, v) => { store.set(k, v); } },
-      };
+      const { handlers, orca } = quotaWorker();
 
       const future = Date.now() + 60_000;
       let rateLimitCalls = 0;

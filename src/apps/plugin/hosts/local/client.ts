@@ -13,6 +13,7 @@ import { grantBoundedDelegationLease, returnOnlineDelegation } from "../../../..
 import { reviewDecision } from "../../../../usecases/delegation/review-decision.js";
 import { buildGuidanceStatus, changeGuidance, switchGuidance } from "../../../../usecases/guidance.js";
 import { delegationScope } from "../../../../usecases/delegation/scope.js";
+import { loadQuotas } from "../../../../usecases/quotas.js";
 import { repoSlugOf } from "../../../../usecases/repo.js";
 import { formatDecisionReviewOutcome, hasDecisionOutcome } from "../../decision-outcome.js";
 import { checkGateInitiationWithDb } from "../../../../usecases/start-guard.js";
@@ -88,10 +89,12 @@ export class LocalClient implements HostClient {
 
   async readQuotas({ force }: { readonly force?: boolean } = {}): Promise<Quotas> {
     const { listRateLimits, listAgents, now } = this.options;
-    try {
-      const [agents, installed] = await Promise.all([listRateLimits ? listRateLimits() : new OrcaCliPort().listRateLimits(), listAgents({ isExact: true, force }).catch(() => [])]);
-      return { ok: true, agents, installedAgents: [...new Set(installed.map(({ id }) => id.trim().toLowerCase()).filter(Boolean))], fetchedAt: new Date(now()).toISOString() };
-    } catch (err) { return { ok: false, agents: [], error: messageOr(err, m.worker_quotas_read_failed({}, this.lo)) }; }
+    const { agents, installedAgents } = await loadQuotas(
+      async () => listRateLimits ? listRateLimits() : new OrcaCliPort().listRateLimits(),
+      async () => listAgents({ isExact: true, force }),
+    );
+    if (!agents) return { ok: false, agents: [], installedAgents, error: m.worker_quotas_read_failed({}, this.lo) };
+    return { ok: true, agents, installedAgents, fetchedAt: new Date(now()).toISOString() };
   }
   async readGuidance(question: { readonly force?: boolean } = {}): ReturnType<HostClient["readGuidance"]> {
     try { return { ok: true, status: buildGuidanceStatus(await this.guidanceOptions(question)) }; } catch (err) { return { ok: false, error: messageOr(err, m.worker_guidance_read_failed({}, this.lo)) }; }

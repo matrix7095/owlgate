@@ -11,6 +11,7 @@ import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { decide, pickModel, pickOracleModel, type AvailableModel } from "../../src/kernel/policy.js";
 import { classifyModelQuota, computeRemainingPctFromUsed, resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../src/kernel/quota.js";
 import type { OrcaAgentQuotaSnapshot } from "../../src/ports/orca.js";
+import { discoverAvailableModels } from "../../src/usecases/models.js";
 
 const glob = new PicomatchGlobMatcher();
 
@@ -495,6 +496,16 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
     }
   });
 
+  it("keeps a candidate eligible when its quota cannot be read", async () => {
+    const { available } = await discoverAvailableModels({
+      listInstalledAgents: async () => [{ id: "claude", name: "Claude" }],
+      listModels: async () => [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+      listRateLimits: async () => { throw new Error("unavailable"); },
+    });
+    expect(available[0]?.quota).toBeUndefined();
+    expect(pickModel(BASE_POLICY.roles.reviewer, available, null, "high", undefined, resolveQuotaConfig(BASE_POLICY))?.agent).toBe("claude");
+  });
+
   it("keeps pickModel backward compatible when quotaConfig is omitted", () => {
     const p = pickModel(BASE_POLICY.roles.reviewer, mkAvail({ claude: { sessionRemainingPct: 5 } }), null, "high");
     expect(p?.agent).toBe("claude");
@@ -573,6 +584,7 @@ describe("policy overlay persistence and CLI `owlgate quotas`", () => {
       const res = await runCli(["quotas", "--json"], {
         cwd: tmpDir,
         orca: {
+          listInstalledAgents: async () => { throw new Error("unavailable"); },
           listRateLimits: async () => [
             { agent: "claude", status: "ok", session: { remainingPct: 96, usedPercent: 4, windowMinutes: 300 }, weekly: { remainingPct: 13, usedPercent: 87, windowMinutes: 10080 } },
           ],
@@ -581,6 +593,7 @@ describe("policy overlay persistence and CLI `owlgate quotas`", () => {
       expect(res.exitCode).toBe(0);
       expect(res.output.ok).toBe(true);
       expect(res.output.command).toBe("quotas");
+      expect(res.output.data?.["installedAgents"]).toEqual([]);
       expect((res.output.data?.["agents"] as OrcaAgentQuotaSnapshot[])[0]?.weekly?.remainingPct).toBe(13);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
