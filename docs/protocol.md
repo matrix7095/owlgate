@@ -25,7 +25,9 @@ A missing or stale PASS, including a legacy round without a matching policy fing
 
 ### Performance samples
 
-An owner's confirmation of an unchanged plan updates the case and preserves approval evidence. Only the original Oracle dispatch counts toward model activity, performance and `--usage`, in the window when it started.
+`report --json` lists recorded owner approvals of unchanged plans in `data.planConfirmations`. Each entry identifies the approval (`caseId`, `round`), the pending round (`confirmedFrom`, for example `plan-12345678/r1`) and the time OwlGate recorded the approval (`startedAt`). The array length counts events in the selected project scope since the cutoff, including the cutoff itself. A later case update does not move the event. Pending requests and ordinary Oracle approvals add no entries.
+
+Only the original Oracle dispatch counts toward model activity, performance and `--usage`, in the window when it started.
 
 `report --json` groups `activity.performance` by agent/model, CLI version, task kind and reviewed file count (0–5, 6–20, 21+, unknown). Review timing uses completed PASS/BLOCK rounds. Oracle timing uses completed decisions. The median averages the middle pair and P90 uses nearest rank. Skips, carried results and recovered conclusions do not add timing samples. Recovery counts refer to the receiving case. Interruption counts refer to the original round. Repeated snapshots include intentional full reviews, so the count alone does not measure waste. Arbitration rulings describe the arbitrator's sample only.
 

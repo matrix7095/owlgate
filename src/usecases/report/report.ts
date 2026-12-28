@@ -44,14 +44,15 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
     reviews, approvedPlans: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(isInScope), rounds, priorVerdicts: store.reportPriorVerdicts(since), scopeRepo: scope?.repo ?? null, isRenamedWorktreeLineage: host.isRenamedWorktreeLineage,
   });
   const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
-  const { activity, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
+  const { activity, planConfirmations, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
   // Only after scoping can the short and full labels stand for the same retry.
   const actionableCases = actionableReportCases(scope?.origin ? cases.map((c) => c.repo === scope.repo ? c : { ...c, repo: scope.repo }) : cases, rounds, recoveredReviewIds);
   const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
   const report = {
     since, totalCases: cases.length,
     scope: project ? { mode: "project", repo: project.scope.repo, repoRoot: project.primaryRoot, days } as const : { mode: "all", days } as const,
-    windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
+    windows: { cases: "updatedAt", activity: "startedAt", planConfirmations: "startedAt", delegationDecisions: "createdAt" },
+    planConfirmations,
     unconfirmed: cases.flatMap((c) => { const last = store.unconfirmedSince(c); return last ? [{ caseId: c.caseId, kind: c.kind, since: last }] : []; }),
     ...partitionReportAttention(actionableCases, decisions, { rounds, successRounds: store.reportCompletedSuccessRounds(since) }), activity, ...(usage ? { usage } : {}),
     reviews: {

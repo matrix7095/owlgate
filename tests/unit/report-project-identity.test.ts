@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { parseRepoSlugFromUrl, resolveOriginUrl, runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import { encodeConfirmedPlan } from "../../src/kernel/round-outcome.js";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 const since = "2026-12-01T00:00:00Z";
@@ -112,14 +113,18 @@ it("prefers a plan's recorded origin over a reused checkout path", async () => {
     runGit(cwd, ["remote", "add", "origin", origin]);
     for (const [id, path] of [["a", join(cwd, "removed")], ["b", cwd]] as const) {
       const caseId = "plan-" + id, repo = "team/app", startedAt = "2026-12-02T01:00:00Z";
-      db.upsertCase({ caseId, repo, worktreePath: path, status: "approve", role: "oracle", kind: "plan", round: 1,
+      db.upsertCase({ caseId, repo, worktreePath: path, status: "approve", role: "oracle", kind: "plan", round: 2,
         branch: "topic", baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: startedAt, updatedAt: startedAt });
-      db.upsertRound({ caseId, round: 1, headSha: "head", trigger: "manual", ruleIndex: 1, reason: "plan", agent: "codex",
+      const pending = { caseId, round: 1, headSha: "head", trigger: "manual", ruleIndex: 1, reason: "plan", agent: "codex",
         model: "test", effort: null, family: null, orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
         sessionId: null, cliVersion: null, promptHash: null, startedAt, endedAt: startedAt,
-        result: JSON.stringify({ result: "APPROVE", project_source: { origin: `gitlab.com/group-${id}/team/app`, common_dir: path } }) });
+        result: JSON.stringify({ result: "APPROVE", effective_result: "CONFIRM", project_source: { origin: `gitlab.com/group-${id}/team/app`, common_dir: path } }) } as const;
+      db.upsertRound(pending);
+      db.upsertRound({ ...pending, round: 2, result: encodeConfirmedPlan(pending.result, { planHash: "hash", from: `${caseId}/r1` }) });
     }
     const report = await runCli(["report", "--project", "--since", since], { cwd, v1DbPath });
     expect(report.output.data).toMatchObject({ totalCases: 1, oracleItems: [{ caseId: "plan-a" }], activity: { models: [{ rounds: 1 }] } });
+    expect(report.output.data?.["planConfirmations"]).toMatchObject([{ caseId: "plan-a" }]);
+    expect((await runCli(["report", "--since", since], { cwd, v1DbPath })).output.data?.["planConfirmations"]).toHaveLength(2);
   } finally { db.close(); root.cleanup(); }
 });

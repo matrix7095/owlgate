@@ -131,10 +131,12 @@ describe("oracle plan with confirm_plans", () => {
     expect(res.output.data?.["commitTrailer"]).toBeTruthy();
   });
 
-  it("reports the plan dispatch on its own day and keeps the later approval as case evidence", async () => {
+  it("counts a confirmation on its own day without counting a second dispatch", async () => {
     const p = project();
     const first = await p.cli("oracle", "plan", p.plan);
     expect(first.output.data?.["result"]).toBe("CONFIRM");
+    const caseId = first.output.data?.["caseId"];
+    expect((await p.cli("report")).output.data).toMatchObject({ planConfirmations: [], humanNeeded: [{ caseId }] });
     p.decide(`${first.output.data?.["confirmLine"]}\n> Go ahead.`);
     const approval = await p.cli("oracle", "plan", p.plan);
     expect(approval.output.data).toMatchObject({ result: "APPROVE", confirmed: true });
@@ -146,17 +148,37 @@ describe("oracle plan with confirm_plans", () => {
     try {
       store.db.exec("UPDATE rounds SET started_at='2025-01-01T12:00:00Z', ended_at='2025-01-01T12:00:03Z' WHERE round=1");
       store.db.exec("UPDATE rounds SET started_at='2025-01-02T12:00:00Z', ended_at='2025-01-02T12:00:00Z' WHERE round=2");
+      const planConfirmations = [{ caseId, round: 2, confirmedFrom: `${caseId}/r1`, startedAt: "2025-01-02T12:00:00Z" }];
       expect((await report("2025-01-02")).output.data).toMatchObject({
+        windows: { planConfirmations: "startedAt" }, planConfirmations, humanNeeded: [],
         oracleItems: [{ kind: "plan", status: "approve", round: 2 }],
         activity: { models: [], performance: [] }, usage: { unidentifiedRounds: 0 },
       });
+      expect((await report("2025-01-03")).output.data).toMatchObject({ totalCases: 1, planConfirmations: [] });
       expect((await report("2025-01-01")).output.data?.["usage"]).toMatchObject({ unidentifiedRounds: 1 });
       store.db.exec("UPDATE rounds SET session_id='plan-session' WHERE round=1");
       expect((await report("2025-01-01")).output.data).toMatchObject({
+        planConfirmations, humanNeeded: [],
         activity: { models: [{ rounds: 1 }], performance: [{ kind: "plan", rounds: 1 }] },
         usage: { unidentifiedRounds: 0 },
       });
     } finally { store.close(); }
+  });
+
+  it("counts an ordinary second-round approval as model work only", async () => {
+    let revised = false;
+    const p = project({ confirm: false, verdict: () => revised
+      ? { kind: "plan", result: "APPROVE", same_plan: true, findings: [], resolved_prior_ids: ["P1"] }
+      : { kind: "plan", result: "REVISE", findings: [blocker], resolved_prior_ids: [] } });
+    const first = await p.cli("oracle", "plan", p.plan);
+    expect(first.output.data?.["result"]).toBe("REVISE");
+    revised = true;
+    writeFileSync(p.plan, `${PLAN}Test rollback.\n`);
+    expect((await p.cli("oracle", "plan", p.plan)).output.data).toMatchObject({ result: "APPROVE", round: 2 });
+    expect((await p.cli("report")).output.data).toMatchObject({
+      oracleItems: [{ caseId: first.output.data?.["caseId"], status: "approve", round: 2 }],
+      planConfirmations: [], humanNeeded: [], activity: { models: [{ rounds: 2 }] },
+    });
   });
 
   it.each([false, true])("asks the owner, then approves the confirmed plan without a new dispatch (soft=%s)", async soft => {
@@ -209,6 +231,7 @@ describe("oracle plan with confirm_plans", () => {
 
     const again = await p.cli("oracle", "plan", p.plan);
     expect(again.output.data).toEqual(expect.objectContaining({ result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${id}` }));
+    expect((await p.cli("report")).output.data?.["planConfirmations"]).toMatchObject([{ caseId: id, round: 2 }]);
     expect(p.specs).toHaveLength(specsBefore);
 
     p.commit(`OwlGate-Plan: ${id}`);
