@@ -1,7 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
+import statusSchema from "../../contracts/schemas/status-snapshot.schema.json" with { type: "json" };
+import { validateStatusSnapshot, type StatusSnapshot } from "../../src/contracts/index.js";
 import { analyzeArchitecture } from "../../tools/arch-check.js";
 import { checkDependenciesPolicy } from "../../tools/check-deps.js";
 import { checkInlineExceptions } from "../../tools/check-exceptions.js";
@@ -10,12 +13,13 @@ import { checkPluginZeroNodeModulesDeps, extractLexicalJsSpecifiers } from "../.
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { syncVersionFiles } from "../../tools/sync-version.js";
-import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
+import { diffSchemas, isBreakingSchemaChangeCovered, runSchemaCompatCheck } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 import { latestBundle } from "../helpers/bundles.js";
+import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("rejects missing, malformed or duplicate README install commands during release sync", () => {
@@ -205,6 +209,72 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const rootRefDiff = diffSchemas("root-ref.schema.json", rootRefPrev, { $ref: "#/definitions/Root", definitions: { Root: { type: "object", properties: { s: { type: "string", minLength: 2 }, leaf: { $ref: "#/definitions/Leaf" } } }, Keep: { type: "boolean" }, Leaf: { type: "string", maxLength: 4 } } });
     expect([rootRefDiff.some((b) => b.reason.includes("minLength increased")), rootRefDiff.some((b) => b.reason.includes("maxLength decreased")), rootRefDiff.some((b) => b.path.includes("Keep"))]).toEqual([true, true, false]);
     expect(diffSchemas("root-ref.schema.json", rootRefPrev, structuredClone(rootRefPrev))).toEqual([]);
+  });
+
+  it("requires major coverage when an inline anyOf bound excludes a valid status snapshot", () => {
+    const snapshot: StatusSnapshot = {
+      snapshotVersion: 1, presence: "online", paused: false, pipelines: [],
+      worktreeBadge: { enabled: true, style: "text" },
+      delegation: {
+        presence: "online", route: "pep_blocked", reason: "Quota exhausted",
+        reasonCode: "lease_budget_exhausted", reasonParams: { used: 1, max: 1 },
+        allowOracleDecide: false, enabled: true, activeLease: null, remainingLeaseMs: null,
+        remainingBudget: 0, quietWindow: null, script: null, scriptProbe: null, pendingDecisions: [],
+      },
+    };
+    expect(validateStatusSnapshot(snapshot).ok).toBe(true);
+    const file = "contracts/schemas/status-snapshot.schema.json";
+    const repo = createGitRepoTemplate({ files: {
+      [file]: JSON.stringify(statusSchema), "package.json": '{"version":"1.0.0"}',
+    } });
+    const base = process.env["OWLGATE_SCHEMA_BASE_REF"];
+    try {
+      process.env["OWLGATE_SCHEMA_BASE_REF"] = repo.headSha!;
+      const next = structuredClone(statusSchema);
+      const params = next.definitions.StatusDelegation.properties.reasonParams;
+      const branches = params.additionalProperties.anyOf;
+      const check = () => {
+        writeFileSync(join(repo.dir, file), JSON.stringify(next));
+        return runSchemaCompatCheck(repo.dir);
+      };
+      expect(check().ok).toBe(true);
+      branches.reverse();
+      expect(check().ok).toBe(true);
+      const numeric = branches.find((b) => b.type === "number")!;
+      Object.assign(numeric, { minimum: 2 });
+      const validate = new Ajv({ strict: true, allErrors: true }).compile(next);
+      expect(validate(snapshot)).toBe(false);
+      const failures = validate.errors?.filter((e) => e.keyword === "minimum");
+      expect(failures?.map((e) => e.instancePath).sort())
+        .toEqual(["/delegation/reasonParams/max", "/delegation/reasonParams/used"]);
+      const path = `reasonParams.additionalProperties.anyOf[${branches.indexOf(numeric)}]`;
+      expect(check()).toMatchObject({ ok: false, errors: [expect.stringContaining(`${path}): minimum`)] });
+      branches.reverse();
+      expect(check().ok).toBe(false);
+      branches.splice(branches.indexOf(numeric), 1);
+      expect(check().errors).toEqual([expect.stringContaining("anyOf branches reduced")]);
+      branches.push(numeric);
+      Object.assign(numeric, { maximum: 1 });
+      expect(check().ok).toBe(false);
+      writeFileSync(join(repo.dir, "package.json"), '{"version":"2.0.0"}');
+      expect(check()).toMatchObject({ ok: true, summary: expect.stringContaining("consumed major") });
+    } finally {
+      if (base === undefined) delete process.env["OWLGATE_SCHEMA_BASE_REF"];
+      else process.env["OWLGATE_SCHEMA_BASE_REF"] = base;
+      repo.cleanup();
+    }
+  });
+
+  it("does not flag wider anyOf bounds or assume overlapping numeric alternatives are unique", () => {
+    const bounded = { type: "number", minimum: 2 };
+    const number = { type: "number" };
+    const string = { type: "string" };
+    expect(diffSchemas("wider", { anyOf: [bounded, string] }, { anyOf: [string, number] })).toEqual([]);
+    expect(diffSchemas("overlap", { anyOf: [number, number] }, { anyOf: [bounded, number] })).toEqual([]);
+    const empty = { ...bounded, maximum: 1 };
+    expect(diffSchemas("already-empty", { anyOf: [empty, string] }, {
+      anyOf: [{ ...empty, maximum: 0 }, string],
+    })).toEqual([]);
   });
 
   it("isBreakingSchemaChangeCovered permits major changeset or consumed major bump, and rejects same-major changes", () => {
