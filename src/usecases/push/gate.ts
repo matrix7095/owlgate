@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
-import { collectRangeChangedFiles, getMergeBase, resolveDefaultBranch, resolveHeadSha, resolveRepoRoot, tryRunGit } from "../../adapters/git/index.js";
+import { collectRangeChangedFiles, getMergeBase, isCommitAncestor, resolveDefaultBranch, resolveHeadSha, resolveRepoRoot, tryRunGit } from "../../adapters/git/index.js";
 import { resolveV1StateDir } from "../../adapters/sqlite/paths.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
@@ -91,13 +91,35 @@ function judgeBrokenPolicy(headSha: string, { kind, error, notice }: BrokenPolic
 }
 
 /** The newest review is about this very commit, and it passed or the owner skipped it. */
-function findHeadReview({ history, identity, worktreePath, headSha, plan }: Push): CaseRecord | null {
+function findHeadReview(push: Push): CaseRecord | null {
+  const { history, identity, worktreePath, headSha, plan } = push;
   const store = history.open(), reviews = { role: "reviewer", kind: "review" } as const;
   const latest = store && (store.findLatestCase({ ...reviews, repo: identity.repo, branch: identity.branch }) ?? store.findLatestCase({ ...reviews, worktreePath }));
   if (!store || latest?.lastReviewedSha !== headSha) return null;
-  const isGood = latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass" && isStillInScope(store, identity, latest);
+  const scope = readProjectScope(identity.repoRoot);
+  const isGood = latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass"
+    && judgedUnderScope(identity, store.getRound(latest.caseId, latest.round), scope) && coversPush(push, latest.baseSha, scope.sha);
   return isGood && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest)) ? latest : null;
 }
+
+/** A PASS at the tip can still omit commits between the remote tip and the reviewed base. */
+function coversPush({ input, repoRoot, headSha, identity }: Push, base: string | null, originDefault: string | null): boolean {
+  const { targetBaseSha, targetRemote, isNewRemoteRef } = input;
+  const covered = (tip: string) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
+  if (targetBaseSha) return covered(targetBaseSha);
+  if (!isNewRemoteRef && originDefault) return true;
+  const remotes = tryRunGit(repoRoot, ["remote"]);
+  if (remotes === "") return true;
+  if (remotes === null) return false;
+  if (!base) return tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
+  const remote = targetRemote || (remotes.includes("\n") ? "origin" : remotes);
+  if (!remotes.split("\n").includes(remote)) return false;
+  const tip = findRemoteBase(repoRoot, remote, headSha, identity.branch);
+  if (tip) return covered(tip);
+  // An explicit base can already be on the remote even if its default branch is unknown.
+  return !!tryRunGit(repoRoot, ["for-each-ref", "--count=1", "--contains", base, "--format=%(refname)", `refs/remotes/${remote}/`]);
+}
+
 function isReviewerPass(store: SqliteV1Store, c: CaseRecord): boolean {
   const outcome = decodeRoundOutcome(store.getRound(c.caseId, c.round)?.result);
   return outcome?.verdict === "PASS" && !outcome.skipped && !outcome.carriedForwardFrom;

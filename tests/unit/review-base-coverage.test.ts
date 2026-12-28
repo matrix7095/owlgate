@@ -1,0 +1,104 @@
+import { writeFileSync } from "node:fs";
+import { afterEach, expect, it } from "vitest";
+import { runCli } from "../../src/apps/cli/index.js";
+import { planProject, planText, verdict } from "../helpers/plan-project.js";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
+type Project = ReturnType<typeof planProject>;
+const url = "https://github.com/acme/app.git";
+const refused = { exit: 2, result: "BASE_UNRESOLVABLE", dispatched: 0, statuses: [] };
+const reviewed = { exit: 0, result: "PASS", dispatched: 1, statuses: ["pending", "success"] };
+
+function unknownDefault(branch: string) {
+  const p = planProject(cleanup);
+  p.git("remote", "add", "origin", url);
+  p.git("branch", "-m", "main", "trunk");
+  p.git("update-ref", "-d", "refs/remotes/origin/main");
+  p.git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+  p.git("switch", "-q", branch);
+  return p;
+}
+
+async function push(p: Project, old: string) {
+  const ref = "refs/heads/" + p.git("branch", "--show-current"), head = p.git("rev-parse", "HEAD");
+  const stdinText = `${ref} ${head} ${ref} ${old}\n`;
+  const result = await runCli(["check-push", "--stdin", "origin", "--json"], { ...p.ctx, stdinText });
+  expect(result.exitCode).toBe(0);
+  expect(result.output.data?.["allowed"]).toBe(true);
+  return result.output.data;
+}
+
+it.each(["trunk", "feature"])("refuses an unknown base on %s before reuse or publication", async (branch) => {
+  const p = unknownDefault(branch), base = p.git("rev-parse", "HEAD");
+  p.commit({ "one.ts": "one" });
+  expect(await p.run(["review", "--base", "origin/trunk"])).toMatchObject(reviewed);
+  const middle = p.commit({ "two.ts": "two" });
+  p.commit({ "three.ts": "three" });
+  const old = branch === "trunk" ? base : "0".repeat(40);
+  const reminder = { reason: "unreviewed_head", reminders: [{ code: "UNREVIEWED_HEAD" }] };
+  expect(await p.run(["review"])).toMatchObject(refused);
+  expect(await push(p, old)).toMatchObject(reminder);
+  expect(await p.run(["review", "--base", middle])).toMatchObject(reviewed);
+  expect(await p.run(["review", "--sync-only"])).toMatchObject(refused);
+  expect(await p.run(["review"])).toMatchObject(refused);
+  expect(await push(p, old)).toMatchObject(reminder);
+  expect((await p.run(["check-push"])).data).toMatchObject(reminder);
+  expect(await p.run(["review", "--base", "origin/trunk"])).toMatchObject(reviewed);
+  expect(p.specs.at(-1)).toContain("two.ts");
+  expect(p.specs.at(-1)).toContain("three.ts");
+  expect(await push(p, old)).toMatchObject({ reason: "head_reviewed" });
+  expect((await p.run(["check-push"])).data).toMatchObject({ reason: "head_reviewed" });
+  p.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  expect(p.specs.at(-1)).toContain(base);
+});
+
+it.each(["main", "feature"])("assigns both new commits on %s with only upstream", async (branch) => {
+  const p = planProject(cleanup);
+  p.git("remote", "add", "origin", url);
+  p.git("remote", "rename", "origin", "upstream");
+  p.git("switch", "-q", branch);
+  p.commit({ "one.ts": "one" });
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  p.commit({ "two.ts": "two" });
+  p.commit({ "three.ts": "three" });
+  expect(await p.run(["review"])).toMatchObject({ ...reviewed, data: { scope: { fileCount: 2 } } });
+  expect(p.specs.at(-1)).toContain("two.ts");
+  expect(p.specs.at(-1)).toContain("three.ts");
+});
+
+it("uses a sole remote's symbolic HEAD even when a feature has its own tracking ref", async () => {
+  const p = unknownDefault("feature");
+  p.git("remote", "rename", "origin", "upstream");
+  const base = p.git("rev-parse", "HEAD");
+  const earlier = p.commit({ "one.ts": "one" });
+  p.git("update-ref", "refs/remotes/upstream/feature", earlier);
+  p.commit({ "two.ts": "two" });
+  expect(await p.run(["review"])).toMatchObject(refused);
+  p.git("symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk");
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  expect(p.specs.at(-1)).toContain(base);
+  expect(p.specs.at(-1)).toContain("one.ts");
+  expect(p.specs.at(-1)).toContain("two.ts");
+});
+
+it("keeps Oracle plan and decide rules on the parent when the review base is unknown", async () => {
+  const p = unknownDefault("trunk");
+  const rules = (name: string, rounds: number) => ({
+    ".owlgate/policy.yaml": `version: 1\noracle:\n  plan_max_rounds: ${rounds}\n`,
+    ".owlgate/rubrics/source.md": `---\nid: repo/source\nversion: 1\ndescription: Source\nroles: [oracle]\nstages: [plan, decide]\n---\n\n${name} rubric.\n`,
+  });
+  p.commit(rules("Parent", 3));
+  const head = p.commit(rules("Checkout", 1));
+  expect(await p.run(["review"])).toMatchObject(refused);
+  const plan = await p.ask(planText("Compare the files.", "Run tests."), verdict("APPROVE"));
+  expect(plan.data["planMaxRounds"]).toBe(3);
+  expect(p.specs.at(-1)).toContain("Parent rubric.");
+  await p.run(["presence", "resting", "--repo", "--for", "1h"]);
+  writeFileSync(p.plan, "question: Pick a lookup\naffected_paths: [src/a.ts]\noptions:\n  - {id: opt_a, label: Map}\n  - {id: opt_b, label: Array}\n");
+  p.state.oracle = { kind: "decide", result: "DECIDE", option_id: "opt_a", confidence: "high", rationale: "Simple", rollback_plan: "Revert", compensation: { kind: "git_revert", summary: "Revert", base_sha: head } };
+  expect(await p.run(["oracle", "decide", p.plan])).toMatchObject({ dispatched: 1 });
+  expect(p.specs.at(-1)).toContain("Parent rubric.");
+  expect(p.specs.at(-1)).not.toContain("Checkout rubric.");
+});

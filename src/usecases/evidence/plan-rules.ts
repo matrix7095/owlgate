@@ -5,7 +5,7 @@ import type { OwlGatePolicy } from "../../contracts/index.js";
 import { resolveOracleConfig } from "../../kernel/policy.js";
 import type { RoundOutcome } from "../../kernel/round-outcome.js";
 import { resolveEffectiveRubricEnforcement } from "../../kernel/rubrics.js";
-import { resolveReviewBaseDetails } from "./base.js";
+import { resolveOracleRulesRef } from "./base.js";
 import { loadPolicyForRef } from "./policy-at-ref.js";
 import { digest, type ProjectScope } from "./project-scope.js";
 
@@ -21,7 +21,7 @@ export function readPlanRules(repoRoot: string, scope: ProjectScope, env?: NodeJ
 }
 
 function guessBase(repoRoot: string): string | null {
-  try { return resolveReviewBaseDetails(repoRoot, resolveHeadSha(repoRoot)).baseSha; } catch { return null; }
+  try { return resolveOracleRulesRef(repoRoot, resolveHeadSha(repoRoot)); } catch { return null; }
 }
 
 /** One object ID stands for all rubrics that the commit brings. */
