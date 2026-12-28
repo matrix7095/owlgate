@@ -56,11 +56,12 @@ export async function loadDiagnostics(): Promise<void> {
 
 /** A manual choice lasts until the host or the problems change. */
 export function showGuidance(next: GuidanceState): void {
-  const shown = read(guidanceAtom);
-  const issues = ({ status }: GuidanceState) => status?.agents.filter(needsGuidanceAttention)
-    .map(({ id, state, skill }) => JSON.stringify([id, state, skill?.state])).sort().join();
-  const keep = shown.expanded !== undefined && shown.hostId === next.hostId && issues(shown) === issues(next);
-  set(guidanceAtom, keep ? { ...next, expanded: shown.expanded } : next);
+  const previous = read(guidanceAtom), sameHost = previous.hostId === next.hostId;
+  const issueKey = next.status ? next.status.agents.filter(needsGuidanceAttention)
+    .map(({ id, state, skill }) => JSON.stringify([id, state === "paused_by_switch" ? "active" : state, skill?.state]))
+    .sort().join() : sameHost ? previous.issueKey : undefined;
+  const keep = sameHost && previous.expanded !== undefined && previous.issueKey === issueKey;
+  set(guidanceAtom, { ...next, ...(issueKey !== undefined ? { issueKey } : {}), ...(keep ? { expanded: previous.expanded } : {}) });
 }
 
 export async function loadGuidance(force = false): Promise<void> {

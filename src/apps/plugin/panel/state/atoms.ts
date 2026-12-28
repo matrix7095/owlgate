@@ -74,7 +74,7 @@ export const rubricsViewAtom = atom<{ readonly key: string; readonly view: Rubri
 export interface ModelsState { readonly hostId: string | null; readonly loading: boolean; readonly models: readonly ModelOptionView[]; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null }
 export interface QuotasState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly error: string | null }
 export interface DiagnosticsState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string }
-export interface GuidanceState { readonly expanded?: boolean; readonly hostId: string | null; readonly loading: boolean; readonly status: GuidanceStatusPayload | null; readonly error: string | null }
+export interface GuidanceState { readonly issueKey?: string; readonly expanded?: boolean; readonly hostId: string | null; readonly loading: boolean; readonly status: GuidanceStatusPayload | null; readonly error: string | null }
 export const NO_MODELS: ModelsState = { hostId: null, loading: false, models: [], fetchedAt: null, warnings: [], error: null };
 export const NO_QUOTAS: QuotasState = { hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], error: null };
 export const NO_DIAGNOSTICS: DiagnosticsState = { hostId: null, loading: false, count: 0, warnCount: 0, reportText: "" };

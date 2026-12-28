@@ -6,20 +6,26 @@ const agent = (id: string, state: string, skill?: string) => ({
   id, name: id, supported: true, state, reason: "", actionHint: null, configPaths: [], ...(skill ? { skill: { state: skill, path: `/h/${id}` } } : {}),
 });
 
-async function openCard(agents: readonly unknown[], enabled = true) {
+async function openCard(agents: readonly unknown[], enabled = true, actionError?: string) {
   const scenario = loadPanelCheckScenarios()["settings_system"]!;
   const status = { enabled, agents };
+  let failRefresh = false;
   const h = mountPanel({
     locale: "zh-CN",
     initialStorage: scenario.storage ?? {}, initialPluginStorage: scenario.storage ?? {},
-    requests: { ...scenario.requests, "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { ...status } }), "v1.guidance.action": { ok: true, hostId: "local", status } },
+    requests: {
+      ...scenario.requests,
+      "v1.guidance.status": () => failRefresh ? { ok: false, error: "refresh failed" } : { ok: true, hostId: "local", status: { ...status } },
+      "v1.guidance.action": actionError ? { ok: false, error: actionError } : { ok: true, hostId: "local", status },
+    },
   });
   h.setup();
   await h.flush();
   const button = (label: string): VNode[] => findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === label);
   const toggle = () => h.press(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("Agent 接入"))[0]!);
-  const refresh = async (next = status.agents) => {
-    status.agents = next;
+  const refresh = async (next: readonly unknown[] | null = status.agents) => {
+    failRefresh = next === null;
+    if (next) status.agents = next;
     h.press(findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 接入状态")[0]!);
     await h.flush();
   };
@@ -68,6 +74,29 @@ describe("Agent setup card", () => {
     expect(text()).toContain("skill 待更新");
     await refresh([ready]);
     expect(text()).not.toContain("全部移除");
+  });
+
+  it("keeps a repair collapsed through a failed refresh and retry", async () => {
+    const { text, toggle, refresh } = await openCard([agent("claude", "active", "missing")]);
+    toggle();
+    await refresh(null);
+    expect(text()).toContain("refresh failed");
+    await refresh();
+    expect(text()).toContain("0/1 已就绪");
+    expect(text()).not.toContain("缺 skill");
+    await refresh([agent("claude", "active", "outdated")]);
+    expect(text()).toContain("skill 待更新");
+  });
+
+  it("keeps a repair collapsed when the reminder switch rolls back", async () => {
+    const { h, text, toggle } = await openCard([agent("claude", "active", "missing")], true, "toggle failed");
+    toggle();
+    const reminders = () => findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!;
+    h.change(reminders(), false);
+    await h.flush();
+    expect(text()).toContain("toggle failed");
+    expect(reminders().props["checked"]).toBe(true);
+    expect(text()).not.toContain("缺 skill");
   });
 
   it("counts an external skill as ready and says that OwlGate leaves it alone", async () => {
