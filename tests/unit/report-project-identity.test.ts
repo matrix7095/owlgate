@@ -61,3 +61,65 @@ it("matches a later retry across remote spellings only in the scoped report", as
     expect(await report()).toMatchObject({ attention: [{ caseId: "rev-error" }], supersededErrors: [] });
   } finally { db.close(); root.cleanup(); }
 });
+
+it.each(["/srv/git/team/app", "团队/app"])("keeps scp history for %s when the transport changes", async (path) => {
+  const root = createGitRepoTemplate(), cwd = root.dir, v1DbPath = join(cwd, "history.db");
+  const db = new SqliteV1Store(v1DbPath);
+  try {
+    const other = join(cwd, "other"), sshPath = path.replace(/^\//, "");
+    runGit(cwd, ["remote", "add", "origin", `git@host:${path}.git`]);
+    record(db, cwd, "rev-own", "pass");
+    runGit(cwd, ["init", other]);
+    runGit(other, ["remote", "add", "origin", `ssh://git@other/${sshPath}.git`]);
+    record(db, other, "rev-other", "block");
+    const report = async (...flags: string[]) => (await runCli(["report", "--since", since, ...flags], { cwd, v1DbPath })).output.data;
+    for (const url of [`git@host:${path}.git`, `ssh://git@host/${sshPath}.git`]) {
+      runGit(cwd, ["remote", "set-url", "origin", url]);
+      for (const flags of [["--project"], ["--repo-root", cwd]]) {
+        expect(await report(...flags)).toMatchObject({ totalCases: 1, reviews: { passed: 1 }, activity: { dispatchedReviewerRounds: 1 } });
+      }
+    }
+    expect(await report()).toMatchObject({ totalCases: 2 });
+  } finally { db.close(); root.cleanup(); }
+});
+
+it("counts a same-origin submodule in either direction but ignores an ordinary subdirectory", async () => {
+  const root = createGitRepoTemplate({ files: { "src/app.ts": "" } }), cwd = root.dir, v1DbPath = join(cwd, "history.db");
+  const parent = createGitRepoTemplate(), sub = join(parent.dir, "component");
+  const db = new SqliteV1Store(v1DbPath);
+  try {
+    runGit(cwd, ["remote", "add", "origin", origin]);
+    runGit(parent.dir, ["clone", "--local", cwd, "component"]);
+    runGit(sub, ["remote", "set-url", "origin", origin]);
+    runGit(parent.dir, ["config", "-f", ".gitmodules", "submodule.component.path", "component"]);
+    runGit(parent.dir, ["config", "-f", ".gitmodules", "submodule.component.url", origin]);
+    runGit(parent.dir, ["add", ".gitmodules", "component"]);
+    runGit(parent.dir, ["submodule", "absorbgitdirs"]);
+    record(db, cwd, "rev-own", "pass");
+    record(db, sub, "rev-sub", "pass");
+    record(db, join(cwd, "src"), "rev-dir", "block", "team/app");
+    for (const path of [cwd, sub]) {
+      const result = await runCli(["report", "--since", since, "--repo-root", path], { cwd, v1DbPath });
+      expect(result.output.data).toMatchObject({ totalCases: 2, reviews: { passed: 2, blocked: 0 } });
+    }
+  } finally { db.close(); parent.cleanup(); root.cleanup(); }
+});
+
+it("prefers a plan's recorded origin over a reused checkout path", async () => {
+  const root = createGitRepoTemplate(), cwd = root.dir, v1DbPath = join(cwd, "history.db");
+  const db = new SqliteV1Store(v1DbPath);
+  try {
+    runGit(cwd, ["remote", "add", "origin", origin]);
+    for (const [id, path] of [["a", join(cwd, "removed")], ["b", cwd]] as const) {
+      const caseId = "plan-" + id, repo = "team/app", startedAt = "2026-12-02T01:00:00Z";
+      db.upsertCase({ caseId, repo, worktreePath: path, status: "approve", role: "oracle", kind: "plan", round: 1,
+        branch: "topic", baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: startedAt, updatedAt: startedAt });
+      db.upsertRound({ caseId, round: 1, headSha: "head", trigger: "manual", ruleIndex: 1, reason: "plan", agent: "codex",
+        model: "test", effort: null, family: null, orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null,
+        sessionId: null, cliVersion: null, promptHash: null, startedAt, endedAt: startedAt,
+        result: JSON.stringify({ result: "APPROVE", project_source: { origin: `gitlab.com/group-${id}/team/app`, common_dir: path } }) });
+    }
+    const report = await runCli(["report", "--project", "--since", since], { cwd, v1DbPath });
+    expect(report.output.data).toMatchObject({ totalCases: 1, oracleItems: [{ caseId: "plan-a" }], activity: { models: [{ rounds: 1 }] } });
+  } finally { db.close(); root.cleanup(); }
+});
