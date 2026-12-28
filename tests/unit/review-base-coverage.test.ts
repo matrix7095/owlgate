@@ -21,10 +21,10 @@ function unknownDefault(branch: string) {
   return p;
 }
 
-async function push(p: Project, old: string, started: string[] = []) {
+async function push(p: Project, old: string, started: string[] = [], remote = ["origin", url], destination?: string) {
   const ref = "refs/heads/" + p.git("branch", "--show-current"), head = p.git("rev-parse", "HEAD");
-  const stdinText = `${ref} ${head} ${ref} ${old}\n`;
-  const result = await runCli(["check-push", "--stdin", "origin", url, "--json"], {
+  const stdinText = `${ref} ${head} ${destination ?? ref} ${old}\n`;
+  const result = await runCli(["check-push", "--stdin", ...remote, "--json"], {
     ...p.ctx, stdinText, startAfterPush: ({ headSha }) => { started.push(headSha); },
   });
   expect(result.exitCode).toBe(0);
@@ -133,6 +133,26 @@ it("publishes a complete feature review after merging the fetched main", async (
   expect(await p.run(["review"])).toMatchObject(reviewed);
   expect(await push(p, old, started)).toMatchObject({ reason: "head_reviewed" });
   expect(started).toEqual([head]);
+});
+
+it("does not use a different remote or a stale destination to fill a gap in the push", async () => {
+  const p = planProject(cleanup), started: string[] = [];
+  p.git("remote", "add", "origin", url);
+  const old = p.git("rev-parse", "HEAD");
+  const middle = p.commit({ "two.ts": "two" });
+  p.git("update-ref", "refs/remotes/origin/main", middle);
+  p.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  p.git("remote", "add", "fork", "https://github.com/other/app.git");
+  p.git("update-ref", "refs/remotes/fork/main", old);
+  p.git("update-ref", "refs/remotes/fork/feature", old);
+  p.commit({ "three.ts": "three" });
+  expect(await p.run(["review", "--base", middle])).toMatchObject(reviewed);
+  const reminder = { reason: "unreviewed_head", reminders: [{ code: "UNREVIEWED_HEAD" }] };
+  expect(await push(p, old, started, [])).toMatchObject(reminder);
+  expect(await push(p, old, started, ["fork"])).toMatchObject(reminder);
+  expect(await push(p, old, started, ["origin", url], "refs/heads/main")).toMatchObject(reminder);
+  expect(started).toEqual([]);
+  expect(await push(p, middle, started, [])).toMatchObject({ reason: "head_reviewed" });
 });
 
 it("keeps Oracle plan and decide rules on the parent when the review base is unknown", async () => {

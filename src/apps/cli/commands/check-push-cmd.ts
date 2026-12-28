@@ -21,9 +21,10 @@ export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): Comma
   const lines = new Set<string>(), reminders: PushReminder[] = [];
   let shown: ReviewGateResult | undefined;
   const judged: JudgedTarget[] = [];
-  for (const { ref, ...target } of targets) {
+  for (const target of targets) {
+    const { ref } = target;
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...target });
-    judged.push({ target: { ...target, ...(ref ? { ref } : {}) }, gate });
+    judged.push({ target, gate });
     if (gate.notifyBody) lines.add(gate.notifyBody);
     // The result is about the first commit that needs a reminder, or else about the last one.
     if (reminders.length === 0) shown = gate;

@@ -22,6 +22,8 @@ export interface ReviewGateInput {
   readonly repoRoot: string; readonly event: PolicyEvent; readonly v1DbPath?: string;
   /** The pushed commit, when it is not the checkout itself. */
   readonly targetHeadSha?: string; readonly targetBaseSha?: string; readonly targetBranch?: string;
+  /** The destination ref as advertised to pre-push, which may differ from the local branch. */
+  readonly ref?: string;
   readonly targetRemote?: string; readonly isNewRemoteRef?: boolean; readonly env?: NodeJS.ProcessEnv;
 }
 export interface ReviewGateResult extends Verdict { readonly elapsedMs: number }
@@ -103,22 +105,26 @@ function findHeadReview(push: Push): CaseRecord | null {
 }
 
 /** A PASS at the tip can still omit commits between the remote tip and the reviewed base. */
-function coversPush({ input, repoRoot, headSha, identity }: Push, base: string | null, originDefault: string | null): boolean {
-  const { targetBaseSha, targetRemote } = input;
+function coversPush({ input, repoRoot, headSha }: Push, base: string | null, originDefault: string | null): boolean {
+  const { targetBaseSha, targetRemote, ref, isNewRemoteRef } = input;
   const covered = (tip: string) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
   if (targetBaseSha && covered(targetBaseSha)) return true;
-  // A feature may have merged a default branch that is already on this remote.
-  if (originDefault && (!targetRemote || targetRemote === "origin")) return covered(originDefault);
+  const hasUpdate = !!targetBaseSha || isNewRemoteRef;
+  if (!hasUpdate && originDefault) return covered(originDefault);
+  if (hasUpdate && !ref?.startsWith("refs/heads/")) return false;
   const remotes = tryRunGit(repoRoot, ["remote"]);
-  if (remotes === "") return !targetBaseSha;
+  if (remotes === "") return !targetBaseSha && !targetRemote;
   if (remotes === null) return false;
   if (!base) return tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
-  const remote = targetRemote || (remotes.includes("\n") ? "origin" : remotes);
-  if (!remotes.split("\n").includes(remote)) return false;
-  const tip = findRemoteBase(repoRoot, remote, headSha, identity.branch);
-  if (tip) return covered(tip);
-  // An explicit base can already be on the remote even if its default branch is unknown.
-  return !!tryRunGit(repoRoot, ["for-each-ref", "--count=1", "--contains", base, "--format=%(refname)", `refs/remotes/${remote}/`]);
+  const names = remotes.split("\n"), remote = targetRemote || (names.length === 1 ? names[0] : null);
+  if (!remote || !names.includes(remote)) return false;
+  // Only independent refs can supplement the advertised old tip. HEAD may alias the stale destination.
+  const prefix = `refs/remotes/${remote}/`, destination = ref ? prefix + ref.slice("refs/heads/".length) : null;
+  const refs = tryRunGit(repoRoot, ["for-each-ref", "--contains", base, "--format=%(refname)%09%(symref)", prefix]);
+  return !!refs?.split("\n").some(row => {
+    const [name, symbolic] = row.split("\t");
+    return name?.startsWith(prefix) && !symbolic && name !== prefix + "HEAD" && name !== destination;
+  });
 }
 
 function isReviewerPass(store: SqliteV1Store, c: CaseRecord): boolean {
