@@ -1,14 +1,14 @@
-import { read, Row, Skeleton, Stack, Switch, Text } from "orca";
+import { Box, Button, read, Row, Separator, set, Skeleton, Stack, Switch, Text } from "orca";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../../../kernel/guidance-types.js";
 import { m, type SupportedLocale } from "../../i18n/index.js";
-import { isHooksOnlyCli } from "../../views/guidance.js";
+import { isHooksOnlyCli, needsGuidanceAttention } from "../../views/guidance.js";
 import { changeGuidance, setGuidanceEnabled } from "../flow/guidance.js";
 import { loadGuidance } from "../flow/settings-data.js";
 import { formatGuidanceAgentActionHint, formatGuidanceAgentReason } from "../format/agents.js";
 import type { Tone } from "../format/status.js";
-import { guidanceAtom, guidanceBusyAtom } from "../state/atoms.js";
-import { BrandIcon, modelIconPath, SysCard } from "../ui/cards.js";
-import { Btn, GhostIcon, HRow, Muted, SplitRow, StatusPill } from "../ui/layout.js";
+import { guidanceAtom, guidanceBusyAtom, NO_GUIDANCE, openTipAtom } from "../state/atoms.js";
+import { BrandIcon, modelIconPath } from "../ui/cards.js";
+import { Btn, GhostIcon, Grow, HRow, Muted, SplitRow, StatusPill } from "../ui/layout.js";
 import type { HostView } from "../view/host-view.js";
 
 /** The reminders for the agents on the host. */
@@ -35,8 +35,8 @@ function statusBadge({ enabled, agents }: GuidanceStatusPayload, locale: Support
 }
 /** What the owner can do or has to know, when the badge does not say it. */
 function agentNote(agent: GuidanceAgentStatus, locale: SupportedLocale): string | null {
-  const { state, skill } = agent;
-  if (state === "active") return skill?.state === "external" ? m.guidance_skill_external({}, { locale }) : null;
+  const { state } = agent;
+  if (state === "active") return null;
   return needsSetup(agent) && state !== "partial" ? null : (formatGuidanceAgentActionHint(agent, locale) ?? formatGuidanceAgentReason(agent, locale));
 }
 
@@ -57,21 +57,43 @@ function AgentRow({ agent, view: { locale, isDark }, disabled }: { readonly agen
     </Stack>
   );
 }
-function Agents({ status: { enabled, agents }, view, busy, isLoading }: { readonly status: GuidanceStatusPayload; readonly view: HostView; readonly busy: string | null; readonly isLoading: boolean }) {
-  const { locale, isBusy, isReady } = view, lo = { locale }, disabled = isBusy || busy !== null || isLoading || !isReady, cannotChange = disabled || !agents.some(({ supported }) => supported);
+function AgentDetails({ agents, view, disabled, busy }: { readonly agents: readonly GuidanceAgentStatus[]; readonly view: HostView; readonly disabled: boolean; readonly busy: string | null }) {
+  const lo = { locale: view.locale }, cannotChange = disabled || !agents.some(({ supported }) => supported);
+  const ordered = [...agents].sort((a, b) => Number(needsGuidanceAttention(b)) - Number(needsGuidanceAttention(a)));
+  const external = agents.filter(({ skill }) => skill?.state === "external");
+  const managed = external.length === agents.length ? m.guidance_skills_external_all({}, lo) : m.guidance_skills_external_some({ names: external.map(({ name }) => name).join(view.locale === "zh-CN" ? "、" : ", ") }, lo);
   return (
     <Stack gap="xs">
-      <Switch label={m.guidance_enable_switch({}, lo)} checked={enabled} disabled={disabled} onChange={(isOn: boolean) => void setGuidanceEnabled(isOn)} />
+      <Separator />
+      {ordered.map((agent) => <AgentRow key={agent.id} agent={agent} view={view} disabled={disabled} />)}
+      {external.length > 0 ? <Muted>{managed}</Muted> : null}
       <Row gap="xs" wrap>
         <Btn v={agents.some(needsSetup) ? "solid" : "outline"} disabled={cannotChange} onPress={() => void changeGuidance("install")}>{busy === "guidance-install-all" ? m.common_installing({}, lo) : m.guidance_install_all({}, lo)}</Btn>
         <Btn disabled={cannotChange} onPress={() => void changeGuidance("uninstall")}>{busy === "guidance-uninstall-all" ? m.guidance_removing({}, lo) : m.guidance_remove_all({}, lo)}</Btn>
       </Row>
-      {agents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : <Stack gap="sm">{agents.map((agent) => <AgentRow key={agent.id} agent={agent} view={view} disabled={disabled} />)}</Stack>}
+    </Stack>
+  );
+}
+function Reminders({ view, status, loading, expanded }: { readonly view: HostView; readonly status: GuidanceStatusPayload; readonly loading: boolean; readonly expanded: boolean }) {
+  const lo = { locale: view.locale }, busy = read(guidanceBusyAtom), tip = read(openTipAtom);
+  const disabled = view.isBusy || busy !== null || loading || !view.isReady;
+  const legacy = isHooksOnlyCli(status), about = legacy ? m.guidance_card_desc_hooks_only({}, lo) : m.guidance_card_desc({}, lo);
+  return (
+    <Stack gap="xs">
+      <HRow>
+        <Grow><Switch label={m.guidance_enable_switch({}, lo)} checked={status.enabled} disabled={disabled} onChange={(isOn: boolean) => void setGuidanceEnabled(isOn)} /></Grow>
+        {legacy ? null : <GhostIcon icon="info" label={m.guidance_info_label({}, lo)} tooltip={about} onPress={() => set(openTipAtom, { ...tip, guidance: !tip.guidance })} />}
+      </HRow>
+      {legacy || tip.guidance ? <Muted>{about}</Muted> : null}
+      {status.agents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : expanded ? <AgentDetails agents={status.agents} view={view} disabled={disabled} busy={busy} /> : null}
     </Stack>
   );
 }
 export function GuidanceCard({ view }: { readonly view: HostView }) {
-  const { hostId, locale, isReady } = view, lo = { locale }, state = read(guidanceAtom), busy = read(guidanceBusyAtom), { status, loading, error } = state.hostId === hostId ? state : { status: null, loading: false, error: null }, isFirstLoad = loading && !status;
+  const { hostId, locale, isReady } = view, lo = { locale }, state = read(guidanceAtom);
+  const { status, loading, error } = state.hostId === hostId ? state : NO_GUIDANCE, isFirstLoad = loading && !status;
+  const expanded = state.expanded ?? Boolean(status?.agents.some(needsGuidanceAttention));
+  const title = m.guidance_card_title({}, lo);
   const badge = (): Badge => {
     if (isFirstLoad) return { tone: "neutral", label: m.guidance_badge_loading({}, lo) };
     if (error) return { tone: "warning", label: m.guidance_badge_unavailable({}, lo) };
@@ -80,12 +102,20 @@ export function GuidanceCard({ view }: { readonly view: HostView }) {
   const content = () => {
     if (error) return <Text size="xs" tone="warning">{error}</Text>;
     if (isFirstLoad) return <Skeleton shape="text" lines={2} label={m.guidance_loading_skeleton({}, lo)} />;
-    return status ? <Agents status={status} view={view} busy={busy} isLoading={loading} /> : null;
+    return status ? <Reminders status={status} view={view} loading={loading} expanded={expanded} /> : null;
   };
   return (
-    <SysCard title={m.guidance_card_title({}, lo)} right={<HRow><StatusPill {...badge()} /><GhostIcon icon="refresh" label={m.guidance_refresh_label({}, lo)} disabled={loading || !isReady} onPress={() => void loadGuidance(true)} /></HRow>}>
-      <Muted>{status && isHooksOnlyCli(status) ? m.guidance_card_desc_hooks_only({}, lo) : m.guidance_card_desc({}, lo)}</Muted>
+    <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
+      <SplitRow>
+        {status?.agents.length
+          ? <Button variant="ghost" size="sm" onPress={() => set(guidanceAtom, { ...read(guidanceAtom), expanded: !expanded })}>{`${title} ${expanded ? "▾" : "▸"}`}</Button>
+          : <Text size="sm" weight="semibold">{title}</Text>}
+        <HRow>
+          <StatusPill {...badge()} />
+          <GhostIcon icon="refresh" label={m.guidance_refresh_label({}, lo)} disabled={loading || !isReady} onPress={() => void loadGuidance(true)} />
+        </HRow>
+      </SplitRow>
       {content()}
-    </SysCard>
+    </Box>
   );
 }

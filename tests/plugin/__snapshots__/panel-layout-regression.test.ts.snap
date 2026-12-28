@@ -375,29 +375,18 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Select[label="Language"]
             Box[background="card" border radius="md"]
               Row
-                Text[weight="semibold"] "Agent Setup"
-                Box
-                  Row
-                    Box[background="warning" border="warning" radius="full"]
-                      Text[tone="warning" weight="medium"] "1/4 ready"
-                    IconButton[variant="ghost" label="Refresh Agent setup status"]
-              Text[muted] "Installs the OwlGate skill and session reminders so agents know how and when to use it. Never blocks actions."
-              Stack
-                Switch[checked label="Enable auto-guidance"]
+                Button[variant="ghost"] "Agent Setup ▾"
                 Row
-                  Button[variant="solid"] "Install all"
-                  Button[variant="ghost"] "Remove all"
+                  Box[background="warning" border="warning" radius="full"]
+                    Text[tone="warning" weight="medium"] "1/4 ready"
+                  IconButton[variant="ghost" label="Refresh Agent setup status"]
+              Stack
+                Row
+                  Box
+                    Switch[checked label="Enable auto-guidance"]
+                  IconButton[variant="ghost" label="About auto-guidance"]
                 Stack
-                  Stack
-                    Row
-                      Row
-                        Box
-                          Image[src="assets/icons/claude.png"]
-                        Text "Claude"
-                      Row
-                        Text[tone="success"] "Ready"
-                        Button[variant="ghost"] "Remove"
-                    Text[muted] "Skill is managed by another tool. OwlGate leaves it unchanged."
+                  Separator
                   Stack
                     Row
                       Row
@@ -426,6 +415,19 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                       Row
                         Text[tone="warning"] "Skill missing"
                         Button[variant="ghost"] "Repair"
+                  Stack
+                    Row
+                      Row
+                        Box
+                          Image[src="assets/icons/claude.png"]
+                        Text "Claude"
+                      Row
+                        Text[tone="success"] "Ready"
+                        Button[variant="ghost"] "Remove"
+                  Text[muted] "OwlGate leaves externally managed skills unchanged (Claude)."
+                  Row
+                    Button[variant="solid"] "Install all"
+                    Button[variant="ghost"] "Remove all"
             Box[background="card" border radius="md"]
               Row
                 Box

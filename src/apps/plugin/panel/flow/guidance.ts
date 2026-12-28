@@ -6,7 +6,7 @@ import type { V1GuidanceActionResponse } from "../../views/replies.js";
 import { guidanceAtom, guidanceBusyAtom, noticeAtom } from "../state/atoms.js";
 import { guidanceCache } from "../state/caches.js";
 import { curHost, curLocale, messageOf } from "../state/reads.js";
-import { loadGuidance } from "./settings-data.js";
+import { loadGuidance, showGuidance } from "./settings-data.js";
 
 /** Installs, removes and switches the reminders for the agents. */
 type Action = "install" | "uninstall" | "on" | "off";
@@ -17,7 +17,7 @@ const request = ({ hostId, locale }: Press, action: Action, agent?: string): Pro
 
 function show(hostId: string, status: GuidanceStatusPayload): void {
   guidanceCache.set(hostId, { status, fetchedAtMs: Date.now() });
-  if (curHost() === hostId) set(guidanceAtom, { hostId, loading: false, status, error: null });
+  if (curHost() === hostId) showGuidance({ hostId, loading: false, status, error: null });
 }
 function report({ hostId, locale }: Press, reply: V1GuidanceActionResponse | null, okText: string): void {
   if (curHost() !== hostId) return;
