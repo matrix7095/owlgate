@@ -50,13 +50,15 @@ rules:
     then: { action: human }
   - when: { paths: ["**/*.md", "docs/**"], only: true }
     then: { action: skip }
-  - when: { lines_changed: "< 20", event: push }
+  - when: { lines_changed: "< 20" }
     then: { action: review, effort: medium }
   - default:
     then: { action: review }
 ```
 
 Test any edit immediately with `owlgate policy test`.
+
+A rule can also match an `event`. `owlgate review` always evaluates the rules as `manual`, so a rule with `event: push`, `pr_create` or `pr_merge` never picks a reviewer or an effort. It only affects the reminder before that step: `action: skip` silences it for changes that are not high risk. Preview such a rule with `owlgate policy test --event push`.
 
 ## Deterministic L2 Guardrails (`policy/l2-rules.yaml`)
 
