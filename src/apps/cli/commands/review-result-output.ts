@@ -73,11 +73,17 @@ const judgedData = ({ basis, caseId, round, scope, conclusion, pick, terminalHan
 });
 const recoveryNote = ({ recoveredFrom }: Of<"judged">): string => (recoveredFrom ? `Recovered from ${recoveredFrom} after revalidation.\n` : "");
 
+function passNotes(current: number, prior: number) {
+  const count = current ? `\n${current} non-blocking note${current === 1 ? "" : "s"}.` : "";
+  const history = prior ? `\n${prior} earlier non-blocking note${prior === 1 ? "" : "s"} not verified this round.` : "";
+  return { data: prior ? { unverifiedPriorNoteCount: prior } : {}, text: count + history };
+}
+
 function showPass(result: Of<"judged">): CommandResult {
   const { basis, caseId, round, conclusion, pick, forgeStatus, hasDowngrades } = result, { findings, summary } = conclusion, risk = describeWarnings(basis);
-  const shown = hasDowngrades && findings.length > 0 ? `\n${formatFindingsForDisplay(findings)}` : "", count = findings.length > 0 ? `\n${findings.length} non-blocking note${findings.length === 1 ? "" : "s"}.` : "";
-  return ok({ ...judgedData(result), verdict: "PASS", forgeStatus },
-    `${recoveryNote(result)}owlgate review: PASS (${caseId}, round ${round}, ${shortSha(basis.headSha)}, ${pick.agent}/${pick.model})\n${summary}${risk.text}${shown}${count}${publishNote(forgeStatus)}\n`, risk.warnings);
+  const shown = hasDowngrades && findings.length > 0 ? `\n${formatFindingsForDisplay(findings)}` : "", notes = passNotes(findings.length, result.unverifiedPriorNoteCount);
+  return ok({ ...judgedData(result), ...notes.data, verdict: "PASS", forgeStatus },
+    `${recoveryNote(result)}owlgate review: PASS (${caseId}, round ${round}, ${shortSha(basis.headSha)}, ${pick.agent}/${pick.model})\n${summary}${risk.text}${shown}${notes.text}${publishNote(forgeStatus)}\n`, risk.warnings);
 }
 
 function showBlock(result: Of<"judged">): CommandResult {
@@ -91,10 +97,14 @@ function showExhausted({ basis, caseId, round, scope, conclusion, reason, forgeS
   return failReview("MAX_ROUNDS_REACHED", reason, 3, { caseId, round, scope, verdict: "BLOCK", findings, ...risk.data, forgeStatus }, [summary, ...risk.lines, formatFindingsForDisplay(findings)]);
 }
 
-function showArbitrated({ basis, caseId, round, scope, conclusion, arbitration }: Of<"arbitrated">): CommandResult {
+function showArbitrated({ basis, caseId, round, scope, conclusion, arbitration, unverifiedPriorNoteCount }: Of<"arbitrated">): CommandResult {
   const { oracleCaseId, rulings, message, outcome, exitCode, forgeStatus } = arbitration, { headSha } = basis, { findings, summary } = conclusion, risk = describeWarnings(basis), common = { caseId, round, scope, oracleCaseId, rulings, ...risk.data };
+  if (outcome === "pass_by_arbitration") {
+    const current = findings.filter((f) => f.severity !== "blocker"), notes = passNotes(current.length, unverifiedPriorNoteCount);
+    return ok({ ...common, verdict: "PASS", overruledByOracle: true, ...evidenceOf(basis), headSha, summary: message, ...(current.length ? { findings: current } : {}), ...notes.data, ...(forgeStatus ? { forgeStatus } : {}) },
+      `owlgate review: PASS (${shortSha(headSha)}, ${message})${risk.text}${notes.text}${arbitrationPublishNote(arbitration)}\n`, risk.warnings);
+  }
   const lines = [...risk.lines, formatFindingsForDisplay(findings)];
-  if (outcome === "pass_by_arbitration") return ok({ ...common, verdict: "PASS", overruledByOracle: true, ...evidenceOf(basis), headSha, summary: message, ...(forgeStatus ? { forgeStatus } : {}) }, `owlgate review: PASS (${shortSha(headSha)}, ${message})${risk.text}${arbitrationPublishNote(arbitration)}\n`, risk.warnings);
   if (outcome === "escalate_human") return failReview("ARBITRATION_ESCALATE_HUMAN", message, 3, common, [summary, ...lines]);
   const recovery = outcome === "error" ? "Check the arbitration result with `owlgate status`." : FIX_BLOCKERS;
   return ok({ ...common, verdict: "BLOCK", recovery, headSha, summary, findings, arbitrationOutcome: outcome, skipCommand: SKIP_ESCAPE_COMMAND },

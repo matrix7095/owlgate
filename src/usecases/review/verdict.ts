@@ -5,7 +5,7 @@ import { stepReviewLoop } from "../../kernel/review-loop.js";
 import { enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings } from "../../kernel/review-convergence.js";
 import { encodeRoundResult } from "../../kernel/round-outcome.js";
 import { enforceReviewerRubricSeverityCap } from "../../kernel/rubrics.js";
-import type { CaseRecord } from "../../ports/store.js";
+import type { CaseRecord, FindingRecord } from "../../ports/store.js";
 import { hasPlanReceipt, planStillHolds } from "../evidence/plan-approval.js";
 import { inspectPlanGate } from "../evidence/plan-gate.js";
 import { hasScopeMoved, readProjectScope, scopeBasis } from "../evidence/project-scope.js";
@@ -25,6 +25,7 @@ import { stopReviewer } from "./round.js";
 interface Judged {
   readonly basis: ReviewBasis; readonly caseId: string; readonly round: number; readonly scope: ReviewScope; readonly conclusion: ReviewerConclusion; readonly pick: ModelPick;
   readonly terminalHandle: string | null; readonly isReusedSession: boolean; readonly recoveredFrom: string | undefined; readonly hasDowngrades: boolean;
+  readonly unverifiedPriorNoteCount: number;
 }
 export type ReviewVerdict =
   | (Judged & { readonly kind: "judged"; readonly verdict: "pass" | "block"; readonly forgeStatus: ForgeStatusWriteSummary })
@@ -54,13 +55,24 @@ export async function settleVerdict(owned: OwnedReview, request: ReviewRequest, 
   const isPlanGone = !basis.proof && plan !== null && !planStillHolds(owned.desk, owned.store, plan, basis.headSha);
   if (!owned.settle({ ...(isPlanGone ? { planPath: null, planHash: null } : {}), status: verdict, lastReviewedSha: basis.headSha }, end)) return lost();
 
-  const judged: Judged = { basis, caseId, round, scope: work.scope, conclusion, pick, terminalHandle: recoveredFrom ? null : terminalHandle, isReusedSession: action.kind === "dispatch_reuse", recoveredFrom, hasDowngrades: weighed.downgraded.length > 0 };
+  const unverifiedPriorNoteCount = countUnverifiedPriorNotes(claim.priorFindings, conclusion);
+  const judged: Judged = { basis, caseId, round, scope: work.scope, conclusion, pick, terminalHandle: recoveredFrom ? null : terminalHandle, isReusedSession: action.kind === "dispatch_reuse", recoveredFrom, hasDowngrades: weighed.downgraded.length > 0, unverifiedPriorNoteCount };
   if (next.kind === "trigger_arbitration") return { ...judged, kind: "arbitrated", arbitration: await askArbiter(owned, session) };
   owned.desk.progress("Publishing review result");
   const forgeStatus = await owned.publish(verdict === "pass" ? "success" : "failure", withRiskPrefix(basis.risk, conclusion.summary), verdict === "pass" ? pick.crossFamily : undefined);
   await owned.badge(verdict === "human" ? "human" : "clear");
   await closeReviewer(owned, session);
   return next.kind === "escalate_human" ? { ...judged, kind: "exhausted", reason: next.reason, forgeStatus } : { ...judged, kind: "judged", verdict: verdict === "pass" ? "pass" : "block", forgeStatus };
+}
+
+function countUnverifiedPriorNotes(prior: readonly FindingRecord[], conclusion: ReviewerConclusion): number {
+  if (!prior.length) return 0;
+  const addressed = new Set(conclusion.resolved_prior_ids);
+  for (const finding of conclusion.findings) {
+    addressed.add(finding.id);
+    if (finding.prior_id) addressed.add(finding.prior_id);
+  }
+  return prior.filter((f) => f.status === "open" && f.severity !== "blocker" && !addressed.has(f.findingId)).length;
 }
 
 const closeReviewer = async ({ store, desk, caseId }: OwnedReview, { recoveredFrom, ownedDispatchIds }: Answered<ReviewerConclusion>): Promise<void> => {
