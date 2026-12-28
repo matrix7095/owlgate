@@ -64,7 +64,7 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     expect(gate.reason).toBe("policy_skip");
   });
 
-  it("only reads default-branch policy on head_reviewed, 1 merge-base spawn on packed-refs clone, and deduplicates clean-sync binary checks", () => {
+  it("checks ancestry once when the default has advanced on head_reviewed, 1 merge-base spawn on packed-refs clone, and deduplicates clean-sync binary checks", () => {
     if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "owlgate-git-spawns-")); tempDirs.push(dir);
     const originDir = join(dir, "origin.git"), cloneDir = join(dir, "clone"), binDir = join(dir, "bin"), logFile = join(dir, "git.log");
@@ -113,7 +113,8 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(cloneDir, ["checkout", "feat/work"]);
     const hit = record(() => evaluateLocalReviewGate({ repoRoot: cloneDir, event: "push", v1DbPath: dbPath, env }));
     expect(hit.result.reason).toBe("head_reviewed");
-    expect(hit.calls).toHaveLength(6);
+    expect(hit.calls).toHaveLength(7);
+    expect(hit.calls[6]).toBe(`merge-base --is-ancestor ${base0} ${base1}`);
     expect(hit.calls[0]).toContain("for-each-ref");
     expect(hit.calls[1]).toContain("ls-tree");
     expect(hit.calls[2]).toContain("diff");

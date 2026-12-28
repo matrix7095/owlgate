@@ -13,7 +13,7 @@ import { encodeRoundResult } from "../../kernel/round-outcome.js";
 import { delegationScope } from "../delegation/scope.js";
 import { syncAndResolveDelegation, syncPresenceMirror, type DelegationStatusView } from "../delegation/state.js";
 import { envOption, refuse, type Desk, type Refusal } from "../desk.js";
-import { resolveReviewBaseDetails } from "../evidence/base.js";
+import { resolveOracleRulesRef } from "../evidence/base.js";
 import { loadPolicyForRef } from "../evidence/policy-at-ref.js";
 import { hashPrompt, loadOracleRubrics, loadOracleTemplate } from "../prompts.js";
 import { makeCaseRecord, makeRoundRecord } from "../records.js";
@@ -74,7 +74,7 @@ const caseOf = ({ repo, branch, worktreePath }: Desk, caseId: string, planPath: 
 
 function askToChoose(desk: Desk, { path, timeoutMinutes }: DecideRequest, { question, context, options }: Question, choice: OracleChoice): Promise<HeldDecision | Refusal> {
   const { repoRoot, branch } = desk, caseId = `dec-${randomUUID().slice(0, 8)}`, headSha = attempt(() => resolveHeadSha(repoRoot), null);
-  const template = loadOracleTemplate(repoRoot, "decide"), ref = headSha && resolveReviewBaseDetails(repoRoot, headSha, undefined, branch).baseSha, trusted = ref ? loadPolicyForRef(repoRoot, ref, envOption(desk)) : null;
+  const template = loadOracleTemplate(repoRoot, "decide"), ref = headSha && resolveOracleRulesRef(repoRoot, headSha, branch), trusted = ref ? loadPolicyForRef(repoRoot, ref, envOption(desk)) : null;
   const rubrics = loadOracleRubrics(repoRoot, "decide", { policy: trusted?.ok ? trusted.policy : choice.policy, ref, round: 1, ...envOption(desk) });
   return runOracleRound(desk, {
     record: makeCaseRecord({ ...caseOf(desk, caseId, path), status: "running", baseSha: headSha }), pick: choice.pick, headSha, promptHash: hashPrompt(template, rubrics),

@@ -1,4 +1,5 @@
 import { resolveHeadSha } from "../../../adapters/git/index.js";
+import { parsePushUpdates } from "../../../kernel/git-output.js";
 import { findPushedReview } from "../../../usecases/push/after-push.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../../usecases/push/gate.js";
 import { readPushTargets, type PushTarget } from "../../../usecases/push/targets.js";
@@ -18,12 +19,15 @@ export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): Comma
   const { repoRoot } = root, targets = readPushTargets(repoRoot, ctx.stdinText, args.positionals[1]?.trim() || undefined);
   if (typeof targets === "string") return okOutput("check-push", { allowed: true, reason: targets });
 
+  // readPushTargets omits deletions, but their local tracking refs are stale evidence too.
+  const advertisedRefs = new Map(parsePushUpdates(ctx.stdinText ?? "").map(update => [update.remoteRef, update.remoteSha]));
   const lines = new Set<string>(), reminders: PushReminder[] = [];
   let shown: ReviewGateResult | undefined;
   const judged: JudgedTarget[] = [];
-  for (const { ref, ...target } of targets) {
-    const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...target });
-    judged.push({ target: { ...target, ...(ref ? { ref } : {}) }, gate });
+  for (const target of targets) {
+    const { ref } = target;
+    const gate = evaluateLocalReviewGate({ repoRoot, event: "push", advertisedRefs, ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...target });
+    judged.push({ target, gate });
     if (gate.notifyBody) lines.add(gate.notifyBody);
     // The result is about the first commit that needs a reminder, or else about the last one.
     if (reminders.length === 0) shown = gate;

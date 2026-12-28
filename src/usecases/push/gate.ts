@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
-import { collectRangeChangedFiles, getMergeBase, resolveDefaultBranch, resolveHeadSha, resolveRepoRoot, tryRunGit } from "../../adapters/git/index.js";
+import { collectRangeChangedFiles, getMergeBase, isCommitAncestor, resolveDefaultBranch, resolveHeadSha, resolveRepoRoot, tryRunGit } from "../../adapters/git/index.js";
 import { resolveV1StateDir } from "../../adapters/sqlite/paths.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { isObjectId } from "../../kernel/git-output.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation, type RiskAssessment } from "../../kernel/risk.js";
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
@@ -22,6 +23,8 @@ export interface ReviewGateInput {
   readonly repoRoot: string; readonly event: PolicyEvent; readonly v1DbPath?: string;
   /** The pushed commit, when it is not the checkout itself. */
   readonly targetHeadSha?: string; readonly targetBaseSha?: string; readonly targetBranch?: string;
+  /** Every destination advertised to pre-push, including deleted branches. */
+  readonly advertisedRefs?: ReadonlyMap<string, string>;
   readonly targetRemote?: string; readonly isNewRemoteRef?: boolean; readonly env?: NodeJS.ProcessEnv;
 }
 export interface ReviewGateResult extends Verdict { readonly elapsedMs: number }
@@ -91,13 +94,52 @@ function judgeBrokenPolicy(headSha: string, { kind, error, notice }: BrokenPolic
 }
 
 /** The newest review is about this very commit, and it passed or the owner skipped it. */
-function findHeadReview({ history, identity, worktreePath, headSha, plan }: Push): CaseRecord | null {
+function findHeadReview(push: Push): CaseRecord | null {
+  const { history, identity, worktreePath, headSha, plan } = push;
   const store = history.open(), reviews = { role: "reviewer", kind: "review" } as const;
   const latest = store && (store.findLatestCase({ ...reviews, repo: identity.repo, branch: identity.branch }) ?? store.findLatestCase({ ...reviews, worktreePath }));
   if (!store || latest?.lastReviewedSha !== headSha) return null;
-  const isGood = latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass" && isStillInScope(store, identity, latest);
+  const scope = readProjectScope(identity.repoRoot);
+  const isGood = latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass"
+    && judgedUnderScope(identity, store.getRound(latest.caseId, latest.round), scope) && coversPush(push, latest.baseSha, scope.sha);
   return isGood && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest)) ? latest : null;
 }
+
+/** A PASS at the tip can still omit commits between the remote tip and the reviewed base. */
+function coversPush({ input, repoRoot, headSha }: Push, base: string | null, originDefault: string | null): boolean {
+  const { targetBaseSha, targetRemote, advertisedRefs, isNewRemoteRef } = input;
+  const covered = (tip: string) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
+  if (targetBaseSha && covered(targetBaseSha)) return true;
+  if (advertisedRefs && coveredByOtherTip(advertisedRefs, targetBaseSha, covered)) return true;
+  const hasUpdate = !!targetBaseSha || isNewRemoteRef;
+  if (!hasUpdate && originDefault) return covered(originDefault);
+  if (hasUpdate && !advertisedRefs?.size) return false;
+  const remotes = tryRunGit(repoRoot, ["remote"]);
+  if (remotes === "") return !targetBaseSha && !targetRemote;
+  if (remotes === null) return false;
+  if (!base) return tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
+  return coveredByTrackingRef(repoRoot, input, remotes.split("\n"), base);
+}
+
+function coveredByTrackingRef(repoRoot: string, { targetRemote, advertisedRefs }: ReviewGateInput, names: string[], base: string): boolean {
+  const remote = targetRemote || (names.length === 1 ? names[0] : null);
+  if (!remote || !names.includes(remote)) return false;
+  // Only independent refs can supplement the advertised old tip. HEAD may alias the stale destination.
+  const prefix = `refs/remotes/${remote}/`;
+  const refs = tryRunGit(repoRoot, ["for-each-ref", "--contains", base, "--format=%(refname)%09%(symref)", prefix]);
+  return !!refs?.split("\n").some(row => {
+    const [name, symbolic] = row.split("\t");
+    return name?.startsWith(prefix) && !symbolic && name !== prefix + "HEAD" && !advertisedRefs?.has("refs/heads/" + name.slice(prefix.length));
+  });
+}
+
+function coveredByOtherTip(refs: ReadonlyMap<string, string>, current: string | undefined, covered: (tip: string) => boolean): boolean {
+  for (const [ref, tip] of refs) {
+    if (ref.startsWith("refs/heads/") && tip !== current && isObjectId(tip) && !/^0+$/.test(tip) && covered(tip)) return true;
+  }
+  return false;
+}
+
 function isReviewerPass(store: SqliteV1Store, c: CaseRecord): boolean {
   const outcome = decodeRoundOutcome(store.getRound(c.caseId, c.round)?.result);
   return outcome?.verdict === "PASS" && !outcome.skipped && !outcome.carriedForwardFrom;
