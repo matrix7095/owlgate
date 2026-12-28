@@ -104,12 +104,13 @@ function findHeadReview(push: Push): CaseRecord | null {
 
 /** A PASS at the tip can still omit commits between the remote tip and the reviewed base. */
 function coversPush({ input, repoRoot, headSha, identity }: Push, base: string | null, originDefault: string | null): boolean {
-  const { targetBaseSha, targetRemote, isNewRemoteRef } = input;
+  const { targetBaseSha, targetRemote } = input;
   const covered = (tip: string) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
-  if (targetBaseSha) return covered(targetBaseSha);
-  if (!isNewRemoteRef && originDefault) return true;
+  if (targetBaseSha && covered(targetBaseSha)) return true;
+  // A feature may have merged a default branch that is already on this remote.
+  if (originDefault && (!targetRemote || targetRemote === "origin")) return covered(originDefault);
   const remotes = tryRunGit(repoRoot, ["remote"]);
-  if (remotes === "") return true;
+  if (remotes === "") return !targetBaseSha;
   if (remotes === null) return false;
   if (!base) return tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
   const remote = targetRemote || (remotes.includes("\n") ? "origin" : remotes);

@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { afterEach, expect, it } from "vitest";
+import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { planProject, planText, verdict } from "../helpers/plan-project.js";
 
@@ -20,10 +21,12 @@ function unknownDefault(branch: string) {
   return p;
 }
 
-async function push(p: Project, old: string) {
+async function push(p: Project, old: string, started: string[] = []) {
   const ref = "refs/heads/" + p.git("branch", "--show-current"), head = p.git("rev-parse", "HEAD");
   const stdinText = `${ref} ${head} ${ref} ${old}\n`;
-  const result = await runCli(["check-push", "--stdin", "origin", "--json"], { ...p.ctx, stdinText });
+  const result = await runCli(["check-push", "--stdin", "origin", url, "--json"], {
+    ...p.ctx, stdinText, startAfterPush: ({ headSha }) => { started.push(headSha); },
+  });
   expect(result.exitCode).toBe(0);
   expect(result.output.data?.["allowed"]).toBe(true);
   return result.output.data;
@@ -81,6 +84,55 @@ it("uses a sole remote's symbolic HEAD even when a feature has its own tracking 
   expect(p.specs.at(-1)).toContain(base);
   expect(p.specs.at(-1)).toContain("one.ts");
   expect(p.specs.at(-1)).toContain("two.ts");
+});
+
+it("uses the fetched upstream default with no local default or symbolic HEAD", async () => {
+  const p = planProject(cleanup);
+  p.git("remote", "add", "origin", url);
+  p.git("remote", "rename", "origin", "upstream");
+  p.git("branch", "-d", "main");
+  p.commit({ "one.ts": "one" });
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  p.commit({ "two.ts": "two" });
+  p.commit({ "three.ts": "three" });
+  expect(await p.run(["review"])).toMatchObject({ ...reviewed, data: { scope: { fileCount: 2 } } });
+  expect(p.specs.at(-1)).toContain("two.ts");
+  expect(p.specs.at(-1)).toContain("three.ts");
+});
+
+it("checks coverage without stdin both in the CLI and in the plugin", async () => {
+  const p = planProject(cleanup);
+  p.git("remote", "add", "origin", url);
+  p.git("switch", "-q", "main");
+  const middle = p.commit({ "two.ts": "two" });
+  p.commit({ "three.ts": "three" });
+  const notifications: string[] = [];
+  const hook = () => evaluateToolBeforeHook({ command: "git push origin main" }, {
+    repoRoot: p.root, v1DbPath: p.ctx.v1DbPath, onNotify: (_title, body) => notifications.push(body),
+  });
+  expect(await p.run(["review", "--base", middle])).toMatchObject(reviewed);
+  expect((await p.run(["check-push"])).data).toMatchObject({ reason: "unreviewed_head" });
+  expect(hook()).toBeUndefined();
+  expect(notifications).toHaveLength(1);
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  expect((await p.run(["check-push"])).data).toMatchObject({ reason: "head_reviewed" });
+  expect(hook()).toBeUndefined();
+  expect(notifications).toHaveLength(1);
+});
+
+it("publishes a complete feature review after merging the fetched main", async () => {
+  const p = planProject(cleanup), started: string[] = [];
+  p.git("remote", "add", "origin", url);
+  const old = p.commit({ "one.ts": "one" });
+  p.main({ "upstream.ts": "upstream" });
+  p.git("merge", "-q", "--no-edit", "origin/main");
+  const head = p.commit({ "two.ts": "two" });
+  expect(await p.run(["review", "--base", "HEAD~1"])).toMatchObject(reviewed);
+  expect(await push(p, old, started)).toMatchObject({ reason: "unreviewed_head" });
+  expect(started).toEqual([]);
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  expect(await push(p, old, started)).toMatchObject({ reason: "head_reviewed" });
+  expect(started).toEqual([head]);
 });
 
 it("keeps Oracle plan and decide rules on the parent when the review base is unknown", async () => {

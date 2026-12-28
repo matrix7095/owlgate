@@ -1,4 +1,5 @@
 import { getMergeBase, resolveCurrentBranch, resolveDefaultBranchAndTarget, tryRunGit } from "../../adapters/git/index.js";
+import { readRefs } from "../../adapters/git/run.js";
 
 export interface ResolvedReviewBase { readonly baseSha: string | null; readonly usedRollingParentFallback: boolean }
 
@@ -28,7 +29,7 @@ function resolveBase(repoRoot: string, headSha: string, explicitBase: string | u
       // A feature's own tracking branch proves nothing about the intended default.
       if (remotes.includes("\n") || remotes === "origin") return use(null);
       const prefix = `refs/remotes/${remotes}/`;
-      const target = tryRunGit(repoRoot, ["symbolic-ref", "-q", prefix + "HEAD"]) ?? (!fallback ? prefix + defaultBranch : null);
+      const target = remoteDefault(repoRoot, prefix);
       if (!target?.startsWith(prefix)) return use(null);
       const remoteBase = mergeBase(target);
       if (remoteBase !== headSha || target !== prefix + branch) return use(remoteBase);
@@ -39,4 +40,13 @@ function resolveBase(repoRoot: string, headSha: string, explicitBase: string | u
   }
   const parent = tryRunGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]);
   return parent ? { baseSha: parent, usedRollingParentFallback: true } : use(null);
+}
+
+function remoteDefault(repoRoot: string, prefix: string): string | null {
+  const names = [prefix + "main", prefix + "master"];
+  const refs = readRefs(repoRoot, [prefix + "HEAD", ...names]);
+  const head = refs?.get(prefix + "HEAD");
+  if (head) return head.target;
+  const candidates = names.filter(name => refs?.get(name)?.target === "");
+  return candidates.length === 1 ? candidates[0]! : null;
 }
