@@ -41,10 +41,12 @@ const isPlan = (c: CaseRecord): boolean => c.role === "oracle" && c.kind === "pl
 export function actionableReportCases(cases: readonly CaseRecord[], rounds: ReadonlyMap<string, RoundRecord>, recoveredReviewIds: ReadonlySet<string>): readonly CaseRecord[] {
   const key = (c: CaseRecord, ref: string) => JSON.stringify([c.repo, c.worktreePath, ref]);
   const answered = new Set(cases.flatMap((c) => {
-    if (!isPlan(c) || c.status !== "approve") return [];
+    if (!isPlan(c) || (c.status !== "approve" && c.status !== "decided")) return [];
     const round = rounds.get(c.caseId), outcome = decodeRoundOutcome(round?.result);
-    return round?.endedAt && outcome?.effectiveResult === "APPROVE" && outcome.planHash && outcome.planHash === c.planHash
-      ? outcome.answeredPlanQuestions.map((ref) => key(c, ref)) : [];
+    if (!round?.endedAt || !outcome?.planHash || outcome.planHash !== c.planHash) return [];
+    const settled = c.status === "approve" ? outcome.effectiveResult === "APPROVE"
+      : outcome.result === "NO_CHANGE" && outcome.effectiveResult === "NO_CHANGE" && outcome.projectSource && outcome.summary && outcome.revisitWhen;
+    return settled ? outcome.answeredPlanQuestions.map((ref) => key(c, ref)) : [];
   }));
   return cases.filter((c) => {
     if (c.status !== "human") return true;
