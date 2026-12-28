@@ -24,13 +24,20 @@ export function catalogWarnings(reply: V1ModelsListResponse | null | undefined):
   return { warnings, error: warnings.length > 0 ? warnings.join("; ") : null };
 }
 
+function knownQuotas(hostId: string) {
+  const cached = quotasCache.get(hostId);
+  if (!cached) return null;
+  const fresh = isFresh(cached.fetchedAt, QUOTAS_TTL_MS);
+  return { fresh, value: { ...cached, agents: fresh ? cached.agents : [], installedAgents: cached.installedAgents ?? [] } };
+}
+
 /** Shows what is known of a host at once. */
 export function showKnownData(hostId: string, isNewHost: boolean): { readonly hasModels: boolean; readonly hasDiagnostics: boolean } {
-  const models = modelsCache.get(hostId), guidance = guidanceCache.get(hostId), quotas = quotasCache.get(hostId), diagnostics = diagnosticsCache.get(hostId), known = { hostId, loading: false };
+  const models = modelsCache.get(hostId), guidance = guidanceCache.get(hostId), quotas = knownQuotas(hostId), diagnostics = diagnosticsCache.get(hostId), known = { hostId, loading: false };
   const isMissing = (shown: { readonly hostId: string | null }) => isNewHost || shown.hostId !== hostId;
   if (models && isMissing(read(modelsAtom))) set(modelsAtom, { ...models, ...known });
   if (guidance && isMissing(read(guidanceAtom))) showGuidance({ ...known, status: guidance.status, error: null });
-  if (quotas && isMissing(read(quotasAtom))) set(quotasAtom, { ...quotas, installedAgents: quotas.installedAgents ?? [], ...known, error: null });
+  if (quotas && isMissing(read(quotasAtom))) set(quotasAtom, { ...quotas.value, ...known, error: null });
   if (isNewHost) {
     set(diagnosticsAtom, { ...NO_DIAGNOSTICS, ...diagnostics, hostId });
     if (!models) set(modelsAtom, NO_MODELS);
@@ -99,27 +106,35 @@ export function showCachedCatalog(hostId: string, reply: V1ModelsListResponse | 
   set(modelsAtom, { hostId, loading: false, ...catalog });
 }
 
+function installedNames(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.flatMap((agent) => (typeof agent === "string" && agent.trim() ? [agent.trim().toLowerCase()] : [])) : [];
+}
+
 export async function loadQuotas(force = false): Promise<void> {
-  const hostId = curHost(), cached = quotasCache.get(hostId), shown = read(quotasAtom), known = { agents: cached?.agents ?? [], installedAgents: cached?.installedAgents ?? [], fetchedAt: cached?.fetchedAt ?? null };
-  if (!force && cached && isFresh(cached.fetchedAt, QUOTAS_TTL_MS)) {
-    set(quotasAtom, { hostId, loading: false, ...known, error: null });
+  const hostId = curHost(), cached = knownQuotas(hostId), shown = read(quotasAtom);
+  if (!force && cached?.fresh) {
+    set(quotasAtom, { ...cached.value, hostId, loading: false, error: null });
     return;
   }
-  const id = sequences.quotas.next(), isWanted = () => sequences.quotas.isNewest(id) && curHost() === hostId, failed = () => m.quota_unavailable({}, { locale: curLocale() }), before = shown.hostId === hostId ? shown : known;
-  set(quotasAtom, { ...before, hostId, loading: true, error: null });
+  const id = sequences.quotas.next(), isWanted = () => sequences.quotas.isNewest(id) && curHost() === hostId;
+  const known = cached?.value ?? NO_QUOTAS, previous = shown.hostId === hostId ? shown.installedAgents : known.installedAgents;
+  const before = { ...known, hostId, installedAgents: previous };
+  const failed = (error: string, installedAgents = previous) => set(quotasAtom, { ...before, agents: [], installedAgents, loading: false, error });
+  set(quotasAtom, { ...before, loading: true, error: null });
   try {
-    const reply = await plugin.request<V1QuotasListResponse>("v1.quotas.list", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: TIMEOUT_MS }), fetchedAt = Date.now();
+    const reply = await plugin.request<V1QuotasListResponse>("v1.quotas.list", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: TIMEOUT_MS });
     if (!isWanted()) return;
-    if (!reply?.ok) {
-      set(quotasAtom, { ...before, hostId, loading: false, fetchedAt, error: reply?.error ?? failed() });
+    const installedAgents = installedNames(reply?.installedAgents);
+    const fetchedAt = reply?.cached ? Date.parse(reply.fetchedAt ?? "") : Date.now();
+    if (!reply?.ok || !isFresh(fetchedAt, QUOTAS_TTL_MS)) {
+      failed(reply?.error ?? m.quota_unavailable({}, { locale: curLocale() }), installedAgents.length ? installedAgents : previous);
       return;
     }
-    const installed: readonly unknown[] = Array.isArray(reply.installedAgents) ? reply.installedAgents : [];
-    const quotas = { agents: Array.isArray(reply.agents) ? reply.agents : [], installedAgents: installed.flatMap((agent) => (typeof agent === "string" && agent.trim() ? [agent.trim().toLowerCase()] : [])), fetchedAt };
+    const quotas = { agents: Array.isArray(reply.agents) ? reply.agents : [], installedAgents, fetchedAt };
     quotasCache.set(hostId, quotas);
     set(quotasAtom, { hostId, loading: false, ...quotas, error: null });
   } catch (err) {
-    if (isWanted()) set(quotasAtom, { ...read(quotasAtom), hostId, loading: false, error: messageOf(err, failed()) });
+    if (isWanted()) failed(messageOf(err, m.quota_unavailable({}, { locale: curLocale() })));
   }
 }
 
