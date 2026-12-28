@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.10
+
+### Patch Changes
+
+- 221f9d7: Keep unresolved blockers visible as leads during a fresh full review after a verified rebase or interrupted follow-up. Count valid blocked rounds and decided arbitrations toward the existing limits.
+
 ## 5.4.9
 
 ### Patch Changes
