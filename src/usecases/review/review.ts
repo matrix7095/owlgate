@@ -23,7 +23,7 @@ export async function review(desk: ReviewDesk, request: ReviewRequest): Promise<
   if (!desk.canDispatch) return refuseReview("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG);
   const waiting = await pendingQuestion(desk, request, basis);
   if (waiting) return waiting;
-  const forge = await desk.forge(), plan = findApprovedPlan(desk, basis), claim = await claimReview(desk, basis, plan);
+  const forge = await desk.forge(), plan = findApprovedPlan(desk, basis), claim = await claimReview(desk, basis, plan, request);
   if ("kind" in claim) return claim;
   const owned = new OwnedReview(desk, basis, claim, forge);
   try {

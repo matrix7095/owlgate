@@ -8,13 +8,15 @@ import { countDecidedArbitrations, makeCaseRecord } from "../records.js";
 import { closeCaseTerminals } from "../worker/release.js";
 import { isWorkerHandleAlive } from "../worker/terminal.js";
 import { ReviewTiming } from "../worker/timing.js";
-import { policyInput, type ReviewBasis, type ReviewDesk } from "./basis.js";
+import { policyInput, type ReviewBasis, type ReviewDesk, type ReviewRequest } from "./basis.js";
+import { priorBlocks, type BlockSequence } from "./continuity.js";
 import { newReviewId } from "./instant.js";
 import { refuseReview, type ReviewRefusal } from "./refusal.js";
 import { shortSha } from "./reuse.js";
 
 /** Picks a reviewer and waits until that agent has a free slot. Then this process owns the round. */
 export interface ReviewClaim {
+  readonly sequence: BlockSequence | null;
   readonly record: CaseRecord; readonly step: ReviewLoopStep; readonly loop: ReviewLoopConfig; readonly choice: ReviewerChoice; readonly authorFamily: string | null;
   /** The round before this one in the same case. */
   readonly lastRound: RoundRecord | null; readonly priorFindings: readonly FindingRecord[];
@@ -29,8 +31,9 @@ export const isUnsettled = (f: FindingRecord): boolean => f.status === "open" ||
 /** Rounds that started before this time no longer count as running. */
 export const freshSince = ({ timeoutMinutes }: ReviewBasis): string => new Date(Date.now() - timeoutMinutes * 60_000 - DEFAULT_WORKER_LIVENESS_MARGIN_MS).toISOString();
 
-export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: ApprovedPlan): Promise<ReviewClaim | ReviewRefusal> {
+export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: ApprovedPlan, request: ReviewRequest): Promise<ReviewClaim | ReviewRefusal> {
   const { rework, config, headSha, observed } = basis, caseId = rework?.caseId ?? newReviewId(), store = desk.ledger.openForWork();
+  const sequence = plan ? null : priorBlocks(desk, basis, request);
   const pool = await findReviewers(desk, basis, caseId);
   let choice = await pool.choose();
   if (choice.action !== "review") return refuseReview("NO_AVAILABLE_MODEL", choice.reason, 4, { role: choice.action === "no_model" ? choice.role : "reviewer" });
@@ -42,12 +45,12 @@ export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: Ap
   for (;;) {
     const { agent, model } = choice.pick;
     if (full && Date.now() >= deadlineMs) return refuseReview("REVIEW_TIMEOUT", `Timed out waiting for ${agent} concurrency slot (${full.activeCount}/${full.limit} active across worktrees).`, 10, { caseId, agent });
-    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice }), step = stepReviewLoop(state, { type: "start_round", headSha, reviewerAlive: isReviewerAlive, totalTokens: null, selectedAgent: agent, selectedModel: model }, loop);
+    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }), step = stepReviewLoop(state, { type: "start_round", headSha, reviewerAlive: isReviewerAlive, totalTokens: null, selectedAgent: agent, selectedModel: model }, loop);
     const record = recordOf(desk, basis, caseId, step.nextState.round, plan);
     const slot = store.tryBeginRunningCaseWithSlot(record, { agent, maxConcurrentPerAgent: config.max_concurrent_per_agent, freshCutoffIso: freshSince(basis), observed });
     if (slot.acquired) {
       timing.enter();
-      return { record, step, loop, choice, authorFamily: pool.authorFamily, lastRound, priorFindings, timing, deadlineMs, hasWaited: full !== null };
+      return { sequence, record, step, loop, choice, authorFamily: pool.authorFamily, lastRound, priorFindings, timing, deadlineMs, hasWaited: full !== null };
     }
     if (slot.changedCaseId) return refuseReview("REVIEW_CHANGED", "Review state changed while waiting. Inspect the latest case before retrying.", 2, { caseId: slot.changedCaseId });
     if (slot.busyCaseId) return refuseReview("REVIEW_IN_PROGRESS", "A review is already running in this worktree.", 2, { caseId: slot.busyCaseId });
@@ -86,15 +89,15 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
   return { choose, authorFamily, lastRound, isReviewerAlive };
 }
 
-function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, choice: { pick } }: Pick<ReviewClaim, "lastRound" | "priorFindings" | "choice">): ReviewState {
+function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, sequence, choice: { pick } }: Pick<ReviewClaim, "sequence" | "lastRound" | "priorFindings" | "choice">): ReviewState {
   const { repo, branch, worktreePath } = desk, terminalHandle = lastRound?.terminalHandle;
   return {
-    caseId, repo, branch, worktreePath, round: rework?.round ?? 0, lastReviewedSha: rework?.lastReviewedSha ?? null, lastVerdict: rework ? "BLOCK" : null,
+    caseId, repo, branch, worktreePath, round: rework?.round ?? sequence?.round ?? 0, lastReviewedSha: rework?.lastReviewedSha ?? null, lastVerdict: rework ? "BLOCK" : null,
     openFindings: priorFindings.filter(isUnsettled).map(({ findingId: id, severity, file, line, claim, status }) => ({ id, severity, file, line, claim, status })),
     reviewer: lastRound && terminalHandle ? {
       agent: lastRound.agent ?? pick.agent, model: lastRound.model ?? pick.model, family: lastRound.family ?? pick.family, terminalHandle, sessionId: lastRound.sessionId, dispatchId: lastRound.orcaDispatchId,
     } : null,
-    arbitrations: rework ? countDecidedArbitrations(desk.ledger.open(), repo, rework.caseId) : 0,
+    arbitrations: rework ? countDecidedArbitrations(desk.ledger.open(), repo, rework.caseId) : sequence?.arbitrations ?? 0,
   };
 }
 

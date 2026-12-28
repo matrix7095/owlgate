@@ -24,9 +24,9 @@ export type Assignment = ReturnType<typeof prepareAssignment>;
 export function prepareAssignment(desk: Desk, request: ReviewRequest, basis: ReviewBasis, claim: ReviewClaim, plan: CaseRecord | null) {
   const { round } = claim.record, reading = chooseReading(desk, request, basis), { since, isIncremental } = reading;
   const kind = reviewDiffMode({ round, lastReviewedSha: since, incrementalScope: isIncremental }), scope = describeReading(request, basis, reading, kind);
-  const { docs, rubrics } = applyRubrics(desk, basis, reading, round), template = loadReviewerPromptTemplate(desk.repoRoot, basis.scope), prior = readPriorKnowledge(desk, basis, claim);
+  const { docs, rubrics } = applyRubrics(desk, basis, reading, claim.sequence ? 1 : round), template = loadReviewerPromptTemplate(desk.repoRoot, basis.scope), prior = readPriorKnowledge(desk, basis, claim);
   const { latest } = basis, replaced = kind === "full" && latest && isSamePass(desk, basis, latest, claim.record.planHash) ? latest : null;
-  const earlierFindings = readEarlierFindings(desk, basis, replaced ?? (latest?.status === "block" && !basis.isCurrent ? latest : null));
+  const earlierFindings = readEarlierFindings(desk, basis, claim.sequence?.source ?? replaced ?? (latest?.status === "block" && !basis.isCurrent ? latest : null), Boolean(claim.sequence));
   const approvedPlanPath = plan && resolveApprovedPlanPath(desk.stateDir, plan), watchpoints = findWatchpoints(desk.ledger.open(), plan), { warningMatches } = basis.risk;
   const render = (conclusionPath: string, retryErrors?: readonly string[], caseId = claim.record.caseId) => buildReviewerSpec({
     template, caseId, round, baseSha: basis.baseSha, headSha: basis.headSha, lastReviewedSha: since, ...(isIncremental ? { incrementalScope: true } : {}), changedFiles: basis.changedPaths,

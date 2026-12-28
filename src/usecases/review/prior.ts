@@ -66,9 +66,11 @@ function isComparable(desk: Desk, { baseSha, hasExplicitBase, scope }: ReviewBas
 }
 
 /** Findings of a review that this full review replaces. They are shown as leads and bind nobody. */
-export function readEarlierFindings(desk: Desk, basis: ReviewBasis, source: CaseRecord | null) {
+export function readEarlierFindings(desk: Desk, basis: ReviewBasis, source: CaseRecord | null, blockersOnly = false) {
   const { repoRoot } = desk, changed = new Set(basis.changedPaths.map(normalizeRepoPath).filter(Boolean));
   if (!source) return [];
-  return desk.ledger.open().listFindings(source.caseId).filter((f) => f.status !== "overruled" && f.file && changed.has(findingPath(repoRoot, f.file) ?? "")).slice(0, MAX_EARLIER)
+  return desk.ledger.open().listFindings(source.caseId).filter((f) => blockersOnly
+    ? f.severity === "blocker" && (f.status === "open" || f.status === "upheld")
+    : f.status !== "overruled" && f.file && changed.has(findingPath(repoRoot, f.file) ?? "")).slice(0, MAX_EARLIER)
     .map((f) => ({ source: source.caseId, id: f.findingId, severity: f.severity, status: f.status, file: f.file, line: f.line, claim: f.claim.slice(0, 300) }));
 }
