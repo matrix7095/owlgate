@@ -50,13 +50,17 @@ rules:
     then: { action: human }
   - when: { paths: ["**/*.md", "docs/**"], only: true }
     then: { action: skip }
-  - when: { lines_changed: "< 20", event: push }
+  - when: { risk: L0, lines_changed: "< 20" }
     then: { action: review, effort: medium }
   - default:
     then: { action: review }
 ```
 
 Test any edit immediately with `owlgate policy test`.
+
+Keep `risk: L0` in a rule that lowers the effort. Without it, a small change to a high-risk path such as `auth/**` would get the lower effort too, because the path alone adds a warning to the review and does not trigger the `human` rule.
+
+A rule can also match an `event`. `owlgate review` always evaluates the rules as `manual`, so a rule with `event: push`, `pr_create` or `pr_merge` never picks its reviewer or effort. Such a rule only matters for reminders, where `action: skip` can silence one. `push` covers the push reminder and the plan and review reminders at the start of a turn. `pr_create` and `pr_merge` cover the reminders that the Orca plugin shows before those commands. See which rule wins with `owlgate policy test --event <event>`.
 
 ## Deterministic L2 Guardrails (`policy/l2-rules.yaml`)
 
