@@ -278,6 +278,7 @@ For remote repositories the report checks the host and full path of live checkou
 | --- | --- | --- |
 | How many reviews passed on the first round? | `quality.firstPassCount / quality.reviewedCases` | Only cases with a qualifying review round count. |
 | How many decisions were delegated? | Length of `delegationDecisions` | Decisions recorded in the window, not hours saved. |
+| How many unchanged plans did the owner confirm? | Length of `planConfirmations` | Each confirmation counts when OwlGate records it. This does not measure interruptions or time spent. |
 | Which cases still need a person? | Length of `humanNeeded` and `totalCases` | Current human status among cases updated in the window. This misses earlier interventions that have since been resolved. |
 | How often was a plan available? | `reviews.withApprovedPlan` and `reviews.total` | Approved plan evidence at review time. Inspect `reviews.unconfirmed` for missing evidence. |
 

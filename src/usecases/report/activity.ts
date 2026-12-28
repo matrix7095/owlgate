@@ -14,8 +14,19 @@ const isPassedOn = ({ outcome }: Run): boolean => Boolean(outcome?.skipped || ou
 const count = <T>(list: readonly T[], isCounted: (item: T) => unknown): number => list.filter(isCounted).length;
 
 export function summarizeActivity(rows: readonly ActivityRow[], usageRequested: boolean, home?: string) {
-  const runs = rows.map((row): Run => ({ ...row, outcome: decodeRoundOutcome(row.round.result) }))
-    .filter((r) => !(r.kind === "plan" && r.outcome?.confirmed));
+  const runs: Run[] = [];
+  const planConfirmations: { caseId: string; round: number; confirmedFrom: string; startedAt: string }[] = [];
+  for (const row of rows) {
+    const outcome = decodeRoundOutcome(row.round.result);
+    if (row.kind === "plan" && outcome?.confirmed) {
+      const { caseId, round, startedAt } = row.round;
+      if (row.role === "oracle" && outcome.effectiveResult === "APPROVE" && outcome.confirmedFrom === `${caseId}/r${round - 1}`) {
+        planConfirmations.push({ caseId, round, confirmedFrom: outcome.confirmedFrom, startedAt });
+      }
+    } else {
+      runs.push({ ...row, outcome });
+    }
+  }
   const reviews = runs.filter(isReviewer), skipped = reviews.filter((r) => r.outcome?.skipped), judged = reviews.filter((r) => !isPassedOn(r));
   const worked = runs.filter((r) => r.round.agent && !r.outcome?.recoveredFrom && !(isReviewer(r) && isPassedOn(r))), dispatched = worked.filter(isReviewer), timings = phaseSummary();
   for (const { outcome } of judged) timings.add(outcome?.timingMs);
@@ -27,7 +38,7 @@ export function summarizeActivity(rows: readonly ActivityRow[], usageRequested: 
   // A recovered BLOCK can have later rounds, so use the full activity window.
   const recoveredReviewIds = new Set(judged.flatMap(({ kind, round, outcome }) =>
     kind === "review" && round.endedAt && outcome?.verdict && outcome.recoveredFrom ? [outcome.recoveredFrom] : []));
-  return { activity, recoveredReviewIds, usage: usageRequested ? estimateUsage(worked, home) : null };
+  return { activity, planConfirmations, recoveredReviewIds, usage: usageRequested ? estimateUsage(worked, home) : null };
 }
 
 const isSessionReused = ({ round: r, prevSession, prevTerminal }: Run): boolean => (r.sessionId && prevSession ? r.sessionId === prevSession : Boolean(r.terminalHandle) && r.terminalHandle === prevTerminal);

@@ -278,6 +278,7 @@ owlgate report --project --days 30 --json
 | --- | --- | --- |
 | 有多少审查首轮通过？ | `quality.firstPassCount / quality.reviewedCases` | 仅统计有有效审查轮次的记录。 |
 | 有多少次托管决定？ | `delegationDecisions` 的条数 | 统计窗口内记录的决定。无法据此推算节省的工时。 |
+| 负责人确认了多少次原案？ | `planConfirmations` 的条数 | 按 OwlGate 记录确认的时间计数。无法据此推算打断次数或耗时。 |
 | 哪些记录仍需人工？ | `humanNeeded` 的条数和 `totalCases` | 近期更新记录中当前需要人工的数量。之前介入、后来解决的记录不在其中。 |
 | 有多少审查附有方案？ | `reviews.withApprovedPlan` 和 `reviews.total` | 按审查开始时的批准证据统计。证据缺失见 `reviews.unconfirmed`。 |
 
