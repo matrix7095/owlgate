@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.4
+
+### Patch Changes
+
+- 50f7805: Agent Setup now keeps the reminder switch and status visible while hiding the list when all agents are ready. It opens when setup needs attention, puts affected agents first and groups notices about externally managed skills.
+
 ## 5.4.3
 
 ### Patch Changes
