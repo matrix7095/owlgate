@@ -4,7 +4,8 @@ import { isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
 import { expandLeadingTilde } from "../../adapters/fs/path.js";
 import { resolveCurrentBranch, resolveRepoRoot } from "../../adapters/git/index.js";
-import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
+import { findForcePushTargets, matchGatedShellCommands } from "../../kernel/hook-match.js";
+import type { PolicyEvent } from "../../kernel/policy.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../usecases/push/gate.js";
 import { type GateNoticeItem } from "../../usecases/push/notices.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
@@ -20,9 +21,11 @@ function targetFolder(dirs: readonly string[], cwd: string | null): string | nul
 }
 
 /** The checkout that a command pushes, or the caller's own when the command does not lead to another one. */
-function pushedCheckout(dirs: readonly string[] | undefined, cwd: string): string {
-  const target = dirs ? targetFolder(dirs, cwd) : null;
-  try { return target ? resolveRepoRoot(target) : cwd; } catch { return cwd; }
+function pushedCheckout(dirs: readonly string[], cwd: string): string {
+  for (const folder of [targetFolder(dirs, cwd), cwd]) {
+    try { if (folder) return resolveRepoRoot(folder); } catch { /* Not in a checkout. */ }
+  }
+  return cwd;
 }
 
 /** Red line, separate from review reminders: an agent never force-pushes main/master. */
@@ -180,6 +183,16 @@ function extractRepoPathFromEvent(event: OrcaToolBeforeEvent, options?: ToolBefo
   return null;
 }
 
+/** Tells the owner what the review record says about the commit checked out there. */
+function remindAboutCheckout(repoRoot: string, event: PolicyEvent, options?: ToolBeforeHookOptions): void {
+  const gate = evaluateLocalReviewGate({ repoRoot, event, ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}) });
+  const locale = options?.locale ?? DEFAULT_LOCALE, localized = formatGateNotification(gate, locale);
+  if (gate.decision === "deny") {
+    const body = formatReviewReminder(gate, locale);
+    options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }), localized && gate.reason !== "policy_config_error" ? `${body}\n${localized.body}` : body);
+  } else if (localized) options?.onNotify?.(localized.title, localized.body);
+}
+
 export function evaluateToolBeforeHook(
   event: OrcaToolBeforeEvent,
   options?: ToolBeforeHookOptions,
@@ -193,21 +206,14 @@ export function evaluateToolBeforeHook(
           : "";
     if (!cmdText) return undefined;
     const repoRoot = extractRepoPathFromEvent(event, options);
-    const matched = matchGatedShellCommand(cmdText);
-    if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
-    if (repoRoot && matched) {
-      const gate = evaluateLocalReviewGate({
-        repoRoot: pushedCheckout(matched.dirs, repoRoot),
-        event: matched.event,
-        ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}),
-      });
-      const locale = options?.locale ?? DEFAULT_LOCALE;
-      const localized = formatGateNotification(gate, locale);
-      if (gate.decision === "deny") {
-        const body = formatReviewReminder(gate, locale);
-        options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }),
-          localized && gate.reason !== "policy_config_error" ? `${body}\n${localized.body}` : body);
-      } else if (localized) options?.onNotify?.(localized.title, localized.body);
+    const matched = matchGatedShellCommands(cmdText);
+    if (matched.length > 0 && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
+    if (!repoRoot) return undefined;
+    const checked = new Set<string>();
+    for (const { event: policyEvent, dirs } of matched) {
+      const checkout = pushedCheckout(dirs, repoRoot);
+      if (!checked.has(checkout)) remindAboutCheckout(checkout, policyEvent, options);
+      checked.add(checkout);
     }
     return undefined;
   } catch {

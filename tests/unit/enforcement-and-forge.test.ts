@@ -16,7 +16,7 @@ import { installPrePushHook } from "../../src/adapters/git/index.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/usecases/push/gate.js";
-import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
+import { matchGatedShellCommands } from "../../src/kernel/hook-match.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
 import { CLI_ARGS } from "../helpers/bundles.js";
@@ -43,18 +43,18 @@ const LOCAL_GATE_BUDGET_MS = process.platform === "win32" ? 1000 : 500;
 
 describe("Phase 4: Hook command matcher & local review gate (<500ms, <1000ms on Windows, zero network)", () => {
   it("matches git push, gh pr create, gh pr merge and ignores git status / echo git push", () => {
-    expect(matchGatedShellCommand("git push")?.event).toBe("push");
-    expect(matchGatedShellCommand("git push --force origin x")?.event).toBe("push");
-    expect(matchGatedShellCommand("git -C /tmp/repo push origin main")?.event).toBe("push");
-    expect(matchGatedShellCommand("gh pr create")?.event).toBe("pr_create");
-    expect(matchGatedShellCommand("gh pr merge 12 --squash")?.event).toBe("pr_merge");
-    expect(matchGatedShellCommand("cd /repo && git push origin feat")?.event).toBe("push");
+    expect(matchGatedShellCommands("git push")[0]?.event).toBe("push");
+    expect(matchGatedShellCommands("git push --force origin x")[0]?.event).toBe("push");
+    expect(matchGatedShellCommands("git -C /tmp/repo push origin main")[0]?.event).toBe("push");
+    expect(matchGatedShellCommands("gh pr create")[0]?.event).toBe("pr_create");
+    expect(matchGatedShellCommands("gh pr merge 12 --squash")[0]?.event).toBe("pr_merge");
+    expect(matchGatedShellCommands("cd /repo && git push origin feat")[0]?.event).toBe("push");
 
-    expect(matchGatedShellCommand("git status")).toBeNull();
-    expect(matchGatedShellCommand("echo git push")).toBeNull();
-    expect(matchGatedShellCommand('echo "gh pr create"')).toBeNull();
-    expect(matchGatedShellCommand("# git push origin main")).toBeNull();
-    expect(matchGatedShellCommand("rg 'git push' src/")).toBeNull();
+    expect(matchGatedShellCommands("git status")).toEqual([]);
+    expect(matchGatedShellCommands("echo git push")).toEqual([]);
+    expect(matchGatedShellCommands('echo "gh pr create"')).toEqual([]);
+    expect(matchGatedShellCommands("# git push origin main")).toEqual([]);
+    expect(matchGatedShellCommands("rg 'git push' src/")).toEqual([]);
   });
 
   it("reminds on HEAD pass/change without blocking, invalid config pass+notify, zero network, and local gate latency budget", () => {

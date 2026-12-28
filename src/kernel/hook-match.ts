@@ -2,8 +2,8 @@ import type { PolicyEvent } from "./policy.js";
 
 export interface HookCommandMatch {
   readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge";
-  /** The directory changes before the command, applied in order to the caller's directory. Absent when there are none. */
-  readonly dirs?: readonly string[];
+  /** The directory changes before the command, applied in order to the caller's directory. */
+  readonly dirs: readonly string[];
 }
 
 const DOUBLE_QUOTE_ESCAPES = /["\\$`\n]/;
@@ -187,7 +187,7 @@ function simpleCommands(script: string, inherited: readonly string[] = []): Simp
   return out;
 }
 
-function matchTokens(tokens: readonly string[]): HookCommandMatch | null {
+function matchTokens(tokens: readonly string[]): Pick<HookCommandMatch, "event" | "matched"> | null {
   const cmd = basenameOf(tokens[0]!);
   if (cmd === "git" || cmd === "git.exe") {
     const i = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true);
@@ -203,12 +203,12 @@ function matchTokens(tokens: readonly string[]): HookCommandMatch | null {
   return null;
 }
 
-export function matchGatedShellCommand(command: string): HookCommandMatch | null {
-  for (const { tokens, dirs: cwd } of simpleCommands(command)) {
-    const hit = matchTokens(tokens), dirs = hit ? commandDirs(tokens, cwd) : [];
-    if (hit) return dirs.length > 0 ? { ...hit, dirs } : hit;
-  }
-  return null;
+/** Every push and pull request command of a shell line, in order. */
+export function matchGatedShellCommands(command: string): HookCommandMatch[] {
+  return simpleCommands(command).flatMap(({ tokens, dirs }) => {
+    const hit = matchTokens(tokens);
+    return hit ? [{ ...hit, dirs: commandDirs(tokens, dirs) }] : [];
+  });
 }
 
 /** Where a git command runs: the shell's directory changes, then git's own `-C` and `--git-dir`. */

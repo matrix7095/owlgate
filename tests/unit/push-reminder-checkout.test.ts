@@ -28,6 +28,7 @@ beforeAll(() => {
   mkdirSync(join(reviewed, "src"));
   git(reviewed, "worktree", "add", "-q", "-b", "feat/unreviewed", unreviewed, "main");
   commit(unreviewed, "unreviewed");
+  mkdirSync(join(unreviewed, "src"));
   sha7 = git(unreviewed, "rev-parse", "HEAD").slice(0, 7);
   const store = new SqliteV1Store(dbPath), now = new Date().toISOString();
   store.upsertCase({
@@ -49,6 +50,14 @@ it("reminds about the checkout that the command pushes", () => {
   }
   for (const flag of ["-C ../unreviewed", '-C "../unreviewed"', "-C .. -C unreviewed"]) expect(remind(reviewed, `git ${flag} push origin HEAD`)).toContain(sha7);
   expect(remind(unreviewed, "git -C ../reviewed push origin HEAD")).toBe("");
+});
+
+it("checks each pushed checkout of a line once", () => {
+  for (const command of ["git -C ../reviewed push && git push", "cd ../reviewed && git push && cd ../unreviewed && git push", "git push; git push --tags; gh pr create"]) {
+    expect(remind(unreviewed, command).split(sha7), command).toHaveLength(2);
+  }
+  expect(remind(join(unreviewed, "src"), "git push && cd .. && git push").split(sha7)).toHaveLength(2);
+  expect(remind(reviewed, "git push && git -C ../unreviewed push")).toContain(sha7);
 });
 
 it("keeps to the caller's checkout when the command names no other one", () => {
