@@ -109,7 +109,7 @@ export interface RoundOutcome {
   readonly projectSource: ProjectSource | null;
   /** The earlier stops that this round was linked to. */
   readonly linkedStops: readonly string[];
-  /** Earlier ASK_OWNER rounds answered in this plan, as <case>/r<round>. Only effective approval ends their reminders. */
+  /** Earlier ASK_OWNER rounds answered in this plan, as <case>/r<round>. Approval or a completed NO_CHANGE ends their report reminders. */
   readonly answeredPlanQuestions: readonly string[];
   /** The reviewer conclusion exactly as stored, for validating it again. */
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
