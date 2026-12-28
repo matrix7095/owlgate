@@ -270,6 +270,10 @@ In an existing project, collect a local summary without reading conversation tra
 owlgate report --project --days 30 --json
 ```
 
+Both `--project` and `--repo-root` filter the host ledger after reading it. Use only a ledger you may read in full. A missing ledger also returns zero cases. Check the source before interpreting an empty result.
+
+For remote repositories the report checks the host and full path of live checkouts. A registered worktree can still be traced after removal. Check `warnings` for excluded paths. A short historical name cannot prove which origin was in use if a checkout was replaced.
+
 | Question | Evidence under `data` | Interpretation |
 | --- | --- | --- |
 | How many reviews passed on the first round? | `quality.firstPassCount / quality.reviewedCases` | Only cases with a qualifying review round count. |

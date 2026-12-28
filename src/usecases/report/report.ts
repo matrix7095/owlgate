@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { canonicalProjectPathKey } from "../../adapters/fs/project-path.js";
+import { remoteIdentity } from "../../kernel/remote-url.js";
 import { computeReviewerQualitySummary } from "../../kernel/review-quality.js";
 import { decodeRoundOutcome, isSameFamily } from "../../kernel/round-outcome.js";
 import { isPlainObject } from "../../kernel/utils.js";
@@ -36,14 +37,16 @@ export function locateReportProject(dir: string, host: ReportHost): ReportProjec
 export const readReport = (query: ReportQuery, ctx: RuntimeContext, host: ReportHost) => readLedger(ctx, (store) => buildReport(store, query, ctx, host));
 
 function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsage }: ReportQuery, { env }: RuntimeContext, host: ReportHost) {
-  const since = new Date(sinceMs).toISOString(), scope = project?.scope ?? null, excluded = new Set<string>(), isInScope = scopeFilter(scope, host, excluded);
-  const cases = store.listCases({ sinceIso: since }).filter(isInScope), rounds = store.reportRounds(since), reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
+  const since = new Date(sinceMs).toISOString(), scope = project?.scope ?? null, excluded = new Set<string>(), rounds = store.reportRounds(since);
+  const isInScope = scopeFilter(scope, host, excluded, rounds), cases = store.listCases({ sinceIso: since }).filter(isInScope);
+  const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
   const planCoverage = computeReportPlanCoverage({
     reviews, approvedPlans: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(isInScope), rounds, priorVerdicts: store.reportPriorVerdicts(since), scopeRepo: scope?.repo ?? null, isRenamedWorktreeLineage: host.isRenamedWorktreeLineage,
   });
   const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
   const { activity, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
-  const actionableCases = actionableReportCases(cases, rounds, recoveredReviewIds);
+  // Only after scoping can the short and full labels stand for the same retry.
+  const actionableCases = actionableReportCases(scope?.origin ? cases.map((c) => c.repo === scope.repo ? c : { ...c, repo: scope.repo }) : cases, rounds, recoveredReviewIds);
   const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
   const report = {
     since, totalCases: cases.length,
@@ -65,10 +68,39 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
   return { report, warnings: excluded.size > 0 && scope ? [`Excluded ${excluded.size} removed worktree path(s) under "${scope.repo}" without verified worktree ancestry.`] : [] };
 }
 
-function scopeFilter(scope: ReportProjectScope | null, host: ReportHost, excluded: Set<string>): (target: { readonly repo: string; readonly worktreePath: string }) => boolean {
+type ReportRow = CaseRecord | ReturnType<SqliteV1Store["reportActivity"]>[number];
+function scopeFilter(scope: ReportProjectScope | null, host: ReportHost, excluded: Set<string>, rounds: ReadonlyMap<string, RoundRecord>): (target: ReportRow) => boolean {
   if (!scope) return () => true;
-  const lookup = { resolveEffectivePrimary: oncePerFolder(host.resolveEffectivePrimaryRoot), pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
-  return (target) => matchesReportProjectScope(target, scope, lookup);
+  const resolveEffectivePrimary = oncePerFolder(host.resolveEffectivePrimaryRoot);
+  const lookup = { resolveEffectivePrimary, pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
+  const { origin } = scope;
+  if (!origin) return (target) => matchesReportProjectScope(target, scope, lookup);
+
+  // URL labels keep two encoded segments. scp labels keep the original path, including any leading slash.
+  const full = origin.slice(origin.indexOf("/") + 1), short = full.split("/").slice(-2).join("/");
+  const paths = new Set([full]);
+  try { paths.add(decodeURI(full)); } catch { /* A literal percent can occur in a Git path. */ }
+  const belongs = oncePerFolder((path) => {
+    const key = canonicalProjectPathKey(path);
+    if (key === scope.repoRoot) return true;
+    if (host.pathExists(path)) {
+      // Submodules have a checkout root even when they have no linked primary worktree.
+      try { return canonicalProjectPathKey(host.resolveRepoRoot(path)) === key && remoteIdentity(host.resolveOriginUrl(path)) === origin; }
+      catch { return false; }
+    }
+    if (scope.registeredWorktreeKeys?.has(key)) return true;
+    lookup.onUnprovenRemovedWorktree(path);
+    return false;
+  });
+  return (target) => {
+    if (target.kind === "plan") {
+      const round = "caseId" in target ? rounds.get(target.caseId) : target.round;
+      const recorded = decodeRoundOutcome(round?.result)?.projectSource?.origin;
+      if (recorded) return recorded === origin;
+    }
+    if (target.repo === scope.repo || target.repo === short || paths.has(target.repo.replace(/^\/+/, ""))) return belongs(target.worktreePath);
+    return (!target.repo || /^local\//i.test(target.repo)) && matchesReportProjectScope(target, scope, lookup);
+  };
 }
 
 function describeDecision(d: DelegationDecisionRecord, c: CaseRecord | undefined) {
