@@ -1,7 +1,8 @@
 import { plugin, read, set } from "orca";
+import { needsGuidanceAttention } from "../../views/guidance.js";
 import { m } from "../../i18n/index.js";
 import type { V1DiagnosticsListResponse, V1GuidanceStatusResponse, V1ModelsListResponse, V1QuotasListResponse } from "../../views/replies.js";
-import { type DiagnosticsState, diagnosticsAtom, guidanceAtom, modelsAtom, NO_DIAGNOSTICS, NO_GUIDANCE, NO_MODELS, NO_QUOTAS, quotasAtom } from "../state/atoms.js";
+import { type DiagnosticsState, type GuidanceState, diagnosticsAtom, guidanceAtom, modelsAtom, NO_DIAGNOSTICS, NO_GUIDANCE, NO_MODELS, NO_QUOTAS, quotasAtom } from "../state/atoms.js";
 import { guidanceCache, modelsCache, quotasCache } from "../state/caches.js";
 import { curHost, curLocale, curSettingsTab, isFresh, messageOf } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
@@ -28,7 +29,7 @@ export function showKnownData(hostId: string, isNewHost: boolean): { readonly ha
   const models = modelsCache.get(hostId), guidance = guidanceCache.get(hostId), quotas = quotasCache.get(hostId), diagnostics = diagnosticsCache.get(hostId), known = { hostId, loading: false };
   const isMissing = (shown: { readonly hostId: string | null }) => isNewHost || shown.hostId !== hostId;
   if (models && isMissing(read(modelsAtom))) set(modelsAtom, { ...models, ...known });
-  if (guidance && isMissing(read(guidanceAtom))) set(guidanceAtom, { ...known, status: guidance.status, error: null });
+  if (guidance && isMissing(read(guidanceAtom))) showGuidance({ ...known, status: guidance.status, error: null });
   if (quotas && isMissing(read(quotasAtom))) set(quotasAtom, { ...quotas, installedAgents: quotas.installedAgents ?? [], ...known, error: null });
   if (isNewHost) {
     set(diagnosticsAtom, { ...NO_DIAGNOSTICS, ...diagnostics, hostId });
@@ -53,18 +54,28 @@ export async function loadDiagnostics(): Promise<void> {
   set(diagnosticsAtom, { hostId, loading: false, ...report });
 }
 
+/** A manual choice lasts until the host or the problems change. */
+export function showGuidance(next: GuidanceState): void {
+  const previous = read(guidanceAtom), sameHost = previous.hostId === next.hostId;
+  const issueKey = next.status ? next.status.agents.filter(needsGuidanceAttention)
+    .map(({ id, state, skill }) => JSON.stringify([id, state === "paused_by_switch" ? "active" : state, skill?.state]))
+    .sort().join() : sameHost ? previous.issueKey : undefined;
+  const keep = sameHost && previous.expanded !== undefined && previous.issueKey === issueKey;
+  set(guidanceAtom, { ...next, ...(issueKey !== undefined ? { issueKey } : {}), ...(keep ? { expanded: previous.expanded } : {}) });
+}
+
 export async function loadGuidance(force = false): Promise<void> {
   const hostId = curHost(), cached = guidanceCache.get(hostId), shown = read(guidanceAtom);
   if (!force && cached && isFresh(cached.fetchedAtMs, GUIDANCE_TTL_MS)) {
-    set(guidanceAtom, { hostId, loading: false, status: cached.status, error: null });
+    showGuidance({ hostId, loading: false, status: cached.status, error: null });
     return;
   }
   const id = sequences.guidance.next(), failed = () => m.guidance_load_failed({}, { locale: curLocale() });
-  set(guidanceAtom, { hostId, loading: true, status: shown.hostId === hostId ? shown.status : (cached?.status ?? null), error: null });
+  showGuidance({ hostId, loading: true, status: shown.hostId === hostId ? shown.status : (cached?.status ?? null), error: null });
   const reply = await plugin.request<V1GuidanceStatusResponse>("v1.guidance.status", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: TIMEOUT_MS }).catch((err: unknown) => ({ ok: false, status: undefined, error: messageOf(err, failed()) }));
   const status = reply?.ok ? reply.status : undefined;
   if (status) guidanceCache.set(hostId, { status, fetchedAtMs: Date.now() });
-  if (sequences.guidance.isNewest(id) && curHost() === hostId) set(guidanceAtom, { hostId, loading: false, status: status ?? null, error: status ? null : (reply?.error ?? failed()) });
+  if (sequences.guidance.isNewest(id) && curHost() === hostId) showGuidance({ hostId, loading: false, status: status ?? null, error: status ? null : (reply?.error ?? failed()) });
 }
 
 export async function loadModels(force = false): Promise<void> {

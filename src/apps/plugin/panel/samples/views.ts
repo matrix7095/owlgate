@@ -1,7 +1,7 @@
 import type { PipelineStepView } from "../../../../kernel/pipeline/types.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { mkTodayIso } from "./pipelines.js";
-import { baseRequests } from "./requests.js";
+import { baseRequests, READY_AGENTS } from "./requests.js";
 import { REPO_OVERRIDE_POLICY, SAMPLE_HOSTS, sampleSnapshot } from "./snapshot.js";
 
 /** One function for each view of the panel that is drawn and compared. */
@@ -11,6 +11,7 @@ interface Scenario { readonly storage: Record<string, unknown>; readonly request
 const scenario = ({ en }: Sample, stored: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>): Scenario =>
   ({ storage: { "panel.locale": en ? "en" : "zh-CN", ...stored }, requests: baseRequests(snap, en, extra) });
 const timeline = (listScope: "worktree" | "project" | "host", activeHost = "local") => ({ panelTab: "timeline", listScope, activeHost });
+const SYSTEM_SETTINGS = { panelTab: "settings", settingsTab: "system", activeHost: "local" };
 const REVIEW_SETTINGS = { panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" };
 
 const emptyWorktree = (s: Sample) => scenario(s, timeline("worktree"), s.snap, {
@@ -122,7 +123,10 @@ const VIEWS = {
   timeline_host: (s: Sample) => scenario(s, timeline("host"), s.snap),
   settings_policy: (s: Sample) => scenario(s, REVIEW_SETTINGS, { ...s.snap, policy: REPO_OVERRIDE_POLICY }),
   settings_offline: settingsOffline,
-  settings_system: (s: Sample) => scenario(s, { panelTab: "settings", settingsTab: "system", activeHost: "local" }, s.snap),
+  settings_system: (s: Sample) => scenario(s, SYSTEM_SETTINGS, s.snap),
+  settings_system_ready: (s: Sample) => scenario(s, SYSTEM_SETTINGS, s.snap, {
+    "v1.guidance.status": { ok: true, hostId: s.snap.hostId, status: { enabled: true, agents: READY_AGENTS } },
+  }),
   orca_cli_missing: orcaCliMissing,
   cli_missing: cliMissing,
   timeline_confirm: (s: Sample) => planWaits(s, waitForConfirmation(s)),

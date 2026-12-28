@@ -270,6 +270,10 @@ owlgate oracle decide skills/owlgate/examples/options.yaml --json
 owlgate report --project --days 30 --json
 ```
 
+`--project` 和 `--repo-root` 都会先读取主机账本再筛选项目。只使用获准完整读取的账本。缺少账本也会返回零条记录，判断项目是否有活动前先核对数据源。
+
+对有远端的仓库，报告会核对现有工作树的远端主机和完整项目路径。已移除但仍登记的工作树可以追溯。检查 `warnings` 中排除的路径。若原目录已换成另一个仓库，仅凭历史短名称无法还原当时的远端。
+
 | 问题 | 读取 `data` 下的字段 | 统计范围 |
 | --- | --- | --- |
 | 有多少审查首轮通过？ | `quality.firstPassCount / quality.reviewedCases` | 仅统计有有效审查轮次的记录。 |

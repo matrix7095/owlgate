@@ -3,8 +3,9 @@ import { canonicalProjectPathKey } from "../../adapters/fs/project-path.js";
 /** Which cases belong to one project. A case is stored under the name of its remote, or as `local/<folder>` when it had none at the time. */
 export interface ReportProjectScope {
   readonly repo: string;
-  /** The name comes from a remote, so it is the same in every checkout. */
+  /** The legacy two-part label used by status can be shared by different origins. */
   readonly verifiedOrigin: boolean;
+  readonly origin: string | null;
   readonly repoRoot: string; readonly primaryRoot: string; readonly registeredWorktreeKeys?: ReadonlySet<string>;
 }
 export interface ProjectLookup {

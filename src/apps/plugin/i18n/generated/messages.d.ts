@@ -194,6 +194,7 @@ export declare const m: {
   readonly guidance_card_desc_hooks_only: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_card_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_enable_switch: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_info_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_install_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_load_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_loading_skeleton: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -210,7 +211,8 @@ export declare const m: {
   readonly guidance_refresh_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_remove_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_removing: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly guidance_skill_external: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_skills_external_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_skills_external_some: (params: { readonly names: string | number }, opts?: I18nOptions) => string;
   readonly guidance_state_active: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_disabled_by_user: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_state_needs_trust: (params?: Record<string, never>, opts?: I18nOptions) => string;

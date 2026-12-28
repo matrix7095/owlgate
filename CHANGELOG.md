@@ -1,5 +1,23 @@
 # Changelog
 
+## 5.4.6
+
+### Patch Changes
+
+- 52d1785: When a model probe times out, OwlGate now falls back to the newer catalog for that agent even if an earlier batch of probes finished last.
+
+## 5.4.5
+
+### Patch Changes
+
+- a95bb10: Project reports separate repositories that share a short name and keep matching history when the remote switches between HTTPS and SSH. The discovery guide explains how to check shared tools against each caller's needs.
+
+## 5.4.4
+
+### Patch Changes
+
+- 50f7805: Agent Setup now keeps the reminder switch and status visible while hiding the list when all agents are ready. It opens when setup needs attention, puts affected agents first and groups notices about externally managed skills.
+
 ## 5.4.3
 
 ### Patch Changes

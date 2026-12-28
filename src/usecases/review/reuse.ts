@@ -55,12 +55,14 @@ function whyNotPassed({ latest, headSha, baseSha, isCurrent }: ReviewBasis): str
 }
 
 async function publishAgain(desk: ReviewDesk, { isSyncOnly }: ReviewRequest, basis: ReviewBasis, passed: CaseRecord): Promise<AlreadyPassed | ReviewRefusal> {
-  const { headSha } = basis, { caseId } = passed, forge = await desk.forge(), doubt = isSyncOnly ? findDoubt(desk, basis, passed) : null;
-  if (doubt) return doubt;
+  const { headSha } = basis, { caseId } = passed, forge = await desk.forge();
+  const status = readPassStatus(desk, basis, passed, isSyncOnly);
+  if ("kind" in status) return status;
   desk.progress(ALREADY_PASSED);
-  const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(withRiskPrefix(basis.risk, "Review passed (status synced)"), caseId));
+  const { summary, sameFamily, isArbitrated } = status;
+  const description = formatReviewStatusDescription(withRiskPrefix(basis.risk, summary), caseId, sameFamily ? false : null);
+  const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", description);
   if (isSyncOnly && !forgeStatus.written) return refuseReview("SYNC_PUBLISH_FAILED", "Local PASS verified. Commit status not published.", 10, { caseId, headSha, forgeStatus });
-  const isArbitrated = decodeRoundOutcome(desk.ledger.open().getRound(caseId, passed.round)?.result)?.verdict === "BLOCK";
   return { kind: "already_passed", isArbitrated, basis, passed, forgeStatus, scope: { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: ALREADY_PASSED } };
 }
 
@@ -71,15 +73,31 @@ function isStillInScope({ repoRoot, repo, branch, worktreePath, ledger }: Desk, 
   return Boolean(branch) && branch !== "HEAD" && c.worktreePath === worktreePath && isNewest && !isWorktreeTampered(repoRoot, headSha) && resolveCurrentBranch(repoRoot) === branch;
 }
 
-/** `--sync-only` publishes without any review, so the stored verdict must be complete and everything under it unchanged. */
-function findDoubt(desk: Desk, basis: ReviewBasis, c: CaseRecord): ReviewRefusal | null {
-  if (!isStillInScope(desk, basis, c)) return syncMiss("scope_changed");
+function legacySameFamily(reason: string): boolean {
+  // Rule paths are JSON strings and can contain the separator. Only the reviewer choice counts, never a later warning.
+  const choice = reason.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/^(?:Matched default rule #\d+|Matched rule #\d+ \([^;]*\)|No explicit rule matched; defaulting to review); /, "");
+  return choice.startsWith("No cross-family model available; fell back to same-family ");
+}
+
+/** Only a verified reviewer PASS has a public summary. A plain review can also reuse an arbitrated or carried PASS. */
+function readPassStatus(desk: Desk, basis: ReviewBasis, c: CaseRecord, isSyncOnly: boolean) {
+  if (isSyncOnly && !isStillInScope(desk, basis, c)) return syncMiss("scope_changed");
   const { headSha, baseSha } = basis;
   const round = desk.ledger.open().getRound(c.caseId, c.round), outcome = decodeRoundOutcome(round?.result);
   const isJudged = round?.endedAt && round.agent && round.headSha === headSha && outcome?.baseSha === baseSha && !outcome.skipped && !outcome.carriedForwardFrom && outcome.verdict === "PASS";
-  if (!isJudged || !validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha).ok) return (outcome?.verdict === "BLOCK" || outcome?.carriedForwardFrom ? plainReviewMiss : syncMiss)("unverified_round");
-  const isSame = basis.trustedPolicy && outcome.syncFingerprint === syncFingerprint(desk, basis, loadReviewerPromptTemplate(desk.repoRoot, basis.scope), loadTrustedRubrics(desk, baseSha).docs);
-  return isSame ? null : plainReviewMiss("policy_or_evidence_changed");
+  const checked = isJudged && validateReviewerConclusionSemantics(outcome.reviewerConclusion, headSha);
+  if (!checked || !checked.ok) {
+    const isArbitrated = outcome?.verdict === "BLOCK";
+    if (isSyncOnly) return (isArbitrated || outcome?.carriedForwardFrom ? plainReviewMiss : syncMiss)("unverified_round");
+    return { summary: "Review passed (status synced)", sameFamily: false, isArbitrated };
+  }
+  if (isSyncOnly) {
+    const isSame = basis.trustedPolicy && outcome.syncFingerprint === syncFingerprint(desk, basis, loadReviewerPromptTemplate(desk.repoRoot, basis.scope), loadTrustedRubrics(desk, baseSha).docs);
+    if (!isSame) return plainReviewMiss("policy_or_evidence_changed");
+  }
+  const sameFamily = outcome.statusSameFamily ?? legacySameFamily(round.reason);
+  return { summary: checked.conclusion.summary, sameFamily, isArbitrated: false };
 }
 
 const CARRY_TEXTS: Readonly<Record<string, (files: number) => readonly [summary: string, reason: string]>> = {

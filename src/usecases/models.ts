@@ -39,6 +39,8 @@ class CatalogCache {
     return entry && entry.models.length > 0 && this.nowMs - entry.atMs <= MODEL_CATALOG_FALLBACK_MAX_AGE_MS ? entry.models : null;
   }
   put(id: string, models: readonly OrcaModelInfo[]): void {
+    const stored = this.#stored[id];
+    if (stored && stored.atMs > this.nowMs) return;
     this.#next[id] = { atMs: this.nowMs, models };
     this.#isChanged = true;
   }

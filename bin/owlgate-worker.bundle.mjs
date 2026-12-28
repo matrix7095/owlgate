@@ -9959,6 +9959,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   guidance_card_desc_hooks_only: ["This host has an older CLI that installs session reminders only. Upgrade the CLI below to install the skill.", "\u8BE5\u4E3B\u673A\u7684 CLI \u7248\u672C\u8F83\u65E7\uFF0C\u53EA\u80FD\u5B89\u88C5\u4F1A\u8BDD\u63D0\u9192\u3002\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u53EF\u5B89\u88C5 skill\u3002"],
   guidance_card_title: ["Agent Setup", "Agent \u63A5\u5165"],
   guidance_enable_switch: ["Enable auto-guidance", "\u542F\u7528\u81EA\u52A8\u63D0\u9192"],
+  guidance_info_label: ["About auto-guidance", "\u81EA\u52A8\u63D0\u9192\u8BF4\u660E"],
   guidance_install_all: ["Install all", "\u4E00\u952E\u5B89\u88C5"],
   guidance_load_failed: ["Failed to load Agent setup status", "\u8BFB\u53D6 Agent \u63A5\u5165\u72B6\u6001\u5931\u8D25"],
   guidance_loading_skeleton: ["Loading Agent setup status", "\u8BFB\u53D6 Agent \u63A5\u5165\u72B6\u6001"],
@@ -9975,7 +9976,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   guidance_refresh_label: ["Refresh Agent setup status", "\u5237\u65B0 Agent \u63A5\u5165\u72B6\u6001"],
   guidance_remove_all: ["Remove all", "\u5168\u90E8\u79FB\u9664"],
   guidance_removing: ["Removing\u2026", "\u79FB\u9664\u4E2D\u2026"],
-  guidance_skill_external: ["Skill is managed by another tool. OwlGate leaves it unchanged.", "skill \u7531\u5176\u4ED6\u5DE5\u5177\u7BA1\u7406\uFF0COwlGate \u4E0D\u4F1A\u6539\u52A8\u5B83"],
+  guidance_skills_external_all: ["Another tool manages all skills. OwlGate leaves them unchanged.", "\u5168\u90E8 skill \u7531\u5176\u4ED6\u5DE5\u5177\u7BA1\u7406\uFF0COwlGate \u4E0D\u4F1A\u6539\u52A8\u3002"],
+  guidance_skills_external_some: ["OwlGate leaves externally managed skills unchanged ({names}).", "{names} \u7684 skill \u7531\u5176\u4ED6\u5DE5\u5177\u7BA1\u7406\uFF0COwlGate \u4E0D\u4F1A\u6539\u52A8\u3002"],
   guidance_state_active: ["Installed", "\u5DF2\u5B89\u88C5"],
   guidance_state_disabled_by_user: ["Disabled", "\u5DF2\u88AB\u7981\u7528"],
   guidance_state_needs_trust: ["Needs trust", "\u5F85\u786E\u8BA4\u4FE1\u4EFB"],
@@ -13737,7 +13739,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

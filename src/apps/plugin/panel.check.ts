@@ -23,6 +23,8 @@ export default defineCheck({
   settings_offline_en: DEFAULT_SCENARIOS.settings_offline_en,
   settings_system: DEFAULT_SCENARIOS.settings_system,
   settings_system_en: DEFAULT_SCENARIOS.settings_system_en,
+  settings_system_ready: DEFAULT_SCENARIOS.settings_system_ready,
+  settings_system_ready_en: DEFAULT_SCENARIOS.settings_system_ready_en,
   orca_cli_missing: DEFAULT_SCENARIOS.orca_cli_missing,
   orca_cli_missing_en: DEFAULT_SCENARIOS.orca_cli_missing_en,
   cli_missing: DEFAULT_SCENARIOS.cli_missing,
