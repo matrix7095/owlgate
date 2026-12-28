@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import { checkDependenciesPolicy } from "../../tools/check-deps.js";
 import { checkInlineExceptions } from "../../tools/check-exceptions.js";
 import { checkInvariantSync } from "../../tools/check-invariants.js";
 import { checkPluginZeroNodeModulesDeps, extractLexicalJsSpecifiers } from "../../tools/check-plugin-deps.js";
-import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
+import { evaluatePrGovernance, readPrDiff } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { syncVersionFiles } from "../../tools/sync-version.js";
 import { diffSchemas, isBreakingSchemaChangeCovered, runSchemaCompatCheck } from "../../tools/check-schema-compat.js";
@@ -19,7 +20,7 @@ import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 import { latestBundle } from "../helpers/bundles.js";
-import { createGitRepoTemplate } from "../helpers/git-template.js";
+import { commitAll, createGitRepoTemplate } from "../helpers/git-template.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("rejects missing, malformed or duplicate README install commands during release sync", () => {
@@ -361,13 +362,57 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
   });
 
   it("evaluatePrGovernance fails when ADR checkbox is checked without docs/adr/ change", () => {
+    const changedFiles = ["src/kernel/seams.ts", ".changeset/new-seam.md"];
     const res = evaluatePrGovernance({
       prBody: "- [x] ADR-REQUIRED: Added new seam",
-      changedFiles: ["src/kernel/seams.ts", ".changeset/new-seam.md"],
+      changedFiles,
+      survivingFiles: changedFiles,
       addedAndDeletedLines: 120,
     });
     expect(res.ok).toBe(false);
     expect(res.errors[0]).toContain("docs/adr/");
+  });
+
+  it("requires a surviving changeset for quoted and ASCII source paths outside Version Packages", () => {
+    const entry = '---\n"owlgate": patch\n---\n\nFix the check.\n';
+    const repo = createGitRepoTemplate({ files: {
+      "src/中文.ts": "before",
+      "src/example.ts": "before",
+      ".changeset/older.md": entry,
+    } });
+    try {
+      execFileSync("git", ["config", "core.quotePath", "true"], { cwd: repo.dir });
+      const release = {
+        GITHUB_REPOSITORY: "owner/project", PR_HEAD_REPO: "owner/project",
+        GITHUB_HEAD_REF: "changeset-release/main", GITHUB_BASE_REF: "main",
+      };
+      writeFileSync(join(repo.dir, "src/中文.ts"), "after");
+      const chinese = commitAll(repo.dir, "change quoted source");
+      const quoted = { prBody: "", ...readPrDiff(repo.dir, repo.headSha!) };
+      expect(evaluatePrGovernance(quoted).ok).toBe(false);
+      expect(evaluatePrGovernance(quoted, release).ok).toBe(false);
+      expect(evaluatePrGovernance({ ...quoted, prBody: "- [x] NO-USER-VISIBLE-CHANGE" }).ok).toBe(true);
+
+      writeFileSync(join(repo.dir, "src/example.ts"), "after");
+      commitAll(repo.dir, "change ASCII source");
+      const ordinary = () => ({ prBody: "", ...readPrDiff(repo.dir, chinese) });
+      expect(evaluatePrGovernance(ordinary()).ok).toBe(false);
+
+      rmSync(join(repo.dir, ".changeset/older.md"));
+      commitAll(repo.dir, "consume old entry");
+      const consumed = ordinary();
+      expect(evaluatePrGovernance(consumed).ok).toBe(false);
+      expect(evaluatePrGovernance(consumed, { ...release, GITHUB_HEAD_REF: "feature" }).ok).toBe(false);
+      expect(evaluatePrGovernance(consumed, { ...release, PR_HEAD_REPO: "fork/project" }).ok).toBe(false);
+      expect(evaluatePrGovernance(consumed, release).ok).toBe(true);
+      expect(evaluatePrGovernance({ ...consumed, prBody: "- [x] ADR-REQUIRED:" }, release).ok).toBe(false);
+
+      writeFileSync(join(repo.dir, ".changeset/new.md"), entry.replace("check", "source"));
+      commitAll(repo.dir, "supply new entry");
+      expect(evaluatePrGovernance(ordinary()).ok).toBe(true);
+    } finally {
+      repo.cleanup();
+    }
   });
 
   it("checkWorkflows fails on unpinned action tag, malformed SHA, missing package and tool scripts, and run: event interpolation", () => {

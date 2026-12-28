@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { collectRangeChangedFiles, collectRangeSurvivingPaths } from "../src/adapters/git/diff.js";
 import { isGeneratedArtifactPath } from "../src/kernel/policy.js";
 import { normalizeRepoPath } from "../src/kernel/utils.js";
 
@@ -19,11 +19,25 @@ export interface PrGovernanceResult {
   readonly warnings: readonly string[];
 }
 
+export function readPrDiff(root: string, baseSha: string) {
+  const files = collectRangeChangedFiles(root, baseSha, "HEAD");
+  let addedAndDeletedLines = 0;
+  for (const { path, added, deleted } of files) {
+    if (!isPrGovernanceGeneratedFile(path)) addedAndDeletedLines += added + deleted;
+  }
+  return {
+    changedFiles: files.map((file) => file.path),
+    survivingFiles: collectRangeSurvivingPaths(root, baseSha, "HEAD"),
+    addedAndDeletedLines,
+  };
+}
+
 export function evaluatePrGovernance(input: {
   readonly prBody: string;
   readonly changedFiles: readonly string[];
+  readonly survivingFiles: readonly string[];
   readonly addedAndDeletedLines: number;
-}): PrGovernanceResult {
+}, env: NodeJS.ProcessEnv = {}): PrGovernanceResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -43,7 +57,10 @@ export function evaluatePrGovernance(input: {
       f.startsWith("templates/") ||
       f === "orca-plugin.json",
   );
-  const hasChangeset = input.changedFiles.some(
+  // The rolling Version Packages PR consumes the entries it releases.
+  const rollingRelease = env.GITHUB_REPOSITORY && env.PR_HEAD_REPO === env.GITHUB_REPOSITORY &&
+    env.GITHUB_HEAD_REF === "changeset-release/main" && env.GITHUB_BASE_REF === "main";
+  const hasChangeset = (rollingRelease ? input.changedFiles : input.survivingFiles).some(
     (f) => f.startsWith(".changeset/") && f.endsWith(".md") && f !== ".changeset/README.md",
   );
   const explicitlyExempt = /-\s*\[[xX]\]\s*NO-USER-VISIBLE-CHANGE/i.test(input.prBody);
@@ -70,39 +87,8 @@ function main(): void {
     return;
   }
 
-  const changedFiles = execFileSync("git", ["diff", "--name-only", `${baseSha}..HEAD`], {
-    cwd: ROOT,
-    encoding: "utf8",
-  })
-    .trim()
-    .split("\n")
-    .filter(Boolean);
-
-  const numstat = execFileSync("git", ["diff", "--numstat", `${baseSha}..HEAD`], {
-    cwd: ROOT,
-    encoding: "utf8",
-  })
-    .trim()
-    .split("\n")
-    .filter(Boolean);
-
-  let nonGeneratedLines = 0;
-  for (const line of numstat) {
-    const [added, deleted, file] = line.split("\t");
-    if (!file || isPrGovernanceGeneratedFile(file)) {
-      continue;
-    }
-    const a = Number.parseInt(added ?? "0", 10);
-    const d = Number.parseInt(deleted ?? "0", 10);
-    if (!Number.isNaN(a)) nonGeneratedLines += a;
-    if (!Number.isNaN(d)) nonGeneratedLines += d;
-  }
-
-  const res = evaluatePrGovernance({
-    prBody,
-    changedFiles,
-    addedAndDeletedLines: nonGeneratedLines,
-  });
+  const diff = readPrDiff(ROOT, baseSha);
+  const res = evaluatePrGovernance({ prBody, ...diff }, process.env);
 
   for (const w of res.warnings) {
     console.warn(`WARN: ${w}`);
@@ -114,7 +100,7 @@ function main(): void {
     }
     process.exit(1);
   }
-  console.log(`OK: PR governance passed (${changedFiles.length} files, ${nonGeneratedLines} non-generated lines).`);
+  console.log(`OK: PR governance passed (${diff.changedFiles.length} files, ${diff.addedAndDeletedLines} non-generated lines).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
