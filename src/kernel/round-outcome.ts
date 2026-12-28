@@ -46,6 +46,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly attempts?: number;
   readonly base_sha?: string;
   readonly sync_fingerprint?: string;
+  readonly status_same_family?: boolean;
   readonly review_scope?: object;
   readonly plan_evidence?: PlanReceipt;
   readonly plan_hash?: string;
@@ -114,6 +115,8 @@ export interface RoundOutcome {
   readonly reviewerConclusion: Readonly<Record<keyof ReviewerConclusion, unknown>>;
   readonly baseSha: string | null;
   readonly syncFingerprint: string | null;
+  /** Whether the original PASS description marked the review as same-family. Older rounds omit it. */
+  readonly statusSameFamily: boolean | null;
   /** Null when the round stored no list, which differs from an empty one. */
   readonly findings: readonly Readonly<Record<string, unknown>>[] | null;
   readonly resolvedPriorIds: readonly string[] | null;
@@ -198,6 +201,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     reviewerConclusion: { verdict, head_sha: p["head_sha"], summary: p["summary"], findings: p["findings"], resolved_prior_ids: p["resolved_prior_ids"] },
     baseSha: nonEmptyString(p["base_sha"]),
     syncFingerprint: nonEmptyString(p["sync_fingerprint"]),
+    statusSameFamily: typeof p["status_same_family"] === "boolean" ? p["status_same_family"] : null,
     findings: objects(p["findings"]),
     resolvedPriorIds: strings(p["resolved_prior_ids"]),
     rulings: (objects(p["rulings"]) ?? []).map(decodeRuling),
