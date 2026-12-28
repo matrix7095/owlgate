@@ -7,6 +7,7 @@ import { resolveEffectivePrimaryRoot, resolvePrimaryRepoRoot } from "../../../..
 import { defaultV1DbPath, SqliteV1Store } from "../../../../adapters/sqlite/store.js";
 import { compact } from "../../../../kernel/compact.js";
 import type { WorktreeDiffSummaryView } from "../../../../kernel/pipeline/types.js";
+import { delegationScope } from "../../../../usecases/delegation/scope.js";
 import { syncAndResolveDelegationSync } from "../../../../usecases/delegation/state.js";
 import { buildStatusSnapshot, oncePerFolder } from "../../../../usecases/status/snapshot.js";
 import { sumChanges } from "../../../../usecases/status/worktree-diff.js";
@@ -36,7 +37,7 @@ export async function readLocalSnapshot(host: HostRpcTarget, request: LocalSnaps
   try {
     const history = store.readStatusHistory(), primaryOf = oncePerFolder(resolvePrimaryRepoRoot), projects = listed ?? (needsWorkspaces(history, sessions) ? await listLocalProjects(host) : NO_PROJECTS);
     const { repoRoot, repos, hiddenPaths, active } = chooseProjects(request, projects, history, primaryOf), loaded = loadPolicyFor(repoRoot), pipelineInputs = history.map((entry) => describeCase(entry, { sessions, paths: projects.paths, homeDir: request.homeDir, primaryOf }));
-    const delegation = syncAndResolveDelegationSync({ store, policy: loaded.ok ? loaded.policy : null, repo: repoRoot ? slugOf(repoRoot, history) : null, ...compact({ nowMs, bypassScriptCache: request.bypassScriptCache || undefined }) });
+    const delegation = syncAndResolveDelegationSync({ store, policy: loaded.ok ? loaded.policy : null, ...delegationScope(repoRoot, repoRoot ? slugOf(repoRoot, history) : null), ...compact({ nowMs, bypassScriptCache: request.bypassScriptCache || undefined }) });
     // Without a named repository, the one to compare was not known before.
     const worktreeDiff = early ? earlyDiff : await readWorktreeDiff(active ?? repoRoot ?? "");
     const { snapshotVersion: _version, projectReports, ...status } = buildStatusSnapshot(store, {

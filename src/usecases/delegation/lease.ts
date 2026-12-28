@@ -66,26 +66,26 @@ export function revokeBoundedDelegationLeases(store: StorePort, repo: string | n
 }
 
 export interface ReturnOnline {
-  readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly repoOnly?: boolean;
+  readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly slug?: string | null; readonly repoOnly?: boolean;
   readonly forDuration?: string | null; readonly untilClock?: string | null; readonly nowMs?: number; readonly env?: NodeJS.ProcessEnv;
 }
 
 /** Ends the lease. If the policy would still count the owner as resting now, an override holds until that time is over. */
 export async function returnOnlineDelegation(
-  { store, policy: given, repo = null, repoOnly = false, nowMs = Date.now(), forDuration, untilClock, env }: ReturnOnline,
+  { store, policy: given, repo = null, slug = repo, repoOnly = false, nowMs = Date.now(), forDuration, untilClock, env }: ReturnOnline,
 ): Promise<{ readonly ok: true; readonly revoked: number; readonly overrideExpiresAt: string | null; readonly state: DelegationStatusView } | Failed> {
   const policy = given ?? DEFAULT_EMPTY_POLICY, cfg = resolveDelegationConfig(policy), envOpt = env ? { env } : {}, scopeRepo = repoOnly ? repo : null;
   if (repoOnly && !repo) return failed("Repo scope requires an active repository.");
   const asked = readExpiry({ ...(untilClock ? { untilClock } : {}), nowMs, cfg, what: "override", duration: forDuration?.trim() ? forDuration : null });
   if (!asked.ok) return asked;
   const { revoked, activeLease } = revokeBoundedDelegationLeases(store, scopeRepo, nowMs), isPaused = store.getSetting("paused") === "1";
-  const untilMs = asked.atMs ?? (activeLease || isPaused || !cfg.enabled ? null : await restEndsAt({ policy, cfg, nowMs, repo, ...envOpt }));
+  const untilMs = asked.atMs ?? (activeLease || isPaused || !cfg.enabled ? null : await restEndsAt({ policy, cfg, nowMs, repo: slug, ...envOpt }));
   const overrideExpiresAt = untilMs === null ? null : new Date(untilMs).toISOString();
   if (overrideExpiresAt) {
     const override: OnlineOverrideView = { scopeType: repoOnly ? "repo" : "global", repo: scopeRepo, createdAt: new Date(nowMs).toISOString(), expiresAt: overrideExpiresAt };
     store.setSetting(onlineOverrideSettingKey(scopeRepo), JSON.stringify(override));
   }
-  return { ok: true, revoked, overrideExpiresAt, state: await syncAndResolveDelegation({ store, policy, repo, nowMs, ...envOpt }) };
+  return { ok: true, revoked, overrideExpiresAt, state: await syncAndResolveDelegation({ store, policy, repo, slug, nowMs, ...envOpt }) };
 }
 
 /** When the rest ends that the quiet window or the owner's script reports now. Null when neither does. */

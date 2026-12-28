@@ -12,6 +12,7 @@ import { changeBadgeConfig } from "../../../../usecases/badge.js";
 import { grantBoundedDelegationLease, returnOnlineDelegation } from "../../../../usecases/delegation/lease.js";
 import { reviewDecision } from "../../../../usecases/delegation/review-decision.js";
 import { buildGuidanceStatus, changeGuidance, switchGuidance } from "../../../../usecases/guidance.js";
+import { delegationScope } from "../../../../usecases/delegation/scope.js";
 import { loadQuotas } from "../../../../usecases/quotas.js";
 import { repoSlugOf } from "../../../../usecases/repo.js";
 import { formatDecisionReviewOutcome, hasDecisionOutcome } from "../../decision-outcome.js";
@@ -65,11 +66,11 @@ export class LocalClient implements HostClient {
   async grantLease({ scopeType, repoRoot, ...terms }: LeaseTerms): ReturnType<HostClient["grantLease"]> {
     const isRepo = scopeType === "repo", loaded = policyOf(isRepo, repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
-    return this.withStore((store) => grantBoundedDelegationLease({ store, policy: loaded.policy, scopeType, repo: isRepo ? slugOf(repoRoot) : null, nowMs: this.options.now(), ...terms }));
+    return this.withStore((store) => grantBoundedDelegationLease({ store, policy: loaded.policy, scopeType, repo: isRepo ? delegationScope(repoRoot, slugOf(repoRoot)).repo : null, nowMs: this.options.now(), ...terms }));
   }
   async revokeLease({ repoRoot, repoOnly }: Parameters<HostClient["revokeLease"]>[0]): Promise<Done> {
-    const loaded = policyOf(repoOnly, repoRoot), repo = slugOf(repoRoot);
-    const res = await this.withStore((store) => returnOnlineDelegation({ store, policy: loaded.ok ? loaded.policy : null, repo, repoOnly, nowMs: this.options.now() }));
+    const loaded = policyOf(repoOnly, repoRoot), scope = delegationScope(repoRoot, slugOf(repoRoot));
+    const res = await this.withStore((store) => returnOnlineDelegation({ store, policy: loaded.ok ? loaded.policy : null, ...scope, repoOnly, nowMs: this.options.now() }));
     return res.ok ? { ok: true } : res;
   }
   async testScript(request: ScriptTest): ReturnType<HostClient["testScript"]> {

@@ -61,10 +61,10 @@ export class HeldDecision extends Held {
   /** Leaves the choice to the owner. */
   escalate(result?: string): boolean { return this.commit({ status: "human" }, result); }
   /** Lets Oracle's choice stand for the owner's, in one transaction with the check that Oracle still may decide (ADR-0022). Returns why it may not. The case then waits for the owner. */
-  decide(decision: Omit<DelegationDecisionRecord, "caseId" | "reviewStatus" | "reviewedAt" | "createdAt">): string | null {
+  decide(decision: Omit<DelegationDecisionRecord, "caseId" | "reviewStatus" | "reviewedAt" | "createdAt">, scopeRepo: string | null): string | null {
     const nowIso = new Date().toISOString(), { record } = this;
     const settled = this.claim.store.settleDelegatedDecisionAtomically({
-      leaseId: decision.leaseId, nowIso, caseRecord: record, decisionRecord: { ...decision, caseId: record.caseId, reviewStatus: "pending", reviewedAt: null, createdAt: nowIso },
+      leaseId: decision.leaseId, scopeRepo, nowIso, caseRecord: record, decisionRecord: { ...decision, caseId: record.caseId, reviewStatus: "pending", reviewedAt: null, createdAt: nowIso },
     });
     if (settled.settled) return null;
     this.expected = { ...record, status: "human", updatedAt: nowIso };
