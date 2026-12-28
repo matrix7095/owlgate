@@ -187,6 +187,43 @@ describe("persistent model-catalog cache and discoverAvailableModels fallback", 
     }
   });
 
+  it("falls back to the newer catalog when an older probe batch saves last", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-catalog-order-"));
+    const listInstalledAgents = async () => ["claude", "codex"].map((id) => ({ id, name: id }));
+    const claudeOnly = { stateDir, probeAgents: new Set(["claude"]) };
+    const older = { agent: "claude", model: "old-model", family: "claude" };
+    const newer = { ...older, model: "new-model" };
+    const codex = { agent: "codex", model: "other", family: "openai" };
+    try {
+      const first = await discoverAvailableModels({
+        listInstalledAgents,
+        listModels: async (agent) => {
+          if (agent === "claude") return [older];
+          // The second project saves Claude before the first finishes probing Codex.
+          await discoverAvailableModels({ listInstalledAgents, listModels: async () => [newer] },
+            { ...claudeOnly, nowMs: 2000 });
+          return [codex];
+        },
+      }, { stateDir, nowMs: 1000 });
+      expect(first.available).toEqual([older, codex]);
+
+      const retry = await discoverAvailableModels({
+        listInstalledAgents, listModels: async () => { throw new Error("timeout"); },
+      }, { ...claudeOnly, nowMs: 3000 });
+      expect(retry.available).toEqual([{ ...newer, catalogFallbackReason: "timeout" }]);
+      expect(readModelCatalogCache(stateDir)).toEqual({
+        claude: { atMs: 2000, models: [newer] },
+        codex: { atMs: 1000, models: [codex] },
+      });
+
+      await discoverAvailableModels({ listInstalledAgents, listModels: async () => [] },
+        { ...claudeOnly, nowMs: 4000 });
+      expect(readModelCatalogCache(stateDir)["claude"]).toBeUndefined();
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to cached catalog on renewal-due failures, respects 14d TTL, refuses non-retryable errors, and filters supported agents", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-discover-cache-"));
     const t0 = 1_800_000_000_000;
