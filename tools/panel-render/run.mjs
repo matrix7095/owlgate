@@ -204,10 +204,18 @@ async function shoot(shots, trees) {
       tab.on("pageerror", (e) => problems.push(String(e)));
       tab.on("console", (m) => { if (m.type() === "error") problems.push(m.text()); });
       await tab.clock.setFixedTime(new Date(NOW));
-      await tab.goto(`${base}index.html?id=${encodeURIComponent(shot.tree)}&theme=${shot.theme}&width=${shot.width}`);
+      await tab.goto(`${base}index.html?id=${encodeURIComponent(shot.id)}&theme=${shot.theme}&width=${shot.width}`);
       await tab.waitForFunction(() => window.__shotReady === true, null, { timeout: 30_000 });
       const error = await tab.evaluate(() => window.__shotError);
       if (error || problems.length) throw new Error(`${shot.file}: ${[error, ...problems].filter(Boolean).join("\n")}`);
+      // A matching baseline can still show dark-theme icons on a light background.
+      if (/^settings_system(_en)?$/.test(shot.scenario)) {
+        const loaded = await tab.evaluate(() => [...document.images]
+          .filter((img) => img.naturalWidth > 0).map((img) => new URL(img.currentSrc).pathname));
+        const expected = ["openai", "opencode", "pi"].map((brand) => `/plugin/assets/icons/${brand}-${shot.theme}.png`);
+        const missing = expected.filter((path) => !loaded.includes(path));
+        if (missing.length) throw new Error(`${shot.file}: missing ${missing.join(", ")}; loaded ${loaded.join(", ")}`);
+      }
       // The panel fills the sidebar's height. Start short, then grow the window until nothing
       // scrolls, so a shot ends under the footer and grows or shrinks with the content.
       let height = 240;
@@ -223,7 +231,7 @@ async function shoot(shots, trees) {
       out.set(shot.file, await tab.locator("#root").screenshot({ animations: "disabled", caret: "hide" }));
       // A wider desktop font can clip short names even when the default screenshot matches.
       // Stress the same tree after capture so the platform font never enters the baselines.
-      if (shot.width === NARROW_WIDTH && /^(timeline_(host|project|worktree)|settings_policy)(_en)?$/.test(shot.tree)) {
+      if (shot.width === NARROW_WIDTH && /^(timeline_(host|project|worktree)|settings_policy)(_en)?$/.test(shot.scenario)) {
         const clipped = await tab.evaluate(async () => {
           const root = document.documentElement;
           root.style.setProperty("--app-font-family", "monospace, 'Noto Sans SC'");
@@ -287,16 +295,17 @@ async function main() {
   // README images are redrawn by --update; the check draws them into the report but compares only
   // the baselines, so a release (which changes the version they show) never fails it.
   const readme = only ? [] : README_VIEWS;
-  const jobs = [
-    ...names.map((n) => ({ id: n, scenario: n })),
-    ...readme.map((v) => ({ id: `readme:${v.out}`, scenario: v.scenario, acts: v.acts })),
-  ];
+  // The panel chooses image paths at mount time, before Chromium applies the theme.
+  const panels = names.flatMap((scenario) => THEMES.map((theme) => ({ id: `${scenario}.${theme}`, scenario, theme })));
+  const showcase = readme.map((v) => ({ id: `readme:${v.out}`, scenario: v.scenario, acts: v.acts, theme: "dark", file: v.out }));
+  const jobs = [...panels, ...showcase];
   console.log(`Rendering ${jobs.length} panel trees with Orca ${PIN.tag} ...`);
   const trees = new Map(renderTrees(jobs).map((r) => [r.id, r.id.startsWith("readme:") ? rename(r.tree) : r.tree]));
   const shots = [
-    ...names.flatMap((n) => THEMES.map((theme) => ({ tree: n, theme, width: WIDTH, scale: 1, file: `tests/visual/panel/${n}.${theme}.png` }))),
-    ...names.filter((n) => NARROW_VIEWS.includes(n.replace(/_en$/, ""))).map((n) => ({ tree: n, theme: "dark", width: NARROW_WIDTH, scale: 1, file: `tests/visual/panel/${n}.narrow.png` })),
-    ...readme.map((v) => ({ tree: `readme:${v.out}`, theme: "dark", width: WIDTH, scale: 2, file: v.out })),
+    ...panels.map((job) => ({ ...job, width: WIDTH, scale: 1, file: `tests/visual/panel/${job.id}.png` })),
+    ...panels.filter(({ theme, scenario }) => theme === "dark" && NARROW_VIEWS.includes(scenario.replace(/_en$/, "")))
+      .map((job) => ({ ...job, width: NARROW_WIDTH, scale: 1, file: `tests/visual/panel/${job.scenario}.narrow.png` })),
+    ...showcase.map((job) => ({ ...job, width: WIDTH, scale: 2 })),
   ];
   console.log(`Taking ${shots.length} shots ...`);
   const pngs = await shoot(shots, trees);

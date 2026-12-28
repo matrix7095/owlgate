@@ -17,7 +17,7 @@ for (const job of jobs) {
   let worker = null;
   try {
     if (main) worker = await mountWorker(await import(main), { host });
-    const mounted = await mount(await import(entry), { host, panelId: panel, persisted, theme });
+    const mounted = await mount(await import(entry), { host, panelId: panel, persisted, theme: job.theme ?? theme });
     for (const { event, payload } of events ?? []) await mounted.emit(event, payload);
     for (const act of job.acts ?? []) await mounted.press(query(act.press));
     result.tree = mounted.drawnTree();
