@@ -10,7 +10,7 @@ import { resolveOrcaCliBin } from "./bin.js";
 import {
   buildCheckMessagesArgs, buildSendMessageArgs, buildWorkerKeepOpenArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerShowArgs, buildWorkerStartArgs, buildWorkerStopArgs, buildWorktreeSetArgs,
 } from "./commands.js";
-import { parseOrcaRateLimits } from "./rate-limits.js";
+import { readRateLimits } from "./rate-limits.js";
 import { workerStartResult } from "./receipt.js";
 import {
   confirmedWorkerSuccess, type OrcaReply, parseAgentModelsOutcome, parseInstalledAgents, parseOrcaInboxMessages, parseReply, parseTerminal, parseWorkerRead, parseWorktreeAgents, parseWorktreeInfo,
@@ -92,7 +92,10 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async listRateLimits(): Promise<readonly OrcaAgentQuotaSnapshot[]> {
-    return parseOrcaRateLimits(await this.text(["account", "list", "--json"], { timeoutMs: QUOTA_TIMEOUT_MS }) ?? "");
+    const { exitCode, timedOut, stdout } = await this.run(["account", "list", "--json"], { timeoutMs: QUOTA_TIMEOUT_MS });
+    const agents = exitCode === 0 && !timedOut ? readRateLimits(stdout) : null;
+    if (!agents) throw new Error("Failed to read quotas from Orca.");
+    return agents;
   }
 
   async workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult> {

@@ -47,13 +47,19 @@ function parseProvider(key: string, entry: Record<string, unknown>): OrcaAgentQu
 
 /** `orca account list --json`. The first entry of an agent counts. */
 export function parseOrcaRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSnapshot[] {
+  return readRateLimits(jsonRaw) ?? [];
+}
+
+/** A failed account read has no snapshot. An empty rateLimits object is a snapshot. */
+export function readRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSnapshot[] | null {
   let limits: unknown;
   try {
     const { ok, result } = parseReply(jsonRaw);
     limits = ok ? result?.["rateLimits"] : null;
-  } catch { return []; }
+  } catch { return null; }
+  if (!isPlainObject(limits)) return null;
   const byAgent = new Map<string, OrcaAgentQuotaSnapshot>();
-  for (const [key, entry] of Object.entries(isPlainObject(limits) ? limits : {})) {
+  for (const [key, entry] of Object.entries(limits)) {
     if (!isPlainObject(entry) || (typeof entry["provider"] !== "string" && typeof entry["status"] !== "string")) continue;
     const parsed = parseProvider(key, entry);
     if (parsed.agent && !byAgent.has(parsed.agent)) byAgent.set(parsed.agent, parsed);

@@ -7,7 +7,7 @@ import { PLUGIN_VERSION } from "../../plugin-version.js";
 import type { GuidanceAction, GuidanceChanged, HostClient, Quotas } from "../client.js";
 import type { RemoteCliResult } from "../types.js";
 import type { PairedAccess } from "./access.js";
-import { type Data, listOf, objectOf, oneOf, paramsOf } from "./fields.js";
+import { type Data, listOf, objectOf, oneOf, paramsOf, textsOf } from "./fields.js";
 
 /** What another host says about its agents: the reminders that are set up for them, and how much of their quota is used. */
 const STATES = ["active", "paused_by_switch", "not_installed", "partial", "needs_trust", "disabled_by_user", "unsupported"] as const, HINTS = ["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"] as const;
@@ -51,9 +51,11 @@ export async function changeGuidance(host: PairedAccess, action: GuidanceAction,
 }
 
 export async function readQuotas(host: PairedAccess): Promise<Quotas> {
-  const res = await host.run(["quotas"]), data = res.output?.data, failed = (error: string): Quotas => ({ ok: false, agents: [], error });
-  if (isOutdated(res)) return failed(`Remote host ${host.name} CLI is outdated; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`);
-  if (!res.ok || !data) return failed(res.error ?? `Failed to load quotas from remote ${host.name}`);
-  const { agents, installedAgents: installed, fetchedAt } = data, names = Array.isArray(installed) ? installed.filter((name) => typeof name === "string").map((name: string) => name.trim().toLowerCase()).filter(Boolean) : undefined;
-  return { ok: true, agents: Array.isArray(agents) ? (agents as OrcaAgentQuotaSnapshot[]) : [], ...compact({ installedAgents: names && [...new Set(names)], fetchedAt: typeof fetchedAt === "string" && fetchedAt ? fetchedAt : undefined }) };
+  const res = await host.run(["quotas"]), data = res.output?.data;
+  if (isOutdated(res)) return { ok: false, agents: [], error: `Remote host ${host.name} CLI is outdated; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
+  const installed = (res.ok ? data : res.output?.error?.details)?.["installedAgents"];
+  const installedAgents = Array.isArray(installed) ? [...new Set(textsOf(installed).map((name) => name.trim().toLowerCase()).filter(Boolean))] : undefined;
+  const { agents, fetchedAt } = data ?? {};
+  if (!res.ok || !Array.isArray(agents)) return { ok: false, agents: [], ...compact({ installedAgents }), error: res.error ?? `Failed to load quotas from remote ${host.name}` };
+  return { ok: true, agents: agents as OrcaAgentQuotaSnapshot[], ...compact({ installedAgents, fetchedAt: typeof fetchedAt === "string" && fetchedAt ? fetchedAt : undefined }) };
 }
