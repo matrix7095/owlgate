@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.4.7
+
+### Patch Changes
+
+- 0fd8dbf: Repository leases now apply to linked worktrees without granting access to independent local repositories with the same folder name. If you still want to delegate in a local repository, grant a new lease there. Older leases identified only by the folder name no longer authorize decisions.
+- 0e25468: Failed quota reads now report an error and preserve the last successful snapshot until its original expiry. A successful empty result still clears the previous quotas.
+- 46fd507: When OwlGate publishes a reviewer PASS after a push or repeats it for the same commit, `owlgate/review` keeps the review summary, the case ID and the original `[same-family]` marker when present.
+- d31d4d2: `owlgate report` now removes a question from pending work when the plan records the owner's choice for that question and Oracle returns `NO_CHANGE`. The original question stays in history.
+
 ## 5.4.6
 
 ### Patch Changes

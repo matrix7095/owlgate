@@ -8103,9 +8103,9 @@ function isLeaseLive(lease, nowMs) {
   return Number.isFinite(expMs) && expMs > nowMs;
 }
 var ONLINE = { presence: "online", route: "default_online", reason: "Online; L1 decisions require human confirmation.", reasonCode: "online_default" }, budgetLeft = (lease) => Math.max(0, lease.maxDecisions - lease.usedDecisions);
-function blockedRoute({ paused, pep, policy }, lease) {
+function blockedRoute({ paused, pep, policy, unresolvedScope }, lease) {
   let presence = lease ? "resting" : "online";
-  return paused ? { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: !0 } : pep && !pep.allowed ? { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: !0 } : resolveDelegationConfig(policy).enabled ? null : { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: !0 };
+  return paused ? { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: !0 } : unresolvedScope ? { presence: "online", route: "pep_blocked", reason: "Cannot verify this repository\u2019s delegation scope.", reasonCode: "pep_blocked" } : pep && !pep.allowed ? { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: !0 } : resolveDelegationConfig(policy).enabled ? null : { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: !0 };
 }
 function leaseRoute(lease) {
   if (!lease) return null;
@@ -9006,6 +9006,7 @@ function decodeRoundOutcome(raw) {
     reviewerConclusion: { verdict, head_sha: p.head_sha, summary: p.summary, findings: p.findings, resolved_prior_ids: p.resolved_prior_ids },
     baseSha: nonEmptyString(p.base_sha),
     syncFingerprint: nonEmptyString(p.sync_fingerprint),
+    statusSameFamily: typeof p.status_same_family == "boolean" ? p.status_same_family : null,
     findings: objects(p.findings),
     resolvedPriorIds: strings(p.resolved_prior_ids),
     rulings: (objects(p.rulings) ?? []).map(decodeRuling),
@@ -9360,8 +9361,8 @@ function spendLease(sql, leaseId, nowIso) {
   let lease = readLease(sql, leaseId), name = `Delegation lease "${leaseId}"`;
   return lease ? lease.revokedAt !== null ? `${name} was revoked before Oracle returned.` : lease.expiresAt <= nowIso ? `${name} expired before Oracle returned.` : `${name} budget was exhausted (${lease.usedDecisions}/${lease.maxDecisions}) by a concurrent decision.` : `${name} no longer exists.`;
 }
-function settleDecision(sql, setting, { leaseId, nowIso, caseRecord, decisionRecord }) {
-  let isOwnerOnline = () => [caseRecord.repo || null, null].some((repo) => isOnlineOverrideLive(parseOnlineOverrideSetting(setting(onlineOverrideSettingKey(repo))), Date.parse(nowIso))), refusal = () => setting("paused") === "1" ? "owlgate dispatches were paused before decision settlement." : leaseId ? spendLease(sql, leaseId, nowIso) : isOwnerOnline() ? "Online override became active before Oracle returned." : null;
+function settleDecision(sql, setting, { leaseId, scopeRepo, nowIso, caseRecord, decisionRecord }) {
+  let isOwnerOnline = () => [...new Set([scopeRepo, caseRecord.repo, null].map(onlineOverrideSettingKey))].some((key) => isOnlineOverrideLive(parseOnlineOverrideSetting(setting(key)), Date.parse(nowIso))), refusal = () => setting("paused") === "1" ? "owlgate dispatches were paused before decision settlement." : leaseId ? spendLease(sql, leaseId, nowIso) : isOwnerOnline() ? "Online override became active before Oracle returned." : null;
   return sql.transaction(() => {
     let reason = refusal();
     return writeCase(sql, { ...caseRecord, status: reason ? "human" : "decided", updatedAt: nowIso }), reason ? { settled: !1, reason } : (DECISIONS.upsert(sql, decisionRecord), { settled: !0, lease: readLease(sql, leaseId) });
@@ -11129,16 +11130,17 @@ function parseProvider(key, entry) {
     updatedAt: finiteOf(entry.updatedAt) ?? null
   });
 }
-function parseOrcaRateLimits(jsonRaw) {
+function readRateLimits(jsonRaw) {
   let limits;
   try {
     let { ok, result } = parseReply(jsonRaw);
     limits = ok ? result?.rateLimits : null;
   } catch {
-    return [];
+    return null;
   }
+  if (!isPlainObject(limits)) return null;
   let byAgent = /* @__PURE__ */ new Map();
-  for (let [key, entry] of Object.entries(isPlainObject(limits) ? limits : {})) {
+  for (let [key, entry] of Object.entries(limits)) {
     if (!isPlainObject(entry) || typeof entry.provider != "string" && typeof entry.status != "string") continue;
     let parsed = parseProvider(key, entry);
     parsed.agent && !byAgent.has(parsed.agent) && byAgent.set(parsed.agent, parsed);
@@ -11327,7 +11329,9 @@ var CALL_TIMEOUT_MS = 15e3, WORKER_TIMEOUT_MS = 2e4, START_TIMEOUT_MS = 12e4, QU
     return parseWorktreeAgents(await this.text(["agent", "list", "--worktree", worktree, "--json"]) ?? "");
   }
   async listRateLimits() {
-    return parseOrcaRateLimits(await this.text(["account", "list", "--json"], { timeoutMs: QUOTA_TIMEOUT_MS }) ?? "");
+    let { exitCode, timedOut, stdout } = await this.run(["account", "list", "--json"], { timeoutMs: QUOTA_TIMEOUT_MS }), agents = exitCode === 0 && !timedOut ? readRateLimits(stdout) : null;
+    if (!agents) throw new Error("Failed to read quotas from Orca.");
+    return agents;
   }
   async workerStart(req) {
     return workerStartResult(await this.run(buildWorkerStartArgs(req), { cwd: req.cwd, timeoutMs: req.timeoutMs ?? START_TIMEOUT_MS }));
@@ -13739,7 +13743,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14543,6 +14547,27 @@ async function pickSide(git2, branch, known2) {
   return local && local !== remote && !await contains(local, remote) && await contains(remote, local) ? branch : names[1];
 }
 
+// src/usecases/delegation/scope.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { createHash as createHash8 } from "node:crypto";
+import { statSync as statSync7 } from "node:fs";
+function delegationScope(root, slug) {
+  if (!slug?.startsWith("local/")) return { repo: slug, slug };
+  try {
+    if (root) {
+      let { origin, common_dir: dir } = readProjectSource(root), identity = origin ? ["origin", origin] : directoryIdentity(dir);
+      if (identity)
+        return { repo: `local//v1/${createHash8("sha256").update(JSON.stringify(identity)).digest("hex")}`, slug };
+    }
+  } catch {
+  }
+  return { repo: null, slug };
+}
+function directoryIdentity(dir) {
+  let stat3 = statSync7(dir, { bigint: !0 });
+  return stat3.isDirectory() ? [dir, String(stat3.dev), String(stat3.ino), String(stat3.birthtimeNs)] : null;
+}
+
 // src/usecases/delegation/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var DEFAULT_EMPTY_POLICY = { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: !0, then: { action: "review" } }] }, toLeaseView = ({ revokedAt: _revoked, ...lease }) => lease, readLease2 = (store, nowMs, repo) => {
@@ -14558,31 +14583,33 @@ function syncPresenceMirror(store, nowMs = Date.now(), repo) {
   let lease = readLease2(store, nowMs, repo ?? null), expected = lease ? "resting" : "online";
   return store.getSetting("presence") !== expected && tryWrite(() => store.setSetting("presence", expected)), lease;
 }
-function readOnlineOverride(store, nowMs, repo, cleansUp) {
-  for (let key of repo?.trim() ? [onlineOverrideSettingKey(repo), onlineOverrideSettingKey(null)] : [onlineOverrideSettingKey(null)]) {
+function readOnlineOverride(store, nowMs, repo, slug, cleansUp) {
+  for (let key of new Set([repo, slug, null].map(onlineOverrideSettingKey))) {
     let raw = store.getSetting(key), override = raw ? parseOnlineOverrideSetting(raw) : null;
     if (isOnlineOverrideLive(override, nowMs)) return override;
     raw && cleansUp && tryWrite(() => store.deleteSetting(key));
   }
   return null;
 }
-function gatherFacts({ store, policy, repo = null, nowMs = Date.now() }) {
+function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now() }, readOnly = !1) {
+  let unresolvedScope = repo === null && slug !== null, lookup = readOnly ? readLease2 : syncPresenceMirror;
   return {
     policy: policy ?? DEFAULT_EMPTY_POLICY,
     nowMs,
-    repo,
+    repo: slug,
+    unresolvedScope,
     isPaused: store.getSetting("paused") === "1",
-    lease: syncPresenceMirror(store, nowMs, repo),
-    override: readOnlineOverride(store, nowMs, repo, !0)
+    lease: unresolvedScope ? null : lookup(store, nowMs, repo),
+    override: unresolvedScope ? null : readOnlineOverride(store, nowMs, repo, slug, !readOnly)
   };
 }
 function probeRequest(q, { policy, nowMs, repo }) {
   let { script, quiet_window: quietWindow } = resolveDelegationConfig(policy);
   return script ? { script, nowMs, quietWindow, repo, timezone: quietWindow?.timezone ?? DEFAULT_DELEGATION_TIMEZONE, ...q.bypassScriptCache ? { bypassCache: !0 } : {}, ...q.env ? { env: q.env } : {} } : null;
 }
-var openProbe = (q, facts) => facts.lease || facts.override || facts.isPaused ? null : probeRequest(q, facts);
-function describe2(store, { policy, nowMs, isPaused, lease, override }, scriptProbe, pep = null) {
-  let cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
+var openProbe = (q, facts) => facts.unresolvedScope || facts.lease || facts.override || facts.isPaused ? null : probeRequest(q, facts);
+function describe2(store, { policy, nowMs, isPaused, lease, override, unresolvedScope }, scriptProbe, pep = null) {
+  let cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, unresolvedScope, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
   return {
     presence: r.presence,
     route: r.route,
@@ -14646,7 +14673,7 @@ function resolveLinks(path) {
 // src/adapters/fs/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
-import { existsSync as existsSync12, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync12, realpathSync as realpathSync5, statSync as statSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync12, realpathSync as realpathSync5, statSync as statSync8, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname11, join as join19, posix as posix2, sep, win32 as win322 } from "node:path";
 var REPO_RUBRICS_REL_DIR = ".owlgate/rubrics", FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/, SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 function resolveGlobalRubricsDir(env, platform = process.platform) {
@@ -14697,7 +14724,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   if (!existsSync12(dirPath)) return { docs, warnings };
   let dirReal;
   try {
-    if (!statSync7(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
+    if (!statSync8(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
     dirReal = realpathSync5.native(dirPath);
   } catch (err) {
     return { docs, warnings: [`Failed to inspect rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
@@ -14716,7 +14743,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
         warnings.push(`Rejected rubric outside allowed directory (symlink escape): ${abs}`);
         continue;
       }
-      if (!statSync7(fileReal).isFile()) continue;
+      if (!statSync8(fileReal).isFile()) continue;
     } catch (err) {
       warnings.push(`Failed to resolve rubric ${abs}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
@@ -15323,7 +15350,7 @@ var sumChanges = (worktreePath, scope2, files) => ({ worktreePath, scope: scope2
 
 // src/apps/plugin/policy/scoped.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { statSync as statSync12 } from "node:fs";
+import { statSync as statSync13 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join24 } from "node:path";
 
@@ -15466,13 +15493,13 @@ function promoteFields(repoLayer, globalLayer, keys) {
 // src/adapters/fs/atomic-write.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync3, copyFileSync, existsSync as existsSync15, mkdirSync as mkdirSync6, readFileSync as readFileSync14, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync9, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, copyFileSync, existsSync as existsSync15, mkdirSync as mkdirSync6, readFileSync as readFileSync14, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync10, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname as dirname13, resolve as resolve9 } from "node:path";
 
 // src/adapters/fs/file-lock.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { closeSync, mkdirSync as mkdirSync5, openSync, readFileSync as readFileSync13, rmSync as rmSync2, statSync as statSync8, writeSync } from "node:fs";
+import { closeSync, mkdirSync as mkdirSync5, openSync, readFileSync as readFileSync13, rmSync as rmSync2, statSync as statSync9, writeSync } from "node:fs";
 import { dirname as dirname12, resolve as resolve8 } from "node:path";
 var HELD_POLICY_LOCKS = /* @__PURE__ */ new Set(), LOCK_STALE_MS = 3e4, LOCK_MAX_ATTEMPTS = 25, LOCK_RETRY_WAIT_MS = 20, SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4)), errMsg = (err) => err instanceof Error ? err.message : String(err), sleepSyncMs = (ms) => {
   try {
@@ -15532,7 +15559,7 @@ function withPolicyFileLocks(targetPaths, onTargetDirReady, fn, stamp = stampLoc
           }
           if (err?.code !== "EEXIST") return { ok: !1, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
           try {
-            if (Date.now() - statSync8(lockPath).mtimeMs > LOCK_STALE_MS) {
+            if (Date.now() - statSync9(lockPath).mtimeMs > LOCK_STALE_MS) {
               let owner = readLockOwner(lockPath);
               if (owner?.pid === void 0 || !isPidAlive(owner.pid)) {
                 rmSync2(lockPath, { force: !0 });
@@ -15594,7 +15621,7 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude, io = NODE_
   let mode = null;
   if (existsSync15(filePath)) {
     if (process.platform !== "win32") try {
-      mode = statSync9(filePath).mode & 511;
+      mode = statSync10(filePath).mode & 511;
     } catch {
     }
     copyFileSync(filePath, `${filePath}.bak`), tryChmod(`${filePath}.bak`, mode), repoRootForExclude && ensureRepoBackupExcluded(repoRootForExclude);
@@ -15623,9 +15650,9 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude, io = NODE_
 // src/adapters/fs/policy-file.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { readFileSync as readFileSync15 } from "node:fs";
-var failLoad = (source, path, error, issues) => ({ ok: !1, source, path, error, issues: issues.map(({ path: field, keyword, message }) => ({ path: field, keyword, message })) }), formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), sha256Of = (content) => createHash8("sha256").update(content).digest("hex"), messageOf = (err) => err instanceof Error ? err.message : String(err);
+var failLoad = (source, path, error, issues) => ({ ok: !1, source, path, error, issues: issues.map(({ path: field, keyword, message }) => ({ path: field, keyword, message })) }), formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), sha256Of = (content) => createHash9("sha256").update(content).digest("hex"), messageOf = (err) => err instanceof Error ? err.message : String(err);
 function parsePolicyYaml(raw, filePath, source) {
   try {
     return { ok: !0, parsed: (0, import_yaml3.parse)(raw.toString("utf8")), sha256: sha256Of(raw) };
@@ -15664,13 +15691,13 @@ var parseOverlayRaw = (raw, filePath, source) => checkOverlay(parsePolicyYaml(ra
 
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync17, statSync as statSync11 } from "node:fs";
+import { existsSync as existsSync17, statSync as statSync12 } from "node:fs";
 import { join as join22 } from "node:path";
 
 // src/adapters/fs/l2-rules.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml4 = __toESM(require_dist(), 1);
-import { readFileSync as readFileSync16, statSync as statSync10 } from "node:fs";
+import { readFileSync as readFileSync16, statSync as statSync11 } from "node:fs";
 var MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64, COMPILED_GLOB_CACHE = /* @__PURE__ */ new Map(), L2_FILE_CACHE = /* @__PURE__ */ new Map();
 function compileGlob(pattern) {
   let fn = COMPILED_GLOB_CACHE.get(pattern);
@@ -15718,7 +15745,7 @@ function parseL2RulesYaml(raw, sourceLabel) {
   }), cloneL2RuleSet(rules);
 }
 function loadL2RulesFromYaml(filePath) {
-  let st = statSync10(filePath), cached = L2_FILE_CACHE.get(filePath);
+  let st = statSync11(filePath), cached = L2_FILE_CACHE.get(filePath);
   if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cloneL2RuleSet(cached.rules);
   let rules = parseL2RulesYaml(readFileSync16(filePath, "utf8"), filePath);
   return L2_FILE_CACHE.size >= MAX_L2_FILE_CACHE && L2_FILE_CACHE.delete(L2_FILE_CACHE.keys().next().value), L2_FILE_CACHE.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, rules }), cloneL2RuleSet(rules);
@@ -15762,7 +15789,7 @@ function loadBundledL2Rules(repoRoot) {
 // src/adapters/fs/policy.ts
 var MAX_CACHED_DEFAULTS = 32, DEFAULTS = /* @__PURE__ */ new Map(), fileVersion = (path) => {
   try {
-    let { size, mtimeMs } = statSync11(path);
+    let { size, mtimeMs } = statSync12(path);
     return `${size}:${mtimeMs}`;
   } catch {
     return null;
@@ -16011,7 +16038,7 @@ function loadLocalScopedPolicy(scope2, repoPath, { env, platform, locale } = {})
 }
 var cachedGlobal = null;
 function stampOf(path) {
-  let info = path ? statSync12(path, { throwIfNoEntry: !1 }) : null;
+  let info = path ? statSync13(path, { throwIfNoEntry: !1 }) : null;
   return info ? `${path}:${info.size}:${info.mtimeMs}` : `${path}:absent`;
 }
 function loadCachedGlobalScopedPolicy({ locale = DEFAULT_LOCALE } = {}) {
@@ -16494,7 +16521,7 @@ function tryReadSlug(root) {
 async function readLocalSnapshot(host, request3 = {}) {
   let { nowMs, locale = DEFAULT_LOCALE } = request3, early = request3.activeWorkspaceRepo ?? request3.repoRoot ?? null, [sessions, listed, earlyDiff] = await Promise.all([listSessions(host), request3.repos ? null : listLocalProjects(host), early ? readWorktreeDiff(early) : null]), store = new SqliteV1Store(request3.v1DbPath ?? defaultV1DbPath());
   try {
-    let history = store.readStatusHistory(), primaryOf = oncePerFolder(resolvePrimaryRepoRoot), projects = listed ?? (needsWorkspaces(history, sessions) ? await listLocalProjects(host) : NO_PROJECTS), { repoRoot, repos, hiddenPaths, active: active2 } = chooseProjects(request3, projects, history, primaryOf), loaded = loadPolicyFor(repoRoot), pipelineInputs = history.map((entry) => describeCase(entry, { sessions, paths: projects.paths, homeDir: request3.homeDir, primaryOf })), delegation = syncAndResolveDelegationSync({ store, policy: loaded.ok ? loaded.policy : null, repo: repoRoot ? slugOf(repoRoot, history) : null, ...compact({ nowMs, bypassScriptCache: request3.bypassScriptCache || void 0 }) }), worktreeDiff = early ? earlyDiff : await readWorktreeDiff(active2 ?? repoRoot ?? ""), { snapshotVersion: _version, projectReports, ...status } = buildStatusSnapshot(store, {
+    let history = store.readStatusHistory(), primaryOf = oncePerFolder(resolvePrimaryRepoRoot), projects = listed ?? (needsWorkspaces(history, sessions) ? await listLocalProjects(host) : NO_PROJECTS), { repoRoot, repos, hiddenPaths, active: active2 } = chooseProjects(request3, projects, history, primaryOf), loaded = loadPolicyFor(repoRoot), pipelineInputs = history.map((entry) => describeCase(entry, { sessions, paths: projects.paths, homeDir: request3.homeDir, primaryOf })), delegation = syncAndResolveDelegationSync({ store, policy: loaded.ok ? loaded.policy : null, ...delegationScope(repoRoot, repoRoot ? slugOf(repoRoot, history) : null), ...compact({ nowMs, bypassScriptCache: request3.bypassScriptCache || void 0 }) }), worktreeDiff = early ? earlyDiff : await readWorktreeDiff(active2 ?? repoRoot ?? ""), { snapshotVersion: _version, projectReports, ...status } = buildStatusSnapshot(store, {
       pipelineInputs,
       delegation,
       liveCheckouts: repos.map(({ path }) => path),
@@ -16550,7 +16577,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/hosts/scripts/install.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import { existsSync as existsSync22, readFileSync as readFileSync18 } from "node:fs";
 import { join as join27 } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -16608,7 +16635,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   let pathOf = (name) => join27(pluginRoot, ...name.split("/")), missing = REQUIRED_FILES.find((name) => !existsSync22(pathOf(name)));
   if (missing) return { ok: !1, error: `Bundled CLI file not found in plugin: ${missing}` };
   let fileNames = [...REQUIRED_FILES, ...OPTIONAL_FILES.filter((name) => existsSync22(pathOf(name)))], files = Object.fromEntries(fileNames.map((name) => [name, readFileSync18(pathOf(name), "utf8")])), packed = gzipSync(Buffer.from(JSON.stringify({ installer: INSTALLER, files }), "utf8"), { level: 9 });
-  return { ok: !0, payload: { version: PLUGIN_VERSION, sha256: createHash9("sha256").update(packed).digest("hex"), base64: packed.toString("base64"), fileNames } };
+  return { ok: !0, payload: { version: PLUGIN_VERSION, sha256: createHash10("sha256").update(packed).digest("hex"), base64: packed.toString("base64"), fileNames } };
 }
 function buildCliInstallCommand(isWindows, expectedSha256) {
   let sha = expectedSha256.trim().toLowerCase();
@@ -18498,17 +18525,17 @@ function clearOnlineOverrides(store, isRepo, repo) {
 function revokeBoundedDelegationLeases(store, repo = null, nowMs = Date.now()) {
   return { revoked: store.revokeActiveDelegationLeases(new Date(nowMs).toISOString(), repo), activeLease: syncPresenceMirror(store, nowMs, repo) };
 }
-async function returnOnlineDelegation({ store, policy: given, repo = null, repoOnly = !1, nowMs = Date.now(), forDuration, untilClock, env }) {
+async function returnOnlineDelegation({ store, policy: given, repo = null, slug = repo, repoOnly = !1, nowMs = Date.now(), forDuration, untilClock, env }) {
   let policy = given ?? DEFAULT_EMPTY_POLICY, cfg = resolveDelegationConfig(policy), envOpt = env ? { env } : {}, scopeRepo = repoOnly ? repo : null;
   if (repoOnly && !repo) return failed2("Repo scope requires an active repository.");
   let asked = readExpiry({ ...untilClock ? { untilClock } : {}, nowMs, cfg, what: "override", duration: forDuration?.trim() ? forDuration : null });
   if (!asked.ok) return asked;
-  let { revoked, activeLease: activeLease2 } = revokeBoundedDelegationLeases(store, scopeRepo, nowMs), isPaused = store.getSetting("paused") === "1", untilMs = asked.atMs ?? (activeLease2 || isPaused || !cfg.enabled ? null : await restEndsAt({ policy, cfg, nowMs, repo, ...envOpt })), overrideExpiresAt = untilMs === null ? null : new Date(untilMs).toISOString();
+  let { revoked, activeLease: activeLease2 } = revokeBoundedDelegationLeases(store, scopeRepo, nowMs), isPaused = store.getSetting("paused") === "1", untilMs = asked.atMs ?? (activeLease2 || isPaused || !cfg.enabled ? null : await restEndsAt({ policy, cfg, nowMs, repo: slug, ...envOpt })), overrideExpiresAt = untilMs === null ? null : new Date(untilMs).toISOString();
   if (overrideExpiresAt) {
     let override = { scopeType: repoOnly ? "repo" : "global", repo: scopeRepo, createdAt: new Date(nowMs).toISOString(), expiresAt: overrideExpiresAt };
     store.setSetting(onlineOverrideSettingKey(scopeRepo), JSON.stringify(override));
   }
-  return { ok: !0, revoked, overrideExpiresAt, state: await syncAndResolveDelegation({ store, policy, repo, nowMs, ...envOpt }) };
+  return { ok: !0, revoked, overrideExpiresAt, state: await syncAndResolveDelegation({ store, policy, repo, slug, nowMs, ...envOpt }) };
 }
 async function restEndsAt({ policy, cfg, nowMs, repo, env }) {
   let probe = probeRequest(env ? { env } : {}, { policy, nowMs, repo }), { route } = resolveDelegationRoute({ policy, nowMs, paused: !1, activeLease: null, onlineOverride: null, scriptProbe: probe && await runDelegationScriptProbe(probe) });
@@ -18623,20 +18650,20 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/adapters/fs/agent-skill.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash11, randomBytes as randomBytes6 } from "node:crypto";
+import { createHash as createHash12, randomBytes as randomBytes6 } from "node:crypto";
 import { existsSync as existsSync25, lstatSync as lstatSync3, mkdirSync as mkdirSync9, readdirSync as readdirSync6, readFileSync as readFileSync22, realpathSync as realpathSync12, renameSync as renameSync4, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 import { dirname as dirname20, join as join34, relative as relative3 } from "node:path";
 
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync24, mkdirSync as mkdirSync8, readdirSync as readdirSync5, readFileSync as readFileSync21, realpathSync as realpathSync11, renameSync as renameSync3, statSync as statSync14, unlinkSync, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync24, mkdirSync as mkdirSync8, readdirSync as readdirSync5, readFileSync as readFileSync21, realpathSync as realpathSync11, renameSync as renameSync3, statSync as statSync15, unlinkSync, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir12 } from "node:os";
 import { dirname as dirname19, join as join33, resolve as resolve13 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync10 } from "node:fs";
 import { basename as basename7, dirname as dirname18, join as join32 } from "node:path";
 
@@ -18745,7 +18772,7 @@ import { dirname as dirname16, join as join30 } from "node:path";
 
 // src/adapters/fs/trusted-executables.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync23, realpathSync as realpathSync9, statSync as statSync13 } from "node:fs";
+import { existsSync as existsSync23, realpathSync as realpathSync9, statSync as statSync14 } from "node:fs";
 import { delimiter, dirname as dirname15, isAbsolute as isAbsolute2, join as join29, resolve as resolve12 } from "node:path";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], realPathOf = (path) => {
   try {
@@ -18757,7 +18784,7 @@ var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbr
 function realFile(path) {
   let real = realPathOf(path);
   try {
-    return real && statSync13(real).isFile() ? real : null;
+    return real && statSync14(real).isFile() ? real : null;
   } catch {
     return null;
   }
@@ -18765,7 +18792,7 @@ function realFile(path) {
 function realExecutable(path) {
   let real = realFile(path);
   try {
-    return real && (statSync13(real).mode & 73) !== 0 ? real : null;
+    return real && (statSync14(real).mode & 73) !== 0 ? real : null;
   } catch {
     return null;
   }
@@ -18994,7 +19021,7 @@ var defaultLauncherInput = (homeDir, orcaUserDataDir, platform) => ({
 });
 
 // src/adapters/fs/codex-hook-trust.ts
-var hashCodexHookIdentity = (identity) => `sha256:${createHash10("sha256").update(identity).digest("hex")}`;
+var hashCodexHookIdentity = (identity) => `sha256:${createHash11("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
     return join32(realpathSync10(dirname18(hooksJsonPath)), basename7(hooksJsonPath));
@@ -19579,7 +19606,7 @@ function writeTextAtomic(linkOrFilePath, content) {
   mkdirSync8(dir, { recursive: !0 });
   let prevMode = null;
   if (existsSync24(filePath)) try {
-    prevMode = statSync14(filePath).mode & 511;
+    prevMode = statSync15(filePath).mode & 511;
   } catch {
   }
   let tmpPath = join33(dir, `.owlgate-tmp-${process.pid}-${randomBytes5(4).toString("hex")}`);
@@ -19762,7 +19789,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 }
 
 // src/adapters/fs/agent-skill.ts
-var SKILL = "owlgate", MANIFEST = ".owlgate-managed.json", sha256 = (text4) => createHash11("sha256").update(text4).digest("hex"), bundledFiles = () => {
+var SKILL = "owlgate", MANIFEST = ".owlgate-managed.json", sha256 = (text4) => createHash12("sha256").update(text4).digest("hex"), bundledFiles = () => {
   let files = Object.fromEntries(Object.entries(getEmbeddedPackagedAssets()).filter(([rel]) => rel.startsWith(SKILL_ASSET_PREFIX)).map(([rel, text4]) => [rel.slice(SKILL_ASSET_PREFIX.length), text4]));
   if (files["SKILL.md"] === void 0) throw new Error("the bundled skill is missing from this build");
   return files;
@@ -19978,6 +20005,13 @@ async function changeGuidance(action, agent, given) {
     updatedPaths.push(...hooks.updatedPaths, ...skill.updatedPaths), warnings.push(...hooks.warnings, ...skill.warnings), preservedInertSlots += hooks.preservedInertSlots;
   }
   return targets.length === 0 && warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${isInstall ? "written" : "modified"}.`), isNew && switchGuidance(given, !0), { targets, updatedPaths, preservedInertSlots, warnings, ...codexTrust ? { codexTrust } : {}, status: buildGuidanceStatus(agents ? { ...given, installedAgents: agents } : given) };
+}
+
+// src/usecases/quotas.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+async function loadQuotas(listRateLimits, listInstalledAgents) {
+  let [agents, installed] = await Promise.allSettled([listRateLimits(), listInstalledAgents()]), ids = installed.status === "fulfilled" ? installed.value.map(({ id }) => id.trim().toLowerCase()).filter(Boolean) : [];
+  return { agents: agents.status === "fulfilled" ? agents.value : null, installedAgents: [...new Set(ids)] };
 }
 
 // src/apps/plugin/decision-outcome.ts
@@ -20250,10 +20284,10 @@ var LocalClient = class {
   }
   async grantLease({ scopeType, repoRoot, ...terms }) {
     let isRepo = scopeType === "repo", loaded = policyOf(isRepo, repoRoot);
-    return loaded.ok ? this.withStore((store) => grantBoundedDelegationLease({ store, policy: loaded.policy, scopeType, repo: isRepo ? slugOf2(repoRoot) : null, nowMs: this.options.now(), ...terms })) : { ok: !1, error: loaded.error };
+    return loaded.ok ? this.withStore((store) => grantBoundedDelegationLease({ store, policy: loaded.policy, scopeType, repo: isRepo ? delegationScope(repoRoot, slugOf2(repoRoot)).repo : null, nowMs: this.options.now(), ...terms })) : { ok: !1, error: loaded.error };
   }
   async revokeLease({ repoRoot, repoOnly }) {
-    let loaded = policyOf(repoOnly, repoRoot), repo = slugOf2(repoRoot), res = await this.withStore((store) => returnOnlineDelegation({ store, policy: loaded.ok ? loaded.policy : null, repo, repoOnly, nowMs: this.options.now() }));
+    let loaded = policyOf(repoOnly, repoRoot), scope2 = delegationScope(repoRoot, slugOf2(repoRoot)), res = await this.withStore((store) => returnOnlineDelegation({ store, policy: loaded.ok ? loaded.policy : null, ...scope2, repoOnly, nowMs: this.options.now() }));
     return res.ok ? { ok: !0 } : res;
   }
   async testScript(request3) {
@@ -20267,13 +20301,11 @@ var LocalClient = class {
     return outcome || (isDone ? { ok: !0, message: m.worker_decision_updated({}, this.lo) } : { ok: !1, error: (res.ok ? res.data.reason : res.message) || m.delegation_review_failed({}, this.lo) });
   }
   async readQuotas({ force } = {}) {
-    let { listRateLimits, listAgents, now } = this.options;
-    try {
-      let [agents, installed] = await Promise.all([listRateLimits ? listRateLimits() : new OrcaCliPort().listRateLimits(), listAgents({ isExact: !0, force }).catch(() => [])]);
-      return { ok: !0, agents, installedAgents: [...new Set(installed.map(({ id }) => id.trim().toLowerCase()).filter(Boolean))], fetchedAt: new Date(now()).toISOString() };
-    } catch (err) {
-      return { ok: !1, agents: [], error: messageOr(err, m.worker_quotas_read_failed({}, this.lo)) };
-    }
+    let { listRateLimits, listAgents, now } = this.options, { agents, installedAgents } = await loadQuotas(
+      async () => listRateLimits ? listRateLimits() : new OrcaCliPort().listRateLimits(),
+      async () => listAgents({ isExact: !0, force })
+    );
+    return agents ? { ok: !0, agents, installedAgents, fetchedAt: new Date(now()).toISOString() } : { ok: !1, agents: [], installedAgents, error: m.worker_quotas_read_failed({}, this.lo) };
   }
   async readGuidance(question = {}) {
     try {
@@ -20412,11 +20444,10 @@ async function changeGuidance2(host, action, agent) {
   return { ok: !0, ...compact({ status: readStatus2(data), warnings: told.length > 0 ? told : void 0, codexTrust: parseCodexTrustReceipt(data.codexTrust) ?? void 0 }) };
 }
 async function readQuotas(host) {
-  let res = await host.run(["quotas"]), data = res.output?.data, failed3 = (error) => ({ ok: !1, agents: [], error });
-  if (isOutdated(res)) return failed3(`Remote host ${host.name} CLI is outdated; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`);
-  if (!res.ok || !data) return failed3(res.error ?? `Failed to load quotas from remote ${host.name}`);
-  let { agents, installedAgents: installed, fetchedAt } = data, names = Array.isArray(installed) ? installed.filter((name) => typeof name == "string").map((name) => name.trim().toLowerCase()).filter(Boolean) : void 0;
-  return { ok: !0, agents: Array.isArray(agents) ? agents : [], ...compact({ installedAgents: names && [...new Set(names)], fetchedAt: typeof fetchedAt == "string" && fetchedAt ? fetchedAt : void 0 }) };
+  let res = await host.run(["quotas"]), data = res.output?.data;
+  if (isOutdated(res)) return { ok: !1, agents: [], error: `Remote host ${host.name} CLI is outdated; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
+  let installed = (res.ok ? data : res.output?.error?.details)?.installedAgents, installedAgents = Array.isArray(installed) ? [...new Set(textsOf(installed).map((name) => name.trim().toLowerCase()).filter(Boolean))] : void 0, { agents, fetchedAt } = data ?? {};
+  return !res.ok || !Array.isArray(agents) ? { ok: !1, agents: [], ...compact({ installedAgents }), error: res.error ?? `Failed to load quotas from remote ${host.name}` } : { ok: !0, agents, ...compact({ installedAgents, fetchedAt: typeof fetchedAt == "string" && fetchedAt ? fetchedAt : void 0 }) };
 }
 
 // src/apps/plugin/hosts/paired/client.ts
@@ -22339,14 +22370,14 @@ function confirmationState(snapshot, plan, pending) {
 
 // src/usecases/evidence/case-files.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import { readFileSync as readFileSync24 } from "node:fs";
 import { join as join37 } from "node:path";
 var caseRoundDir = (stateDir, caseId, round) => join37(stateDir, "cases", caseId, `round-${round}`), planSnapshotPath = (stateDir, caseId, round) => join37(caseRoundDir(stateDir, caseId, round), "plan-snapshot.md");
 function readWithHash(path, sha2562) {
   try {
     let bytes = readFileSync24(path);
-    return createHash12("sha256").update(bytes).digest("hex") === sha2562 ? bytes : null;
+    return createHash13("sha256").update(bytes).digest("hex") === sha2562 ? bytes : null;
   } catch {
     return null;
   }
@@ -22460,7 +22491,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/usecases/evidence/project-scope.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { existsSync as existsSync30, readFileSync as readFileSync25 } from "node:fs";
 import { join as join38 } from "node:path";
 
@@ -22468,7 +22499,7 @@ import { join as join38 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/usecases/evidence/project-scope.ts
-var NO_ORIGIN = "the origin default branch is unknown; push it first in a new project, else run `git fetch origin`, then `git remote set-head origin --auto`", digest = (...parts) => createHash13("sha256").update(JSON.stringify(parts)).digest("hex");
+var NO_ORIGIN = "the origin default branch is unknown; push it first in a new project, else run `git fetch origin`, then `git remote set-head origin --auto`", digest = (...parts) => createHash14("sha256").update(JSON.stringify(parts)).digest("hex");
 function readScopeAt2(repoRoot, sha) {
   let { basis, linked: _linked, ...scope2 } = parseProjectScope((path) => readLocalTextFileAtRef(repoRoot, sha, path, MAX_SCOPE_FILE_BYTES));
   return { ...scope2, sha, key: scope2.status === "unavailable" ? null : digest(basis) };
