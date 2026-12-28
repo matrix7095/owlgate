@@ -5,7 +5,8 @@
 
 ## Verification
 
-- [ ] `pnpm run verify` passed locally
+- [ ] Focused tests, relevant static checks and the L1 panel check passed locally (list commands below).
+- [ ] Full verification passed in the required Ubuntu Node 24 job (confirm before merge).
 - [ ] Every new check/rule includes a failing negative sample in `tests/meta/` or `tests/policy/l2/`
 - Evidence for the expected result and the stop condition (include both locales for UI changes)
 - Checks left unverified and why
