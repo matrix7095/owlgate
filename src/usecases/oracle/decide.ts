@@ -10,6 +10,7 @@ import { validateOracleConclusionSemantics } from "../../kernel/oracle-check.js"
 import { resolveReviewConfig } from "../../kernel/policy.js";
 import { collectUniqueMatchedPaths, type L2RuleSet } from "../../kernel/risk.js";
 import { encodeRoundResult } from "../../kernel/round-outcome.js";
+import { delegationScope } from "../delegation/scope.js";
 import { syncAndResolveDelegation, syncPresenceMirror, type DelegationStatusView } from "../delegation/state.js";
 import { envOption, refuse, type Desk, type Refusal } from "../desk.js";
 import { resolveReviewBaseDetails } from "../evidence/base.js";
@@ -43,7 +44,8 @@ export async function decide(desk: Desk, { path, timeoutMinutes }: DecideRequest
 
   const store = desk.ledger.openForWork(), nowMs = Date.now(), { policy } = loaded;
   await desk.ledger.stopOrphans();
-  const authority = await syncAndResolveDelegation({ store, policy, repo: desk.repo, nowMs, ...envOption(desk) }), { presence, route } = authority;
+  const scope = delegationScope(desk.repoRoot, desk.repo);
+  const authority = await syncAndResolveDelegation({ store, policy, ...scope, nowMs, ...envOption(desk) }), { presence, route } = authority;
   const pep = evaluateDelegationPep({ ...question, policy, activeLease: authority.activeLease, nowMs }, rules, new PicomatchGlobMatcher());
   if (!pep.allowed) return { kind: "blocked", presence, route, ...recordBlocked(desk, path, pep, nowMs) };
   if (!authority.allowOracleDecide) return { kind: "not_delegated", presence, route, reason: authority.reason };
@@ -52,7 +54,7 @@ export async function decide(desk: Desk, { path, timeoutMinutes }: DecideRequest
   if (choice.kind === "refused") return choice;
   const held = await askToChoose(desk, { path, timeoutMinutes }, question, choice);
   if (held.kind === "refused") return held;
-  return { kind: "answered", presence, route, caseId: held.round.caseId, conclusion: held.conclusion, choice, ...await settleDecision(desk, held, authority, rules) };
+  return { kind: "answered", presence, route, caseId: held.round.caseId, conclusion: held.conclusion, choice, ...await settleDecision(desk, held, authority, rules, scope.repo) };
 }
 
 /** A question that the rules keep for the owner. It is recorded without asking Oracle. */
@@ -86,14 +88,14 @@ function askToChoose(desk: Desk, { path, timeoutMinutes }: DecideRequest, { ques
 }
 
 /** A choice counts only if Oracle is sure, its undo command is harmless and Oracle may still decide now. */
-async function settleDecision(desk: Desk, held: HeldDecision, { route, activeLease }: DelegationStatusView, rules: L2RuleSet): Promise<{ readonly isDecided: boolean; readonly escalatedReason: string | undefined }> {
+async function settleDecision(desk: Desk, held: HeldDecision, { route, activeLease }: DelegationStatusView, rules: L2RuleSet, scopeRepo: string | null): Promise<{ readonly isDecided: boolean; readonly escalatedReason: string | undefined }> {
   const { conclusion: c } = held, isChoice = c.result === "DECIDE", undo = c.compensation ?? (c.rollback_plan ? { kind: "manual_steps", summary: c.rollback_plan } : null);
   let escalatedReason = isChoice ? doubtAbout(c, rules) : undefined;
   if (isChoice && !escalatedReason) {
     const lost = held.decide({
       route, leaseId: route === "lease" ? activeLease?.leaseId ?? null : null, optionId: c.option_id ?? null, confidence: c.confidence ?? null, rationale: c.rationale ?? null, compensationJson: undo && JSON.stringify(undo),
-    });
-    if (lost !== null) syncPresenceMirror(desk.ledger.open(), Date.now(), desk.repo);
+    }, scopeRepo);
+    if (lost !== null) syncPresenceMirror(desk.ledger.open(), Date.now(), scopeRepo);
     escalatedReason = lost ?? undefined;
   }
   const isDecided = isChoice && escalatedReason === undefined;

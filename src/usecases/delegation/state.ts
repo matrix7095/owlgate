@@ -36,8 +36,8 @@ export function syncPresenceMirror(store: StorePort, nowMs = Date.now(), repo?: 
 }
 
 /** The time until which the owner said to be back, for this repository or for all. */
-function readOnlineOverride(store: StorePort, nowMs: number, repo: string | null, cleansUp: boolean): OnlineOverrideView | null {
-  for (const key of repo?.trim() ? [onlineOverrideSettingKey(repo), onlineOverrideSettingKey(null)] : [onlineOverrideSettingKey(null)]) {
+function readOnlineOverride(store: StorePort, nowMs: number, repo: string | null, slug: string | null, cleansUp: boolean): OnlineOverrideView | null {
+  for (const key of new Set([repo, slug, null].map(onlineOverrideSettingKey))) {
     const raw = store.getSetting(key), override = raw ? parseOnlineOverrideSetting(raw) : null;
     if (isOnlineOverrideLive(override, nowMs)) return override;
     if (raw && cleansUp) tryWrite(() => store.deleteSetting(key));
@@ -49,12 +49,12 @@ interface Facts {
   readonly policy: OwlGatePolicy; readonly nowMs: number; readonly repo: string | null; readonly isPaused: boolean;
   readonly lease: ActiveDelegationLeaseView | null; readonly override: OnlineOverrideView | null;
 }
-export interface DelegationQuery { readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly nowMs?: number; readonly bypassScriptCache?: boolean; readonly env?: NodeJS.ProcessEnv }
+export interface DelegationQuery { readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly slug?: string | null; readonly nowMs?: number; readonly bypassScriptCache?: boolean; readonly env?: NodeJS.ProcessEnv }
 
-function gatherFacts({ store, policy, repo = null, nowMs = Date.now() }: DelegationQuery): Facts {
+function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now() }: DelegationQuery): Facts {
   return {
-    policy: policy ?? DEFAULT_EMPTY_POLICY, nowMs, repo, isPaused: store.getSetting("paused") === "1",
-    lease: syncPresenceMirror(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, true),
+    policy: policy ?? DEFAULT_EMPTY_POLICY, nowMs, repo: slug, isPaused: store.getSetting("paused") === "1",
+    lease: syncPresenceMirror(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, slug, true),
   };
 }
 
@@ -78,10 +78,10 @@ function describe(store: StorePort, { policy, nowMs, isPaused, lease, override }
 }
 
 /** The state for another host that asked for it. This read writes nothing and runs no script. */
-export function readForwardedDelegation(store: StorePort, policy: OwlGatePolicy | null, repo: string | null = null): DelegationStatusView {
+export function readForwardedDelegation(store: StorePort, policy: OwlGatePolicy | null, repo: string | null = null, slug = repo): DelegationStatusView {
   const nowMs = Date.now(), known = policy ?? DEFAULT_EMPTY_POLICY;
   if (resolveDelegationConfig(known).script) throw new Error("Script-based delegation requires regular status");
-  return describe(store, { policy: known, nowMs, repo, isPaused: store.getSetting("paused") === "1", lease: readLease(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, false) }, null);
+  return describe(store, { policy: known, nowMs, repo: slug, isPaused: store.getSetting("paused") === "1", lease: readLease(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, slug, false) }, null);
 }
 
 export function syncAndResolveDelegationSync(q: DelegationQuery): DelegationStatusView {
