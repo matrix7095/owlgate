@@ -41,11 +41,11 @@ Before editing source code for any non-trivial change (new features, multi-file 
 
 ## Before merging a branch
 
-1. Merge the latest `origin/main` into the branch (or enqueue the PR once GitHub Merge Queue is enabled).
+1. Start new branches from the latest `origin/main`. Before merging, check for conflicts and changes to shared interfaces or dependencies. If main advances independently, keep the branch and its valid test results. Update it and retest affected paths when integration requires it or branch rules demand it. Use GitHub Merge Queue when enabled.
 2. Feature PRs do **not** commit `bin/owlgate.bundle.mjs` or `bin/owlgate-worker.bundle.mjs`: `pnpm run build` writes gitignored `dist/owlgate.mjs` and `dist/owlgate-worker.mjs`, while `pnpm run build:shipped` updates committed `bin/*.bundle.mjs` on the rolling `Version Packages` PR. For local `orca plugin dev load <dir>` or L3 live shots, run `pnpm run build:shipped` without committing `bin/*.bundle.mjs`.
-3. Run `pnpm run verify` and fix every failure before you open or update the pull request.
-   Commit the scoped changes. In a clean Orca worktree run `owlgate review` before pushing or opening a PR. On `BLOCK`, fix the blockers, verify, commit and repeat. On a human escalation, stop the affected action. An override requires explicit user authorization. Confirm `owlgate/review` on the pushed SHA and check CI before merging.
-4. When developing across parallel worktrees, prefer adding a dedicated `tests/unit/<feature>.test.ts` file rather than appending to monolithic suites (`tests/unit/reviewer-flow.test.ts`, `tests/plugin/v1-panel.test.ts`), and merge directly when `owlgate review` returns `PASS` with only non-blocking notes.
+3. Before each commit, run the [focused local checks](CONTRIBUTING.md#local-checks-and-pr-ci) and fix failures. PR CI runs the full `pnpm run verify` suite.
+   Commit the scoped changes. In a clean Orca worktree run `owlgate review` before pushing or opening a PR. On `BLOCK`, fix the blockers, verify, commit and repeat. On a human escalation, stop the affected action. An override requires explicit user authorization. Before merging, confirm the PR is mergeable and both `owlgate/review` and required CI checks passed for the current PR head.
+4. When developing across parallel worktrees, prefer adding a dedicated `tests/unit/<feature>.test.ts` file rather than appending to monolithic suites (`tests/unit/reviewer-flow.test.ts`, `tests/plugin/v1-panel.test.ts`). Once the checks above pass, non-blocking review notes need no further approval.
 
 ## Hand off the result
 
