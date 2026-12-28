@@ -18,6 +18,26 @@ function isObj(v: unknown): v is JsonObj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function uniqueNumberBranch(node: JsonObj, branches: readonly unknown[]): JsonObj | null {
+  if (Object.keys(node).length !== 1) return null;
+  let numeric: JsonObj | null = null;
+  for (const branch of branches) {
+    // Draft-07 refs ignore sibling types, and an integer alternative can cover a lost value.
+    if (!isObj(branch) || "$ref" in branch || typeof branch["type"] !== "string") return null;
+    if (branch["type"] === "integer") return null;
+    if (branch["type"] !== "number") continue;
+    if (numeric || Object.keys(branch).some((k) => !["type", "minimum", "maximum"].includes(k))) {
+      return null;
+    }
+    numeric = branch;
+  }
+  return numeric;
+}
+
+function isEmptyNumberInterval({ minimum, maximum }: JsonObj): boolean {
+  return typeof minimum === "number" && typeof maximum === "number" && minimum > maximum;
+}
+
 function normalizeSchemaTypes(raw: unknown): readonly string[] | null {
   if (typeof raw === "string") return [raw];
   if (Array.isArray(raw) && raw.every((x) => typeof x === "string")) {
@@ -226,6 +246,13 @@ export function diffSchemas(schemaName: string, rawPrev: JsonObj, rawNext: JsonO
       if (!Array.isArray(nb)) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `${kw} constraint removed or replaced incompatibly` });
       else {
         if (nb.length < prev[kw].length) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `${kw} branches reduced (${prev[kw].length} -> ${nb.length})` });
+        if (kw === "anyOf" && nb.length === prev[kw].length) {
+          const before = uniqueNumberBranch(prev, prev[kw]);
+          const after = uniqueNumberBranch(next, nb);
+          if (before && after && !isEmptyNumberInterval(before)) {
+            sub(before, after, `${path}.anyOf[${nb.indexOf(after)}]`);
+          }
+        }
         const nextRefs = new Set(nb.map((b) => (isObj(b) && typeof b["$ref"] === "string" ? b["$ref"] : null)).filter(Boolean));
         for (const b of prev[kw]) if (isObj(b) && typeof b["$ref"] === "string" && !nextRefs.has(b["$ref"])) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `branch $ref ${JSON.stringify(b["$ref"])} removed from ${kw}` });
       }
