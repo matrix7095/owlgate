@@ -155,6 +155,29 @@ it("does not use a different remote or a stale destination to fill a gap in the 
   expect(await push(p, middle, started, [])).toMatchObject({ reason: "head_reviewed" });
 });
 
+it("checks all advertised destinations, including deletions, before scheduling a status", async () => {
+  const p = planProject(cleanup), started: string[] = [], missing = "0".repeat(40);
+  p.git("remote", "add", "origin", url);
+  const old = p.git("rev-parse", "HEAD");
+  const middle = p.commit({ "two.ts": "two" });
+  p.git("update-ref", "refs/remotes/origin/backup", middle);
+  const head = p.commit({ "three.ts": "three" });
+  expect(await p.run(["review", "--base", middle])).toMatchObject(reviewed);
+  const feature = `refs/heads/feature ${head} refs/heads/feature ${old}`;
+  for (const [source, prior, count] of [[head, missing, 2], [head, old, 2], [missing, old, 1]] as const) {
+    const second = `${source === missing ? "(delete)" : "refs/heads/feature"} ${source} refs/heads/backup ${prior}`;
+    for (const remote of [[], ["origin", url]]) {
+      const result = await runCli(["check-push", "--stdin", ...remote, "--json"], {
+        ...p.ctx, stdinText: `${feature}\n${second}\n`, startAfterPush: ({ headSha }) => { started.push(headSha); },
+      });
+      expect(result).toMatchObject({ exitCode: 0, output: { data: {
+        allowed: true, reason: "unreviewed_head", reminders: Array(count).fill({ code: "UNREVIEWED_HEAD" }),
+      } } });
+      expect(started).toEqual([]);
+    }
+  }
+});
+
 it("keeps Oracle plan and decide rules on the parent when the review base is unknown", async () => {
   const p = unknownDefault("trunk");
   const rules = (name: string, rounds: number) => ({
