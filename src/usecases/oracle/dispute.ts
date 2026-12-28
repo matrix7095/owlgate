@@ -4,7 +4,7 @@ import { shouldAutoArbitrateRound } from "../../kernel/review-loop.js";
 import { resolveAuthor } from "../author.js";
 import { envOption, refuse, type Desk, type Refusal } from "../desk.js";
 import { resolveForgeSafe } from "../publish.js";
-import { countDecidedArbitrations } from "../records.js";
+import { countDecidedArbitrations, earlierBlocks } from "../records.js";
 import { isWorkerHandleAlive } from "../worker/terminal.js";
 import { arbitrate, type ArbitrationResult } from "./arbitrate.js";
 
@@ -23,7 +23,7 @@ export async function disputeFinding(desk: Desk, { caseId, findingId, reason, ar
   const isForwarded = Boolean(reviewer && await isWorkerHandleAlive(orca, reviewer)
     && (await orca.sendMessage({ to: reviewer, type: "handoff", subject: `Author dispute on ${findingId}`, body: `Case ${caseId}, finding ${findingId}: ${reason}`, ...(from ? { fromTerminal: from } : {}) })).ok);
   const loaded = loadPolicy(repoRoot, envOption(desk)), { arbitrate_after: arbitrateAfter, max_rounds: maxRounds } = loaded.ok ? resolveReviewConfig(loaded.policy) : DEFAULT_REVIEW_CONFIG;
-  const isDue = isAsked || shouldAutoArbitrateRound(review.round, countDecidedArbitrations(store, review.repo, caseId), { arbitrateAfter, maxRounds });
+  const isDue = isAsked || shouldAutoArbitrateRound(review.round + earlierBlocks(store, caseId), countDecidedArbitrations(store, review.repo, caseId), { arbitrateAfter, maxRounds });
   return { kind: "disputed", isForwarded, arbitration: isDue ? await arbitrateByHand(desk, caseId) : null };
 }
 

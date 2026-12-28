@@ -10,10 +10,19 @@ afterEach(() => {
   for (const fn of cleanup.splice(0)) fn();
 });
 
-async function question(preexisting = false, flags: string[] = []) {
+async function question(preexisting = false, flags: string[] = [], rebased = false) {
   const p = planProject(cleanup), port = p.ctx.orca;
   p.commit({ "src/b.ts": "b\n" });
-  const head = p.commit({ "src/a.ts": "b\n" });
+  p.commit({ "src/a.ts": "b\n" });
+  if (rebased) {
+    p.state.review = { verdict: "BLOCK", findings: [{ id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "Original blocker", evidence: "e", repro: null, acceptance_criteria: "a", prior_id: null }] };
+    expect((await p.run(["review"])).result).toBe("BLOCK");
+    p.specs.length = 0;
+    p.state.review = null;
+    p.main({ "another.ts": "other\n" });
+    p.git("rebase", "origin/main");
+  }
+  const head = p.git("rev-parse", "HEAD");
   p.state.pr = { number: "23", headSha: head, baseBranch: "main", state: "open" };
   const releases: string[] = [], checks: string[] = [], closed: string[] = [];
   let file = "", answer = "";
@@ -48,6 +57,16 @@ async function question(preexisting = false, flags: string[] = []) {
   const checkpoint = decodeRoundOutcome(source().result)?.questionCheckpoint;
   return { p, state, file, answer, head, releases, checks, closed, first, source, checkpoint };
 }
+
+it("retains a live first-round question after a verified rebase and validates its answer", async () => {
+  const { p, state, file, answer, first, checkpoint } = await question(false, [], true);
+  expect(checkpoint).toBeTruthy();
+  expect(p.specs[0]).toContain("Original blocker");
+  expect(await p.run(["review"])).toMatchObject({ result: "REVIEWER_QUESTION", dispatched: 0 });
+  state.waiting = false;
+  writeFileSync(file, answer);
+  expect(await p.run(["review"])).toMatchObject({ exit: 0, dispatched: 0, data: { recoveredFrom: first.caseId } });
+});
 
 it("keeps the question until review checks the original answer and releases just that dispatch", async () => {
   const { p, state, file, answer, head, releases, checks, closed, first, source } = await question();

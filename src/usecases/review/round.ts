@@ -113,7 +113,8 @@ async function recordFailure(owned: OwnedReview, session: Stopped, tab: string |
   timing.enter();
   const endedAt = new Date().toISOString();
   const checkpoint = session.kind === "question" && recovery && timing.attempts === 1 && checkpointQuestion(recovery, session.roundRecord, endedAt, deadlineMs);
-  const result = encodeRoundResult({ ...(checkpoint ? { question_checkpoint: checkpoint } : {}), ...(attention ? { attention } : {}), ...storedWarnings(basis.risk), timing_ms: timing.ms, attempts: timing.attempts });
+  const result = encodeRoundResult({ ...(owned.claim.sequence ? { review_scope: { blockedCaseId: owned.claim.sequence.source.caseId } } : {}),
+    ...(checkpoint ? { question_checkpoint: checkpoint } : {}), ...(attention ? { attention } : {}), ...storedWarnings(basis.risk), timing_ms: timing.ms, attempts: timing.attempts });
   const end = { round: { ...session.roundRecord, endedAt, ...(note ? { reason: note } : {}), result } };
   const isOwned = basis.rework && (session.kind === "timeout" || session.kind === "worker_failed") ? owned.giveBack(end) : owned.settle({ status }, end);
   if (!isOwned) {
