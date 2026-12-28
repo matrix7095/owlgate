@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { canonicalProjectPathKey } from "../../adapters/fs/project-path.js";
+import { remoteIdentity } from "../../kernel/remote-url.js";
 import { computeReviewerQualitySummary } from "../../kernel/review-quality.js";
 import { decodeRoundOutcome, isSameFamily } from "../../kernel/round-outcome.js";
 import { isPlainObject } from "../../kernel/utils.js";
@@ -43,7 +44,8 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
   });
   const decisionCases = store.reportDecisionCases(since), decisions = store.listDelegationDecisions({ sinceIso: since }).filter((d) => { const c = decisionCases.get(d.caseId); return !scope || (c !== undefined && isInScope(c)); }).map((d) => describeDecision(d, decisionCases.get(d.caseId)));
   const { activity, usage, recoveredReviewIds } = summarizeActivity(store.reportActivity(since, includeUsage).filter(isInScope), includeUsage, env?.["HOME"] || env?.["USERPROFILE"]), watchpoints = store.reportWatchpoints(since);
-  const actionableCases = actionableReportCases(cases, rounds, recoveredReviewIds);
+  // Only after scoping can the short and full labels stand for the same retry.
+  const actionableCases = actionableReportCases(scope?.origin ? cases.map((c) => c.repo === scope.repo ? c : { ...c, repo: scope.repo }) : cases, rounds, recoveredReviewIds);
   const countReviews = (status: CaseStatus) => reviews.filter((c) => c.status === status).length, countOracles = (kind: CaseKind) => oracles.filter((c) => c.kind === kind).length, planned = planCoverage.filter((r) => r.planCaseId !== null).length;
   const report = {
     since, totalCases: cases.length,
@@ -67,8 +69,25 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
 
 function scopeFilter(scope: ReportProjectScope | null, host: ReportHost, excluded: Set<string>): (target: { readonly repo: string; readonly worktreePath: string }) => boolean {
   if (!scope) return () => true;
-  const lookup = { resolveEffectivePrimary: oncePerFolder(host.resolveEffectivePrimaryRoot), pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
-  return (target) => matchesReportProjectScope(target, scope, lookup);
+  const resolveEffectivePrimary = oncePerFolder(host.resolveEffectivePrimaryRoot);
+  const lookup = { resolveEffectivePrimary, pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
+  const { origin } = scope;
+  if (!origin) return (target) => matchesReportProjectScope(target, scope, lookup);
+
+  // URL records contain the last two segments, scp records the full path. Neither identifies the host.
+  const full = origin.slice(origin.indexOf("/") + 1), short = full.split("/").slice(-2).join("/");
+  const belongs = oncePerFolder((path) => {
+    const key = canonicalProjectPathKey(path);
+    if (key === scope.repoRoot) return true;
+    if (host.pathExists(path)) return Boolean(resolveEffectivePrimary(path)) && remoteIdentity(host.resolveOriginUrl(path)) === origin;
+    if (scope.registeredWorktreeKeys?.has(key)) return true;
+    lookup.onUnprovenRemovedWorktree(path);
+    return false;
+  });
+  return (target) => {
+    if (target.repo === full || target.repo === short) return belongs(target.worktreePath);
+    return (!target.repo || /^local\//i.test(target.repo)) && matchesReportProjectScope(target, scope, lookup);
+  };
 }
 
 function describeDecision(d: DelegationDecisionRecord, c: CaseRecord | undefined) {
