@@ -46,15 +46,19 @@ function readOnlineOverride(store: StorePort, nowMs: number, repo: string | null
 }
 
 interface Facts {
+  readonly unresolvedScope: boolean;
   readonly policy: OwlGatePolicy; readonly nowMs: number; readonly repo: string | null; readonly isPaused: boolean;
   readonly lease: ActiveDelegationLeaseView | null; readonly override: OnlineOverrideView | null;
 }
 export interface DelegationQuery { readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly slug?: string | null; readonly nowMs?: number; readonly bypassScriptCache?: boolean; readonly env?: NodeJS.ProcessEnv }
 
-function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now() }: DelegationQuery): Facts {
+function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now() }: DelegationQuery, readOnly = false): Facts {
+  const unresolvedScope = repo === null && slug !== null;
+  const lookup = readOnly ? readLease : syncPresenceMirror;
   return {
-    policy: policy ?? DEFAULT_EMPTY_POLICY, nowMs, repo: slug, isPaused: store.getSetting("paused") === "1",
-    lease: syncPresenceMirror(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, slug, true),
+    policy: policy ?? DEFAULT_EMPTY_POLICY, nowMs, repo: slug, unresolvedScope, isPaused: store.getSetting("paused") === "1",
+    lease: unresolvedScope ? null : lookup(store, nowMs, repo),
+    override: unresolvedScope ? null : readOnlineOverride(store, nowMs, repo, slug, !readOnly),
   };
 }
 
@@ -65,10 +69,10 @@ export function probeRequest(q: Pick<DelegationQuery, "bypassScriptCache" | "env
   return { script, nowMs, quietWindow, repo, timezone: quietWindow?.timezone ?? DEFAULT_DELEGATION_TIMEZONE, ...(q.bypassScriptCache ? { bypassCache: true } : {}), ...(q.env ? { env: q.env } : {}) };
 }
 /** The script is asked only when nothing else has decided. */
-const openProbe = (q: DelegationQuery, facts: Facts) => (facts.lease || facts.override || facts.isPaused ? null : probeRequest(q, facts));
+const openProbe = (q: DelegationQuery, facts: Facts) => (facts.unresolvedScope || facts.lease || facts.override || facts.isPaused ? null : probeRequest(q, facts));
 
-function describe(store: StorePort, { policy, nowMs, isPaused, lease, override }: Facts, scriptProbe: DelegationScriptProbeResult | null, pep: DelegationPepResult | null = null): DelegationStatusView {
-  const cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
+function describe(store: StorePort, { policy, nowMs, isPaused, lease, override, unresolvedScope }: Facts, scriptProbe: DelegationScriptProbeResult | null, pep: DelegationPepResult | null = null): DelegationStatusView {
+  const cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, unresolvedScope, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
   return {
     presence: r.presence, route: r.route, reason: r.reason, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.reasonParams ? { reasonParams: r.reasonParams } : {}),
     allowOracleDecide: r.allowOracleDecide, enabled: cfg.enabled, activeLease: r.activeLease, remainingLeaseMs: r.remainingLeaseMs, remainingBudget: r.remainingBudget,
@@ -79,9 +83,9 @@ function describe(store: StorePort, { policy, nowMs, isPaused, lease, override }
 
 /** The state for another host that asked for it. This read writes nothing and runs no script. */
 export function readForwardedDelegation(store: StorePort, policy: OwlGatePolicy | null, repo: string | null = null, slug = repo): DelegationStatusView {
-  const nowMs = Date.now(), known = policy ?? DEFAULT_EMPTY_POLICY;
-  if (resolveDelegationConfig(known).script) throw new Error("Script-based delegation requires regular status");
-  return describe(store, { policy: known, nowMs, repo: slug, isPaused: store.getSetting("paused") === "1", lease: readLease(store, nowMs, repo), override: readOnlineOverride(store, nowMs, repo, slug, false) }, null);
+  const facts = gatherFacts({ store, policy, repo, slug }, true);
+  if (!facts.unresolvedScope && resolveDelegationConfig(facts.policy).script) throw new Error("Script-based delegation requires regular status");
+  return describe(store, facts, null);
 }
 
 export function syncAndResolveDelegationSync(q: DelegationQuery): DelegationStatusView {

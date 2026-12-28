@@ -59,6 +59,46 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
   const l2Rules = loadL2RulesFromYaml(join(process.cwd(), "policy", "l2-rules.yaml"));
   const glob = new PicomatchGlobMatcher();
 
+  it("does not fall back to a schedule or a global lease when the local Git directory cannot be resolved", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-unresolved-lease-"));
+    const v1DbPath = join(home, "ledger.sqlite"), policy = join(home, "policy.yaml");
+    const env = { ...process.env, HOME: home, OWLGATE_GLOBAL_POLICY_PATH: policy, OWLGATE_STATE_DIR: home, OWLGATE_V1_DB_PATH: v1DbPath };
+    const cwd = initGitRepo(undefined, join(home, "app"));
+    const presence = (...args: string[]) => runCli(["presence", ...args, "--json"], { cwd, v1DbPath, env });
+    const blocked = { presence: "online", route: "pep_blocked", allowOracleDecide: false, activeLease: null };
+    const store = new SqliteV1Store(v1DbPath);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
+    try {
+      writeFileSync(policy, MINIMAL_GLOBAL_POLICY + 'delegation:\n  quiet_window: { start: "00:00", end: "23:59", timezone: "UTC" }\n');
+      expect((await presence("status")).output.data?.["route"]).toBe("quiet_window");
+      expect((await presence("online", "--repo", "--for", "1h")).exitCode).toBe(0);
+      vi.stubEnv("PATH", home);
+      expect((await presence("show")).output.data).toMatchObject(blocked);
+      const status = await runCli(["status", "--all", "--json"], { cwd, v1DbPath, env });
+      expect(status.output.data?.["delegation"]).toMatchObject(blocked);
+      vi.unstubAllEnvs();
+      expect((await presence("status")).output.data?.["reasonCode"]).toBe("online_override");
+
+      const global = (await presence("resting", "--global")).output.data?.["lease"];
+      const grant = await presence("resting", "--repo", "--max-decisions", "1");
+      const key = (grant.output.data?.["lease"] as { repo: string }).repo;
+      const lease = store.getActiveDelegationLease(new Date().toISOString(), key)!;
+      store.grantDelegationLease({ ...lease, usedDecisions: 1 });
+      vi.stubEnv("PATH", home);
+      expect((await presence("status")).output.data).toMatchObject(blocked);
+      expect(readForwardedDelegation(store, null, null, "local/app")).toMatchObject(blocked);
+      for (const action of ["resting", "online", "revoke"]) expect((await presence(action, "--repo")).exitCode).toBe(2);
+      expect(readForwardedDelegation(store, null).activeLease).toEqual(global);
+      vi.unstubAllEnvs();
+      expect((await presence("status")).output.data).toMatchObject({ route: "lease", allowOracleDecide: false, remainingBudget: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("shares a local lease with linked worktrees only and never adopts a legacy basename", async () => {
     const home = mkdtempSync(join(tmpdir(), "owlgate-local-lease-"));
     const v1DbPath = join(home, "ledger.sqlite"), policy = join(home, "policy.yaml");

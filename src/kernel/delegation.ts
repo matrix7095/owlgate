@@ -117,6 +117,7 @@ export interface DelegationPepResult {
 
 export interface DelegationRouteInput {
   readonly policy: OwlGatePolicy;
+  readonly unresolvedScope?: boolean;
   readonly nowMs: number;
   readonly paused?: boolean;
   readonly activeLease?: ActiveDelegationLeaseView | null;
@@ -291,9 +292,10 @@ const ONLINE: RouteChoice = { presence: "online", route: "default_online", reaso
 const budgetLeft = (lease: ActiveDelegationLeaseView): number => Math.max(0, lease.maxDecisions - lease.usedDecisions);
 
 /** A pause, a failed enforcement check or a disabled policy wins over every reason to delegate. */
-function blockedRoute({ paused, pep, policy }: DelegationRouteInput, lease: ActiveDelegationLeaseView | null): RouteChoice | null {
+function blockedRoute({ paused, pep, policy, unresolvedScope }: DelegationRouteInput, lease: ActiveDelegationLeaseView | null): RouteChoice | null {
   const presence = lease ? "resting" : "online";
   if (paused) return { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: true };
+  if (unresolvedScope) return { presence: "online", route: "pep_blocked", reason: "Cannot verify this repository’s delegation scope.", reasonCode: "pep_blocked" };
   if (pep && !pep.allowed) return { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: true };
   if (resolveDelegationConfig(policy).enabled) return null;
   return { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: true };
