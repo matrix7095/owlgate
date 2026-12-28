@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -58,6 +58,13 @@ it("checks each pushed checkout of a line once", () => {
   }
   expect(remind(join(unreviewed, "src"), "git push && cd .. && git push").split(sha7)).toHaveLength(2);
   expect(remind(reviewed, "git push && git -C ../unreviewed push")).toContain(sha7);
+});
+
+it.skipIf(process.platform === "win32")("counts a checkout reached through a symlink once", () => {
+  const link = join(root, "link");
+  symlinkSync(unreviewed, link);
+  expect(remind(unreviewed, "git push; git -C ../link push").split(sha7)).toHaveLength(2);
+  expect(remind(link, `git push; cd "${unreviewed}" && git push`).split(sha7)).toHaveLength(2);
 });
 
 it("keeps to the caller's checkout when the command names no other one", () => {

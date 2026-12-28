@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
-import { expandLeadingTilde } from "../../adapters/fs/path.js";
+import { expandLeadingTilde, normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolveCurrentBranch, resolveRepoRoot } from "../../adapters/git/index.js";
 import { findForcePushTargets, matchGatedShellCommands } from "../../kernel/hook-match.js";
 import type { PolicyEvent } from "../../kernel/policy.js";
@@ -209,11 +209,12 @@ export function evaluateToolBeforeHook(
     const matched = matchGatedShellCommands(cmdText);
     if (matched.length > 0 && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
     if (!repoRoot) return undefined;
+    // One reminder for each checkout, however the line spells its path.
     const checked = new Set<string>();
-    for (const { event: policyEvent, dirs } of matched) {
-      const checkout = pushedCheckout(dirs, repoRoot);
-      if (!checked.has(checkout)) remindAboutCheckout(checkout, policyEvent, options);
-      checked.add(checkout);
+    for (const [first] of Map.groupBy(matched, ({ dirs }) => JSON.stringify(dirs)).values()) {
+      const { event: policyEvent, dirs } = first!, checkout = pushedCheckout(dirs, repoRoot), key = normalizeWorktreePath(checkout);
+      if (!checked.has(key)) remindAboutCheckout(checkout, policyEvent, options);
+      checked.add(key);
     }
     return undefined;
   } catch {
