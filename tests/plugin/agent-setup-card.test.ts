@@ -12,12 +12,18 @@ async function openCard(agents: readonly unknown[], enabled = true) {
   const h = mountPanel({
     locale: "zh-CN",
     initialStorage: scenario.storage ?? {}, initialPluginStorage: scenario.storage ?? {},
-    requests: { ...scenario.requests, "v1.guidance.status": { ok: true, hostId: "local", status }, "v1.guidance.action": { ok: true, hostId: "local", status } },
+    requests: { ...scenario.requests, "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { ...status } }), "v1.guidance.action": { ok: true, hostId: "local", status } },
   });
   h.setup();
   await h.flush();
   const button = (label: string): VNode[] => findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === label);
-  return { h, button, text: () => collectText(h.Panel()) };
+  const toggle = () => h.press(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("Agent 接入"))[0]!);
+  const refresh = async (next = status.agents) => {
+    status.agents = next;
+    h.press(findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 接入状态")[0]!);
+    await h.flush();
+  };
+  return { h, button, toggle, refresh, text: () => collectText(h.Panel()) };
 }
 
 describe("Agent setup card", () => {
@@ -34,11 +40,51 @@ describe("Agent setup card", () => {
     expect(h.requestsSent.find((r) => r.method === "v1.guidance.action")?.payload).toMatchObject({ hostId: "local", action: "install", agent: "claude" });
   });
 
+  it("keeps the switch visible and shows one shared note for five ready agents", async () => {
+    const agents = ["claude", "codex", "opencode", "pi", "antigravity"].map((id) => agent(id, "active", "external"));
+    const { h, button, text, toggle, refresh } = await openCard(agents);
+    expect(text()).toContain("5/5 已就绪");
+    expect(button("移除")).toHaveLength(0);
+    expect(button("全部移除")).toHaveLength(0);
+    expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")).toHaveLength(1);
+    toggle();
+    await refresh();
+    expect(button("移除")).toHaveLength(5);
+    expect(text().match(/由其他工具管理/g)).toHaveLength(1);
+    expect(button("全部移除")).toHaveLength(1);
+    toggle();
+    expect(button("移除")).toHaveLength(0);
+    expect(h.requestsSent.some((r) => r.method === "v1.guidance.action")).toBe(false);
+  });
+
+  it("puts problems first and respects collapse until a new problem arrives", async () => {
+    const ready = agent("claude", "active", "ready"), trust = agent("codex", "needs_trust", "external");
+    const { text, toggle, refresh } = await openCard([ready, trust]);
+    expect(text()).toMatch(/codex.*待确认信任.*claude/s);
+    toggle();
+    await refresh([trust, ready]);
+    expect(text()).not.toContain("待确认信任");
+    await refresh([ready, agent("codex", "active", "outdated")]);
+    expect(text()).toContain("skill 待更新");
+    await refresh([ready]);
+    expect(text()).not.toContain("全部移除");
+  });
+
   it("counts an external skill as ready and says that OwlGate leaves it alone", async () => {
-    const { button, text } = await openCard([agent("claude", "active", "external"), agent("pi", "active", "ready")]);
+    const { button, text, toggle } = await openCard([agent("claude", "active", "external"), agent("pi", "active", "ready")]);
     expect(text()).toContain("2/2 已就绪");
-    expect(text()).toContain("skill 由其他工具管理，OwlGate 不会改动它");
+    toggle();
+    expect(text()).toContain("claude 的 skill 由其他工具管理");
     expect(button("一键安装")[0]!.props["variant"]).toBe("outline");
+  });
+
+  it("keeps paused reminders compact and reveals help without opening the list", async () => {
+    const { h, button, text } = await openCard([agent("claude", "paused_by_switch", "ready")], false);
+    expect(text()).toContain("已关闭");
+    expect(text()).not.toContain("不拦截操作");
+    h.press(findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "自动提醒说明")[0]!);
+    expect(text()).toContain("不拦截操作");
+    expect(button("移除")).toHaveLength(0);
   });
 
   it("offers a skill repair while reminders are paused", async () => {
@@ -49,10 +95,11 @@ describe("Agent setup card", () => {
   });
 
   it("makes no skill claim for an older CLI that does not report it", async () => {
-    const { button, text } = await openCard([agent("claude", "active")]);
+    const { button, text, toggle } = await openCard([agent("claude", "active")]);
     expect(text()).toContain("1/1 已生效");
-    expect(text()).toContain("已安装");
     expect(text()).toContain("只能安装会话提醒");
+    toggle();
+    expect(text()).toContain("已安装");
     expect(text()).not.toContain("已就绪");
     expect(button("补齐")).toHaveLength(0);
   });

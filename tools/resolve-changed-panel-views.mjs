@@ -18,6 +18,7 @@ const ALL_BASE_VIEWS = [
 ];
 
 const EXTRA_TARGETED_BASE_VIEWS = [
+  "settings_system_ready",
   "orca_cli_missing",
   "cli_missing",
   "offline",
@@ -60,7 +61,7 @@ export const PANEL_PARTS = [
   ["src/apps/plugin/panel/policy/", ["settings_policy", "settings_policy_dirty"]],
   ["src/apps/plugin/panel/settings/badge-card.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/connection-card.tsx", ["settings_system"]],
-  ["src/apps/plugin/panel/settings/guidance-card.tsx", ["settings_system"]],
+  ["src/apps/plugin/panel/settings/guidance-card.tsx", ["settings_system", "settings_system_ready"]],
   ["src/apps/plugin/panel/settings/system-page.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/version-card.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/settings-page.tsx", ["settings_policy", "settings_policy_dirty", "settings_system"]],

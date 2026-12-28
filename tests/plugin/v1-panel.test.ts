@@ -8069,6 +8069,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(hSys.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!.props["checked"]).toBe(true);
     expect(collectText(hSys.Panel())).toContain("toggle failed");
 
+    const setupTitle = findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("Agent 接入"))[0]!;
+    (setupTitle.props["onPress"] as () => void)();
     (findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n) === m.guidance_install_all({}, { locale: "zh-CN" }))[0]!.props["onPress"] as () => void)();
     await flush(2);
     const duringInstall = hSys.Panel();

@@ -25,6 +25,9 @@ function describeTrust({ state, reason, configPath, confirmed, unresolved, persi
   return [...(lines[state]?.() ?? []), ...disabled.map((key) => m.worker_codex_trust_disabled({ key }, o))];
 }
 
+export const needsGuidanceAttention = ({ supported, state, skill }: GuidanceAgentStatus): boolean =>
+  supported && (state === "not_installed" || state === "partial" || state === "needs_trust" || state === "disabled_by_user" || skill?.state === "missing" || skill?.state === "outdated");
+
 /** CLIs before 4.10 report no skill state and install only the reminder hooks. */
 export const isHooksOnlyCli = (status: GuidanceStatusPayload | undefined): boolean => Boolean(status?.agents.some(({ supported }) => supported)) && !status?.agents.some(({ skill }) => skill);
 

@@ -1,5 +1,6 @@
 import type { ModelOptionView } from "../../hosts/types.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
+import { AGENT_LABELS } from "../../views/guidance.js";
 import { REPO_OVERRIDE_POLICY } from "./snapshot.js";
 
 /** What the sample host answers to each request of the panel. */
@@ -17,6 +18,7 @@ const mkAgent = (id: string, name: string, state: string, reason: string, action
   configPaths: cfg ? [{ path: cfg.path, exists: true, installed: true, validJson: true, trusted: cfg.trusted }] : [],
   skill: { state: skill, path: "/home/dev/.agents/skills/owlgate" },
 });
+export const READY_AGENTS = Object.entries(AGENT_LABELS).map(([id, name]) => mkAgent(id, name, "active", "", null, undefined, null, "external"));
 const SAMPLE_GUIDANCE_AGENTS = [
   mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }, null, "external"),
   mkAgent("codex", "Codex", "needs_trust", "钩子已写入，等待 Codex 信任确认", "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", { path: "/home/dev/.codex/hooks.json", trusted: false }, "needs_trust"),

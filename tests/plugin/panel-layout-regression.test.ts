@@ -710,7 +710,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
 
         const infoBtn = mustFind(
           tree,
-          (n) => n.type === "IconButton" && n.props["icon"] === "info" && typeof n.props["onPress"] === "function",
+          (n) => n.type === "IconButton" && n.props["label"] === m.settings_badge_info_label({}, lo) && typeof n.props["onPress"] === "function",
           "Worktree badge info IconButton",
         );
         h.press(infoBtn);
