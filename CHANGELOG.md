@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.9
+
+### Patch Changes
+
+- 9ca65a0: Count recorded owner confirmations with the length of `data.planConfirmations` in `owlgate report --json`. Each entry links the approval to the pending plan round and gives the time OwlGate recorded it.
+
 ## 5.4.8
 
 ### Patch Changes
