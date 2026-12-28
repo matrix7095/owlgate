@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
 import { expandLeadingTilde } from "../../adapters/fs/path.js";
-import { resolveCurrentBranch } from "../../adapters/git/index.js";
+import { resolveCurrentBranch, resolveRepoRoot } from "../../adapters/git/index.js";
 import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../usecases/push/gate.js";
 import { type GateNoticeItem } from "../../usecases/push/notices.js";
@@ -12,13 +12,24 @@ import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 const FORCE_PUSH_DENY =
   "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
 
+/** The folder that a command works in after its directory changes. Null when that is unknown or missing. */
+function targetFolder(dirs: readonly string[], cwd: string | null): string | null {
+  const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
+  const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
+  return target && existsSync(target) ? target : null;
+}
+
+/** The checkout that a command pushes, or the caller's own when the command does not lead to another one. */
+function pushedCheckout(dirs: readonly string[] | undefined, cwd: string): string {
+  const target = dirs ? targetFolder(dirs, cwd) : null;
+  try { return target ? resolveRepoRoot(target) : cwd; } catch { return cwd; }
+}
+
 /** Red line, separate from review reminders: an agent never force-pushes main/master. */
 function forcePushesDefaultBranch(command: string, cwd: string | null): boolean {
   return findForcePushTargets(command).some(({ dirs, branch }) => {
     if (branch === "default") return true;
-    const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
-    const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
-    const checkout = target && existsSync(target) ? target : cwd;
+    const checkout = targetFolder(dirs, cwd) ?? cwd;
     if (!checkout) return false;
     try { return /^(?:main|master)$/.test(resolveCurrentBranch(checkout)); } catch { return false; }
   });
@@ -186,7 +197,7 @@ export function evaluateToolBeforeHook(
     if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
     if (repoRoot && matched) {
       const gate = evaluateLocalReviewGate({
-        repoRoot,
+        repoRoot: pushedCheckout(matched.dirs, repoRoot),
         event: matched.event,
         ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}),
       });

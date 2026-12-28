@@ -1,6 +1,10 @@
 import type { PolicyEvent } from "./policy.js";
 
-export interface HookCommandMatch { readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge"; }
+export interface HookCommandMatch {
+  readonly event: PolicyEvent; readonly matched: "git push" | "gh pr create" | "gh pr merge";
+  /** The directory changes before the command, applied in order to the caller's directory. Absent when there are none. */
+  readonly dirs?: readonly string[];
+}
 
 const DOUBLE_QUOTE_ESCAPES = /["\\$`\n]/;
 
@@ -200,8 +204,24 @@ function matchTokens(tokens: readonly string[]): HookCommandMatch | null {
 }
 
 export function matchGatedShellCommand(command: string): HookCommandMatch | null {
-  for (const { tokens } of simpleCommands(command)) { const hit = matchTokens(tokens); if (hit) return hit; }
+  for (const { tokens, dirs: cwd } of simpleCommands(command)) {
+    const hit = matchTokens(tokens), dirs = hit ? commandDirs(tokens, cwd) : [];
+    if (hit) return dirs.length > 0 ? { ...hit, dirs } : hit;
+  }
   return null;
+}
+
+/** Where a git command runs: the shell's directory changes, then git's own `-C` and `--git-dir`. */
+function commandDirs(tokens: readonly string[], cwd: readonly string[]): readonly string[] {
+  if (!/^git(?:\.exe)?$/.test(basenameOf(tokens[0]!))) return cwd;
+  const at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true), dirs = [...cwd];
+  for (let i = 1; i < at; i += 1) {
+    const tok = tokens[i]!;
+    if (tok === "-C" || tok === "--git-dir") dirs.push(tokens[i += 1]!);
+    else if (tok.startsWith("--git-dir=")) dirs.push(tok.slice("--git-dir=".length));
+    else if (GIT_VALUE_FLAGS.has(tok)) i += 1;
+  }
+  return dirs;
 }
 
 /** `current` means the push targets the branch checked out in `dirs`, applied in order to the caller's directory. */
@@ -257,15 +277,8 @@ export function findForcePushTargets(command: string): ForcePushTarget[] {
   const out: ForcePushTarget[] = [];
   for (const { tokens, dirs: cwd } of simpleCommands(command)) {
     if (matchTokens(tokens)?.event !== "push") continue;
-    const at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true), dirs = [...cwd];
-    for (let i = 1; i < at; i += 1) {
-      const tok = tokens[i]!;
-      if (tok === "-C" || tok === "--git-dir") dirs.push(tokens[i += 1]!);
-      else if (tok.startsWith("--git-dir=")) dirs.push(tok.slice("--git-dir=".length));
-      else if (GIT_VALUE_FLAGS.has(tok)) i += 1;
-    }
-    const branch = forcePushBranch(tokens.slice(at + 1));
-    if (branch) out.push({ dirs, branch });
+    const branch = forcePushBranch(tokens.slice(skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true) + 1));
+    if (branch) out.push({ dirs: commandDirs(tokens, cwd), branch });
   }
   return out;
 }
