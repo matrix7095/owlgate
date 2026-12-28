@@ -22,16 +22,13 @@ Keep settings, databases and Git fixtures isolated in tests. Include evidence fo
 - Regenerate contracts and translations from their sources. The release PR owns both shipped bundles. These files allow the CLI and plugin to start from a release tag.
 - Retire completed implementation plans once the maintained guides cover the behavior. Preserve decision records, marking superseded decisions and linking to the replacement. Link historical source files at an immutable commit.
 
-## Local Equals CI
+## Local checks and PR CI
 
 Use Node.js 24 or later and the pnpm version pinned in `package.json`. If pnpm is missing, run `npm install --global "$(node -p 'require("./package.json").packageManager')"`.
 
-Run the full PR verification suite locally before pushing.
+Install dependencies with `pnpm install --frozen-lockfile`. For the first push and each PR update, run the affected tests and static checks from the table above. Include the [L1 panel check](docs/guide/maintainer-workflow.md#after-a-panel-or-ui-change) on every PR. Follow the remaining panel checks for UI and plugin changes.
 
-```sh
-pnpm install --frozen-lockfile
-pnpm run verify
-```
+The required Ubuntu Node 24 PR job runs `pnpm run verify`. Run it locally to reproduce failures or when CI cannot cover the full suite. Local results cannot replace a required CI check. Keep full verification before publishing a release.
 
 On Linux with `flock`, full verification runs in worktrees of the same clone queue automatically. A waiting run starts when the previous one exits. Other platforms and source archives use per-run limits only. Individual Vitest runs can start while a full run is active.
 
