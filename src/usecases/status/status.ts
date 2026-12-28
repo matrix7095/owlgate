@@ -9,6 +9,7 @@ import { buildPipelines } from "../../kernel/pipeline/build.js";
 import { COMPACT_MAX_PIPELINES, compactWorktreePipelines, selectCompactPipelines } from "../../kernel/pipeline/compact.js";
 import type { PipelineCaseInput } from "../../kernel/pipeline/types.js";
 import { readPolicyLayer, resolvePolicyPath } from "../config.js";
+import { delegationScope } from "../delegation/scope.js";
 import { readForwardedDelegation, syncAndResolveDelegationSync } from "../delegation/state.js";
 import type { RuntimeContext } from "../runtime.js";
 import { locateProject, projectScope, type LocatedProject } from "./locate.js";
@@ -38,7 +39,7 @@ export function readStatus(store: SqliteV1Store, query: StatusQuery, ctx: Runtim
   const repoRoot = project?.repoRoot ?? null, repo = includeAll ? null : project?.repo ?? null, history = store.readStatusHistory(repo), rootsOf = oncePerFolder(inspectCheckoutRoots), primaryOf = (path: string) => rootsOf(path).effectivePrimary;
   const rows = readRows(history, query, ctx, repoRoot, rootsOf), policies = readPolicies(repoRoot ?? (dir ? null : history[0]?.c.worktreePath ?? null), query, ctx), worktreeDiff = repoRoot ? readWorktreeDiff(repoRoot) : null;
   const snapshot = buildStatusSnapshot(store, {
-    pipelineInputs: isTextOnly ? [] : rows.pipelineInputs, delegation: readDelegation(store, policies.policy, project?.repo ?? null, query, ctx), liveCheckouts: repoRoot ? [repoRoot] : [], resolveEffectivePrimary: primaryOf, rubrics: policies.rubrics,
+    pipelineInputs: isTextOnly ? [] : rows.pipelineInputs, delegation: readDelegation(store, policies.policy, project, query, ctx), liveCheckouts: repoRoot ? [repoRoot] : [], resolveEffectivePrimary: primaryOf, rubrics: policies.rubrics,
   });
   return {
     kind: "status", repo, repoRoot, verifiedOriginRepo: project?.verifiedOrigin ? project.repo : null, reviewers: rows.reviewers, oracles: rows.oracles, worktreeDiff,
@@ -57,8 +58,10 @@ function readPolicies(root: string | null, { includePolicy }: StatusQuery, ctx: 
   return { policy, rubrics: { repoRoot: root, repoMode: root ? "worktree" : "none", ...envOf(ctx) } as const, shown: { effective: describePolicy(loaded), global: describeGlobalLayer(root, ctx) } };
 }
 
-const readDelegation = (store: SqliteV1Store, policy: OwlGatePolicy | null, repo: string | null, { isForwarded }: StatusQuery, ctx: RuntimeContext) =>
-  (isForwarded ? readForwardedDelegation(store, policy, repo) : syncAndResolveDelegationSync({ store, policy, repo, ...envOf(ctx) }));
+const readDelegation = (store: SqliteV1Store, policy: OwlGatePolicy | null, project: LocatedProject | null, { isForwarded }: StatusQuery, ctx: RuntimeContext) => {
+  const { repo, slug } = delegationScope(project?.repoRoot, project?.repo ?? null);
+  return isForwarded ? readForwardedDelegation(store, policy, repo, slug) : syncAndResolveDelegationSync({ store, policy, repo, slug, ...envOf(ctx) });
+};
 
 function tryLocate(dir: string, isNamed: boolean): LocatedProject | null {
   try { return isNamed && !statSync(dir).isDirectory() ? null : locateProject(dir); } catch { return null; }

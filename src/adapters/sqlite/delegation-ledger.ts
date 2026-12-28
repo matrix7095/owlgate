@@ -3,7 +3,7 @@ import type { CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord } from
 import type { Sql } from "./sql.js";
 import { DECISIONS, LEASES, writeCase } from "./tables.js";
 
-export interface DecisionSettlement { readonly leaseId: string | null; readonly nowIso: string; readonly caseRecord: CaseRecord; readonly decisionRecord: DelegationDecisionRecord }
+export interface DecisionSettlement { readonly scopeRepo?: string | null; readonly leaseId: string | null; readonly nowIso: string; readonly caseRecord: CaseRecord; readonly decisionRecord: DelegationDecisionRecord }
 export type DecisionSettled = { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string };
 
 export function activeLease(sql: Sql, nowIso: string, repo?: string | null): DelegationLeaseRecord | null {
@@ -32,8 +32,8 @@ function spendLease(sql: Sql, leaseId: string, nowIso: string): string | null {
 }
 
 /** The authority can end while Oracle works, so it is checked in the transaction that saves the decision (ADR-0022). */
-export function settleDecision(sql: Sql, setting: (key: string) => string | null, { leaseId, nowIso, caseRecord, decisionRecord }: DecisionSettlement): DecisionSettled {
-  const isOwnerOnline = () => [caseRecord.repo || null, null].some((repo) => isOnlineOverrideLive(parseOnlineOverrideSetting(setting(onlineOverrideSettingKey(repo))), Date.parse(nowIso)));
+export function settleDecision(sql: Sql, setting: (key: string) => string | null, { leaseId, scopeRepo, nowIso, caseRecord, decisionRecord }: DecisionSettlement): DecisionSettled {
+  const isOwnerOnline = () => [...new Set([scopeRepo, caseRecord.repo, null].map(onlineOverrideSettingKey))].some((key) => isOnlineOverrideLive(parseOnlineOverrideSetting(setting(key)), Date.parse(nowIso)));
   const refusal = (): string | null => {
     if (setting("paused") === "1") return "owlgate dispatches were paused before decision settlement.";
     if (leaseId) return spendLease(sql, leaseId, nowIso);

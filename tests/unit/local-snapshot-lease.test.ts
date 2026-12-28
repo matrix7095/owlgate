@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { buildV1PanelSnapshot } from "../helpers/local-host.js";
 import { grantBoundedDelegationLease } from "../../src/usecases/delegation/lease.js";
+import { delegationScope } from "../../src/usecases/delegation/scope.js";
 
 let dir: string, v1DbPath: string, gone: string;
 const orca = { host: { call: async () => null } } as unknown as OrcaWorkerApi;
@@ -47,5 +48,7 @@ it("finds the lease of a repository without a remote", async () => {
   mkdirSync(gone, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: gone });
   grant("local/foo");
+  expect((await buildV1PanelSnapshot(orca, { v1DbPath, repos: [], repoRoot: gone })).presence).toBe("online");
+  grant(delegationScope(gone, "local/foo").repo!);
   expect((await buildV1PanelSnapshot(orca, { v1DbPath, repos: [], repoRoot: gone })).presence).toBe("resting");
 });

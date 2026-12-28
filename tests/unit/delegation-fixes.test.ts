@@ -20,8 +20,8 @@ import {
 } from "../../src/kernel/delegation.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 
-function initGitRepo(originUrl?: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "owlgate-delfix-repo-"));
+function initGitRepo(originUrl?: string, dir = mkdtempSync(join(tmpdir(), "owlgate-delfix-repo-"))): string {
+  mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
@@ -58,6 +58,97 @@ const MINIMAL_GLOBAL_POLICY = [
 describe("Delegation audit regression fixes (Defects 1-7)", () => {
   const l2Rules = loadL2RulesFromYaml(join(process.cwd(), "policy", "l2-rules.yaml"));
   const glob = new PicomatchGlobMatcher();
+
+  it("does not fall back to a schedule or a global lease when the local Git directory cannot be resolved", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-unresolved-lease-"));
+    const v1DbPath = join(home, "ledger.sqlite"), policy = join(home, "policy.yaml");
+    const env = { ...process.env, HOME: home, OWLGATE_GLOBAL_POLICY_PATH: policy, OWLGATE_STATE_DIR: home, OWLGATE_V1_DB_PATH: v1DbPath };
+    const cwd = initGitRepo(undefined, join(home, "app"));
+    const presence = (...args: string[]) => runCli(["presence", ...args, "--json"], { cwd, v1DbPath, env });
+    const blocked = { presence: "online", route: "pep_blocked", allowOracleDecide: false, activeLease: null };
+    const store = new SqliteV1Store(v1DbPath);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
+    try {
+      writeFileSync(policy, MINIMAL_GLOBAL_POLICY + 'delegation:\n  quiet_window: { start: "00:00", end: "23:59", timezone: "UTC" }\n');
+      expect((await presence("status")).output.data?.["route"]).toBe("quiet_window");
+      expect((await presence("online", "--repo", "--for", "1h")).exitCode).toBe(0);
+      vi.stubEnv("PATH", home);
+      expect((await presence("show")).output.data).toMatchObject(blocked);
+      const status = await runCli(["status", "--all", "--json"], { cwd, v1DbPath, env });
+      expect(status.output.data?.["delegation"]).toMatchObject(blocked);
+      vi.unstubAllEnvs();
+      expect((await presence("status")).output.data?.["reasonCode"]).toBe("online_override");
+
+      const global = (await presence("resting", "--global")).output.data?.["lease"];
+      const grant = await presence("resting", "--repo", "--max-decisions", "1");
+      const key = (grant.output.data?.["lease"] as { repo: string }).repo;
+      const lease = store.getActiveDelegationLease(new Date().toISOString(), key)!;
+      store.grantDelegationLease({ ...lease, usedDecisions: 1 });
+      vi.stubEnv("PATH", home);
+      expect((await presence("status")).output.data).toMatchObject(blocked);
+      expect(readForwardedDelegation(store, null, null, "local/app")).toMatchObject(blocked);
+      for (const action of ["resting", "online", "revoke"]) expect((await presence(action, "--repo")).exitCode).toBe(2);
+      expect(readForwardedDelegation(store, null).activeLease).toEqual(global);
+      vi.unstubAllEnvs();
+      expect((await presence("status")).output.data).toMatchObject({ route: "lease", allowOracleDecide: false, remainingBudget: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("shares a local lease with linked worktrees only and never adopts a legacy basename", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-local-lease-"));
+    const v1DbPath = join(home, "ledger.sqlite"), policy = join(home, "policy.yaml");
+    const env = { ...process.env, HOME: home, OWLGATE_GLOBAL_POLICY_PATH: policy, OWLGATE_STATE_DIR: home, OWLGATE_V1_DB_PATH: v1DbPath };
+    const presence = async (cwd: string, ...args: string[]) => {
+      const result = await runCli(["presence", ...args, "--json"], { cwd, v1DbPath, env });
+      expect(result.exitCode).toBe(0);
+      return result.output.data;
+    };
+    try {
+      writeFileSync(policy, MINIMAL_GLOBAL_POLICY + "delegation:\n  enabled: true\n");
+      const a = initGitRepo(undefined, join(home, "A/app")), b = initGitRepo(undefined, join(home, "B/app"));
+      const c = initGitRepo(undefined, join(home, "C/different")), linked = join(home, "linked");
+      execFileSync("git", ["worktree", "add", "--detach", linked], { cwd: a, stdio: "ignore" });
+      const grant = await presence(a, "resting", "--repo", "--for", "2h", "--max-decisions", "1");
+      const resting = { route: "lease", allowOracleDecide: true, activeLease: grant?.["lease"] };
+      const online = { presence: "online", route: "default_online", allowOracleDecide: false, activeLease: null };
+      expect(await presence(a, "status")).toMatchObject(resting);
+      expect(await presence(linked, "status")).toMatchObject(resting);
+      expect(await presence(b, "status")).toMatchObject(online);
+      expect(await presence(c, "status")).toMatchObject(online);
+      for (const [cwd, expected] of [[linked, resting], [b, online]] as const) {
+        const status = await runCli(["status", "--all", "--json"], { cwd, v1DbPath, env });
+        expect(status.output.data?.["delegation"]).toMatchObject(expected);
+      }
+      expect(await presence(b, "revoke", "--repo")).toMatchObject({ revoked: 0 });
+      expect(await presence(a, "status")).toMatchObject(resting);
+      const other = await presence(b, "resting", "--repo");
+      expect(await presence(linked, "online", "--repo", "--for", "1h")).toMatchObject({ revoked: 1 });
+      expect(await presence(b, "status")).toMatchObject({ activeLease: other?.["lease"] });
+      await presence(b, "resting", "--repo");
+      expect(await presence(a, "status")).toMatchObject({ reasonCode: "online_override" });
+      expect(await presence(b, "revoke", "--repo")).toMatchObject({ revoked: 1 });
+
+      const store = new SqliteV1Store(v1DbPath);
+      try {
+        const grantedAt = new Date().toISOString(), expiresAt = new Date(Date.now() + 3600000).toISOString();
+        store.grantDelegationLease({ leaseId: "old", repo: "local/app", scopeType: "repo", grantedAt, expiresAt, maxDecisions: 1, usedDecisions: 0, revokedAt: null });
+        expect(await presence(b, "status")).toMatchObject(online);
+        expect(await presence(b, "revoke", "--repo")).toMatchObject({ revoked: 0 });
+        expect(store.getActiveDelegationLease(grantedAt, "local/app")?.leaseId).toBe("old");
+        store.setSetting(onlineOverrideSettingKey("local/app"), JSON.stringify({ scopeType: "repo", repo: "local/app", createdAt: grantedAt, expiresAt }));
+        expect(await presence(b, "status")).toMatchObject({ reasonCode: "online_override" });
+      } finally { store.close(); }
+      const global = await presence(c, "resting", "--global");
+      await presence(a, "resting", "--repo");
+      expect(await presence(b, "revoke", "--repo")).toMatchObject({ revoked: 0, activeLease: global?.["lease"] });
+      expect(await presence(linked, "revoke", "--repo")).toMatchObject({ revoked: 1, activeLease: global?.["lease"] });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
 
   it("isolates repo leases across repos, status --all, forwarded status, local snapshots, and preserves global leases (Defect 1)", async () => {
     const repoA = initGitRepo("https://github.com/acme/alpha.git");

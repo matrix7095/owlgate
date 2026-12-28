@@ -152,6 +152,7 @@ export interface StorePort {
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null;
   revokeActiveDelegationLeases(nowIso: string, repo?: string | null): number;
   settleDelegatedDecisionAtomically(input: {
+    readonly scopeRepo?: string | null;
     readonly leaseId: string | null;
     readonly nowIso: string;
     readonly caseRecord: CaseRecord;

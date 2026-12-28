@@ -4,6 +4,7 @@ import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { grantBoundedDelegationLease, returnOnlineDelegation, revokeBoundedDelegationLeases } from "../../../usecases/delegation/lease.js";
+import { delegationScope, type DelegationScope } from "../../../usecases/delegation/scope.js";
 import { DEFAULT_EMPTY_POLICY, syncAndResolveDelegation } from "../../../usecases/delegation/state.js";
 import { tryResolveRepoContext } from "../../../usecases/repo.js";
 import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
@@ -12,8 +13,8 @@ import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { intFlag } from "../text-format.js";
 
 /** `owlgate presence`: whether the owner is away, and for how long Oracle decides for them. */
-interface Presence {
-  readonly flags: ParsedArgs["flags"]; readonly env: { readonly env?: NodeJS.ProcessEnv }; readonly repo: string | null;
+interface Presence extends DelegationScope {
+  readonly flags: ParsedArgs["flags"]; readonly env: { readonly env?: NodeJS.ProcessEnv };
   readonly policy: OwlGatePolicy; readonly globalPolicy: OwlGatePolicy; readonly policyError: string | null; readonly globalPolicyError: string | null;
 }
 type Handler = (p: Presence, store: SqliteV1Store) => Promise<CommandResult> | CommandResult;
@@ -37,10 +38,10 @@ function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext): Presence {
   const cwd = stringFlag(flags, "repo-root") ?? ctx.cwd, env = ctx.env ? { env: ctx.env } : {}, place = tryResolveRepoContext(cwd);
   const own = loadPolicy(cwd, { ...env, repoPolicyOverride: null }), here = place.ok ? loadPolicy(place.repoRoot, env) : own;
   const [policy, policyError] = here.ok ? [here.policy, null] : [DEFAULT_EMPTY_POLICY, here.error], [globalPolicy, globalPolicyError] = own.ok ? [own.policy, null] : [DEFAULT_EMPTY_POLICY, own.error];
-  return { flags, env, repo: place.ok ? place.repo : null, policy, globalPolicy, policyError, globalPolicyError };
+  return { flags, env, ...delegationScope(place.ok ? place.repoRoot : null, place.ok ? place.repo : null), policy, globalPolicy, policyError, globalPolicyError };
 }
 
-async function testScript({ flags, env, repo, policy }: Presence): Promise<CommandResult> {
+async function testScript({ flags, env, slug: repo, policy }: Presence): Promise<CommandResult> {
   const cfg = resolveDelegationConfig(policy), script = stringFlag(flags, "script")?.trim() || cfg.script;
   if (!script) return refused("NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", "owlgate config show");
   const timezone = stringFlag(flags, "timezone")?.trim() || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, help = "owlgate presence test-script --help";
@@ -56,8 +57,8 @@ async function testScript({ flags, env, repo, policy }: Presence): Promise<Comma
   return { ...shown({ script, ...probe }, text), exitCode: probe.ok ? 0 : 1 };
 }
 
-async function showStatus({ policy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
-  const state = await syncAndResolveDelegation({ store, policy, repo, ...env }), { activeLease: lease } = state;
+async function showStatus({ policy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
+  const state = await syncAndResolveDelegation({ store, policy, repo, slug, ...env }), { activeLease: lease } = state;
   const note = lease ? ` | lease=${lease.leaseId} (${lease.usedDecisions}/${lease.maxDecisions}, expires ${lease.expiresAt})` : "";
   return shown({ ...state }, `presence=${state.presence} | route=${state.route}${note}\n${state.reason}\n`);
 }
@@ -67,17 +68,17 @@ const readTime = (flags: ParsedArgs["flags"]) => {
   return { ...(forDuration ? { forDuration } : {}), ...(untilClock ? { untilClock } : {}) };
 };
 
-async function goOnline({ flags, policy, globalPolicy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
-  const repoOnly = boolFlag(flags, "repo"), result = await returnOnlineDelegation({ store, policy: repoOnly ? policy : globalPolicy, repo, repoOnly, ...readTime(flags), ...env });
+async function goOnline({ flags, policy, globalPolicy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
+  const repoOnly = boolFlag(flags, "repo"), result = await returnOnlineDelegation({ store, policy: repoOnly ? policy : globalPolicy, repo, slug, repoOnly, ...readTime(flags), ...env });
   if (!result.ok) return refused("INVALID_LEASE_ARGS", result.error);
   const { state, revoked, overrideExpiresAt } = result, note = overrideExpiresAt ? `; online override until ${overrideExpiresAt}` : "";
   return shown({ ...state, revoked, ...(overrideExpiresAt ? { overrideExpiresAt } : {}) }, `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${note})\n`);
 }
 
-async function revoke({ flags, policy, repo, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
+async function revoke({ flags, policy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
   const repoOnly = boolFlag(flags, "repo");
   if (repoOnly && !repo) return refused("INVALID_LEASE_ARGS", "Repo scope requires an active repository.");
-  const { revoked } = revokeBoundedDelegationLeases(store, repoOnly ? repo : null), state = await syncAndResolveDelegation({ store, policy, repo, ...env });
+  const { revoked } = revokeBoundedDelegationLeases(store, repoOnly ? repo : null), state = await syncAndResolveDelegation({ store, policy, repo, slug, ...env });
   const isStillAway = state.presence === "resting" && (state.route === "quiet_window" || state.route === "script_resting");
   return shown({ ...state, revoked }, `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${isStillAway ? "; run `owlgate presence online` to override" : ""})\n`);
 }

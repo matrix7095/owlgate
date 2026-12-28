@@ -296,7 +296,12 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         forDuration: "1h",
       })) as { ok?: boolean; lease?: { repo?: string | null } };
       expect(leaseRes.ok).toBe(true);
-      expect(leaseRes.lease?.repo).toBe(expectedSlug);
+      if (expectedUrl) expect(leaseRes.lease?.repo).toBe(expectedSlug);
+      else {
+        expect(leaseRes.lease?.repo).toMatch(/^local\/\/v1\/[a-f0-9]{64}$/);
+        const presence = await runCli(["presence", "status", "--json"], { cwd: targetDir, v1DbPath: dbPath });
+        expect(presence.output.data?.["activeLease"]).toEqual(leaseRes.lease);
+      }
 
       const requestedUrls: string[] = [];
       const stubFetch = async (url: string) => {
