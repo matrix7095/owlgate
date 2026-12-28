@@ -113,6 +113,7 @@ describe("a PASS reached by Oracle arbitration reports its commit status", () =>
     const again = await runCli(["review", "--json"], ctx);
     expect(again.exitCode).toBe(0);
     expect(again.output.data?.["forgeStatus"]).toEqual(expect.objectContaining({ written: true, state: "success" }));
+    expect(forge.statuses.at(-1)?.description).toBe(`Review passed (status synced) (${again.output.data?.["caseId"]})`);
     expect(starts.length).toBe(startsBefore);
   });
 

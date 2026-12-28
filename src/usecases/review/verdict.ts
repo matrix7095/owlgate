@@ -80,12 +80,13 @@ function weigh({ desk, basis, round }: OwnedReview, { prior, rubrics, since, isI
   return { conclusion: capped.conclusion, downgraded: frozen.downgraded, rekeyedIds: frozen.rekeyedIds, rubricDowngrades: capped.downgraded };
 }
 
-function encodeAnswer({ desk, basis, claim: { timing } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, recoveredFrom: string | undefined): string {
+function encodeAnswer({ desk, basis, claim: { timing, choice } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, recoveredFrom: string | undefined): string {
   const { conclusion, downgraded, rekeyedIds, rubricDowngrades } = weighed, { proof } = basis;
   timing.enter();
   return encodeRoundResult({
     ...conclusion, ...(recoveredFrom ? { recovered_from: recoveredFrom } : {}), timing_ms: timing.ms, attempts: timing.attempts,
     base_sha: basis.baseSha, project_scope: scopeBasis(basis.scope), sync_fingerprint: syncFingerprint(desk, basis, template, rubricDocs),
+    ...(conclusion.verdict === "PASS" ? { status_same_family: choice.pick.crossFamily === false } : {}),
     review_scope: { kind: scope.kind, earlierCaseId: replaced?.caseId ?? null, priorSha: scope.priorSha, fileCount: scope.fileCount, force: request.isForced, baseSource: request.baseSource, previousCaseId: basis.latest?.caseId ?? null },
     ...(downgraded.length ? { convergence_downgrades: downgraded } : {}), ...(rekeyedIds.length ? { rekeyed_finding_ids: rekeyedIds } : {}), ...(rubricDowngrades.length ? { rubric_downgrades: rubricDowngrades } : {}),
     ...storedWarnings(basis.risk), ...(proof ? { plan_evidence: proof.receipt } : {}),

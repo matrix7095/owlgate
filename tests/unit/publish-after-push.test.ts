@@ -16,6 +16,7 @@ const cleanup: (() => void)[] = [];
 afterEach(() => { vi.useRealTimers(); while (cleanup.length) cleanup.pop()!(); });
 const HTTPS = "https://github.com/acme/app.git", SSH = "git@github.com:acme/app.git", FORK = "https://github.com/someone/app.git";
 const ORIGIN = createHash("sha256").update(HTTPS).digest("hex");
+const CLAUDE = { agent: "claude", model: "claude-opus-5-5", family: "claude" };
 
 async function reviewed() {
   const p = planProject(cleanup);
@@ -85,6 +86,79 @@ describe("the publication after the push", () => {
     const { p, headSha } = await reviewed();
     expect(await publish(p, headSha, [null, "0".repeat(40), headSha])).toBe(3);
     expect(p.statuses).toEqual(["success"]);
+  });
+
+  it("replays the rejected status after push, including the marker when reviewer selection allows any family", async () => {
+    const p = planProject(cleanup, { model: CLAUDE, policy: "cross_family: { reviewer: any }\n" });
+    p.git("remote", "add", "origin", HTTPS);
+    const headSha = p.commit({ "src/a.ts": "changed\n" });
+    p.state.pushed = false;
+    p.state.review = { summary: "Cache verified. " + "中文".repeat(100) };
+    const first = await p.run(["review"]);
+    expect(first).toMatchObject({ exit: 0, result: "PASS", data: { crossFamily: false, forgeStatus: { written: false } } });
+    const status = p.writes.at(-1)!;
+    expect(status).toMatchObject({ sha: headSha, context: "owlgate/review", state: "success" });
+    expect(status.description).toHaveLength(140);
+    expect(status.description.startsWith("Cache verified. ")).toBe(true);
+    expect(status.description.endsWith(`... [same-family] (${first.caseId})`)).toBe(true);
+
+    expect(await push(p, ["origin", HTTPS])).toHaveLength(1);
+    p.state.pushed = true;
+    const before = p.writes.length;
+    await publish(p, headSha, [null, headSha]);
+    expect(p.writes.slice(before)).toEqual([status]);
+    expect(p.starts).toHaveLength(1);
+  });
+
+  it.each([true, false])("preserves the public PASS on reuse and repeated sync, including older rounds (fallback %s)", async (fallback) => {
+    const path = fallback ? "src/a;b.ts" : "src/a); No cross-family model available; fell back to same-family example.ts";
+    const policy = `rules:\n  - when: { paths: ${JSON.stringify(["auth/**", path])} }\n    then: { action: review }\n`;
+    const p = planProject(cleanup, { policy, ...(fallback ? { model: CLAUDE } : {}) });
+    const file = "auth/No cross-family model available; fell back to same-family example.ts";
+    p.commit({ [file]: "changed\n" });
+    p.state.review = {
+      summary: "Lookup verified.",
+      findings: [{ id: "F1", severity: "minor", file, line: 1, claim: "Internal note", evidence: "PRIVATE_EVIDENCE", repro: null, prior_id: null }],
+    };
+    const first = await p.run(["review"]);
+    expect(first).toMatchObject({ exit: 0, result: "PASS", data: { crossFamily: !fallback, forgeStatus: { written: true } } });
+    const status = p.writes.at(-1)!;
+    expect(status.description).toBe(`[Risk: L2-PATH-AUTH] Lookup verified.${fallback ? " [same-family]" : ""} (${first.caseId})`);
+    const repeat = async (args: string[]) => {
+      expect(await p.run(args)).toMatchObject({ exit: 0, dispatched: 0, caseId: first.caseId, round: 1, statuses: ["success"] });
+      expect(p.writes.at(-1)).toEqual(status);
+    };
+    await repeat(["review", "--sync-only"]);
+    await repeat(["review"]);
+    await repeat(["review", "--sync-only"]);
+
+    p.store((s) => {
+      const round = s.getRound(first.caseId, 1)!, result = JSON.parse(round.result!);
+      expect(round.reason).toContain(path);
+      expect(round.reason).toContain(file);
+      delete result.status_same_family;
+      s.upsertRound({ ...round, result: JSON.stringify(result) });
+    });
+    await repeat(["review", "--sync-only"]);
+    await repeat(["review"]);
+  });
+
+  it("never guesses a family or substitutes private details for a missing summary", async () => {
+    const p = planProject(cleanup, { model: CLAUDE });
+    p.commit({ "src/a.ts": "changed\n" });
+    const first = await p.run(["review", "--from", "unknown"]);
+    expect(first.data["crossFamily"]).toBeNull();
+    expect(await p.run(["review", "--sync-only"])).toMatchObject({ exit: 0, statuses: ["success"] });
+    expect(p.writes.at(-1)?.description).toBe(`OK (${first.caseId})`);
+    p.store((s) => {
+      const round = s.getRound(first.caseId, 1)!, result = JSON.parse(round.result!);
+      delete result.summary;
+      delete result.status_same_family;
+      s.upsertRound({ ...round, reason: "Private model selection", result: JSON.stringify({ ...result, rationale: "Private rationale" }) });
+    });
+    expect(await p.run(["review", "--sync-only"])).toMatchObject({ exit: 2, statuses: [], error: { details: { reason: "unverified_round" } } });
+    expect(await p.run(["review"])).toMatchObject({ exit: 0, dispatched: 0, statuses: ["success"] });
+    expect(p.writes.at(-1)?.description).toBe(`Review passed (status synced) (${first.caseId})`);
   });
 
   it("writes nothing when the push never arrives, and gives up in time", async () => {
@@ -174,6 +248,8 @@ describe("a PASS that --sync-only cannot publish", () => {
     expect(await push(p, ["origin", HTTPS])).toEqual([]);
     const carried = await p.run(["review", "--sync-only"]);
     expect(carried).toMatchObject({ exit: 2, statuses: [], error: { next_command: "owlgate review", details: { reason: "unverified_round" } } });
-    expect(await p.run(["review"])).toMatchObject({ exit: 0, dispatched: 0, statuses: ["success"] });
+    const again = await p.run(["review"]);
+    expect(again).toMatchObject({ exit: 0, dispatched: 0, statuses: ["success"] });
+    expect(p.writes.at(-1)?.description).toBe(`Review passed (status synced) (${again.caseId})`);
   });
 });

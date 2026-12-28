@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
-import type { ForgePort, PullRequestInfo } from "../../src/ports/forge.js";
+import type { CommitStatusInput, ForgePort, PullRequestInfo } from "../../src/ports/forge.js";
 import type { OrcaModelInfo, OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 import { createGitRepoTemplate } from "./git-template.js";
 
@@ -31,9 +31,12 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
   const git = (...args: string[]) => runGit(root, args);
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("switch", "-qc", "feature");
-  const specs: string[] = [], statuses: string[] = [], starts: OrcaWorkerStartRequest[] = [];
-  const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, pr: null as PullRequestInfo | null, worker: "succeeded", during: null as (() => void) | null };
-  const forge: ForgePort = { kind: "github", setCommitStatus: async (s) => { statuses.push(s.state); return { ok: true }; }, getPullRequest: async number => state.pr?.number === number ? state.pr : null };
+  const specs: string[] = [], statuses: string[] = [], writes: CommitStatusInput[] = [], starts: OrcaWorkerStartRequest[] = [];
+  const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, pr: null as PullRequestInfo | null, pushed: true, worker: "succeeded", during: null as (() => void) | null };
+  const forge: ForgePort = {
+    kind: "github", getPullRequest: async number => state.pr?.number === number ? state.pr : null,
+    setCommitStatus: async (s) => { statuses.push(s.state); writes.push(s); return { ok: state.pushed }; },
+  };
   const orca: Partial<OrcaPort> = {
     listInstalledAgents: async () => opts.model ? [{ id: opts.model.agent, name: opts.model.agent }] : [{ id: "codex", name: "Codex" }, { id: "claude", name: "Claude" }],
     listModels: async (a) => [opts.model ?? (a === "claude" ? { agent: a, model: "claude-opus-5-5", family: "claude" } : { agent: a, model: "gpt-6.2-astra", family: "openai" })],
@@ -95,5 +98,5 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
     return git("rev-parse", "HEAD");
   };
   const store = <T>(use: (s: SqliteV1Store) => T): T => { const s = new SqliteV1Store(v1DbPath); try { return use(s); } finally { s.close(); } };
-  return { root, box, plan, ctx, git, specs, starts, statuses, state, run, ask, main, commit, store, scope: (body: string) => main({ "AGENTS.md": scopeDoc(body) }) };
+  return { root, box, plan, ctx, git, specs, starts, statuses, writes, state, run, ask, main, commit, store, scope: (body: string) => main({ "AGENTS.md": scopeDoc(body) }) };
 }
