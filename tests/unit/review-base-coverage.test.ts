@@ -178,6 +178,27 @@ it("checks all advertised destinations, including deletions, before scheduling a
   }
 });
 
+it("uses the advertised old main when a feature and main are pushed together", async () => {
+  const p = planProject(cleanup), started: string[] = [];
+  p.git("remote", "add", "origin", url);
+  const old = p.git("rev-parse", "HEAD");
+  const base = p.commit({ "main.ts": "base" });
+  p.git("update-ref", "refs/remotes/origin/main", base);
+  p.main({ "main.ts": "next" });
+  const next = p.git("rev-parse", "origin/main");
+  p.git("update-ref", "refs/remotes/origin/main", base);
+  const head = p.commit({ "feature.ts": "feature" });
+  expect(await p.run(["review"])).toMatchObject(reviewed);
+  const stdinText = `refs/heads/feature ${head} refs/heads/feature ${old}\nrefs/heads/main ${next} refs/heads/main ${base}\n`;
+  const result = await runCli(["check-push", "--stdin", "origin", url, "--json"], {
+    ...p.ctx, stdinText, startAfterPush: ({ headSha }) => { started.push(headSha); },
+  });
+  expect(result).toMatchObject({ exitCode: 0, output: { data: {
+    allowed: true, reminders: [{ ref: "refs/heads/main", headSha: next }],
+  } } });
+  expect(started).toEqual([head]);
+});
+
 it("keeps Oracle plan and decide rules on the parent when the review base is unknown", async () => {
   const p = unknownDefault("trunk");
   const rules = (name: string, rounds: number) => ({

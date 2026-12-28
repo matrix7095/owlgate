@@ -3,6 +3,7 @@ import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { collectRangeChangedFiles, getMergeBase, isCommitAncestor, resolveDefaultBranch, resolveHeadSha, resolveRepoRoot, tryRunGit } from "../../adapters/git/index.js";
 import { resolveV1StateDir } from "../../adapters/sqlite/paths.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { isObjectId } from "../../kernel/git-output.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation, type RiskAssessment } from "../../kernel/risk.js";
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
@@ -23,7 +24,7 @@ export interface ReviewGateInput {
   /** The pushed commit, when it is not the checkout itself. */
   readonly targetHeadSha?: string; readonly targetBaseSha?: string; readonly targetBranch?: string;
   /** Every destination advertised to pre-push, including deleted branches. */
-  readonly advertisedRefs?: ReadonlySet<string>;
+  readonly advertisedRefs?: ReadonlyMap<string, string>;
   readonly targetRemote?: string; readonly isNewRemoteRef?: boolean; readonly env?: NodeJS.ProcessEnv;
 }
 export interface ReviewGateResult extends Verdict { readonly elapsedMs: number }
@@ -109,6 +110,7 @@ function coversPush({ input, repoRoot, headSha }: Push, base: string | null, ori
   const { targetBaseSha, targetRemote, advertisedRefs, isNewRemoteRef } = input;
   const covered = (tip: string) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
   if (targetBaseSha && covered(targetBaseSha)) return true;
+  if (advertisedRefs && coveredByOtherTip(advertisedRefs, targetBaseSha, covered)) return true;
   const hasUpdate = !!targetBaseSha || isNewRemoteRef;
   if (!hasUpdate && originDefault) return covered(originDefault);
   if (hasUpdate && !advertisedRefs?.size) return false;
@@ -116,7 +118,11 @@ function coversPush({ input, repoRoot, headSha }: Push, base: string | null, ori
   if (remotes === "") return !targetBaseSha && !targetRemote;
   if (remotes === null) return false;
   if (!base) return tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
-  const names = remotes.split("\n"), remote = targetRemote || (names.length === 1 ? names[0] : null);
+  return coveredByTrackingRef(repoRoot, input, remotes.split("\n"), base);
+}
+
+function coveredByTrackingRef(repoRoot: string, { targetRemote, advertisedRefs }: ReviewGateInput, names: string[], base: string): boolean {
+  const remote = targetRemote || (names.length === 1 ? names[0] : null);
   if (!remote || !names.includes(remote)) return false;
   // Only independent refs can supplement the advertised old tip. HEAD may alias the stale destination.
   const prefix = `refs/remotes/${remote}/`;
@@ -125,6 +131,13 @@ function coversPush({ input, repoRoot, headSha }: Push, base: string | null, ori
     const [name, symbolic] = row.split("\t");
     return name?.startsWith(prefix) && !symbolic && name !== prefix + "HEAD" && !advertisedRefs?.has("refs/heads/" + name.slice(prefix.length));
   });
+}
+
+function coveredByOtherTip(refs: ReadonlyMap<string, string>, current: string | undefined, covered: (tip: string) => boolean): boolean {
+  for (const [ref, tip] of refs) {
+    if (ref.startsWith("refs/heads/") && tip !== current && isObjectId(tip) && !/^0+$/.test(tip) && covered(tip)) return true;
+  }
+  return false;
 }
 
 function isReviewerPass(store: SqliteV1Store, c: CaseRecord): boolean {

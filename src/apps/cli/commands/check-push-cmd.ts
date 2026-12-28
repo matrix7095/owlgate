@@ -20,7 +20,7 @@ export function handleCheckPush(args: ParsedArgs, ctx: CliRuntimeContext): Comma
   if (typeof targets === "string") return okOutput("check-push", { allowed: true, reason: targets });
 
   // readPushTargets omits deletions, but their local tracking refs are stale evidence too.
-  const advertisedRefs = new Set(parsePushUpdates(ctx.stdinText ?? "").map(update => update.remoteRef));
+  const advertisedRefs = new Map(parsePushUpdates(ctx.stdinText ?? "").map(update => [update.remoteRef, update.remoteSha]));
   const lines = new Set<string>(), reminders: PushReminder[] = [];
   let shown: ReviewGateResult | undefined;
   const judged: JudgedTarget[] = [];
