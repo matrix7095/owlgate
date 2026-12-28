@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.5
+
+### Patch Changes
+
+- a95bb10: Project reports separate repositories that share a short name and keep matching history when the remote switches between HTTPS and SSH. The discovery guide explains how to check shared tools against each caller's needs.
+
 ## 5.4.4
 
 ### Patch Changes
