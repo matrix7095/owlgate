@@ -13743,7 +13743,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.10", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.11", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -20336,10 +20336,10 @@ var LocalClient = class {
   async guidanceOptions(question) {
     return { ...compact({ v1DbPath: this.options.v1DbPath }), cliVersion: PLUGIN_VERSION, installedAgents: await this.options.listAgents(question) };
   }
-  async withStore(use) {
+  async withStore(use2) {
     let store = new SqliteV1Store(this.options.v1DbPath ?? defaultV1DbPath());
     try {
-      return await use(store);
+      return await use2(store);
     } finally {
       store.close();
     }
@@ -22035,23 +22035,43 @@ import { existsSync as existsSync31 } from "node:fs";
 
 // src/usecases/evidence/base.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+var use = (baseSha) => ({ baseSha, usedRollingParentFallback: !1 });
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
+  return resolveBase(repoRoot, headSha, explicitBase, knownBranch, "review");
+}
+function resolveOracleRulesRef(repoRoot, headSha, branch) {
+  return resolveBase(repoRoot, headSha, void 0, branch, "oracle").baseSha;
+}
+function resolveBase(repoRoot, headSha, explicitBase, knownBranch, purpose) {
   let mergeBase = (ref) => {
     try {
       return getMergeBase(repoRoot, ref, headSha);
     } catch {
       return null;
     }
-  }, use = (baseSha) => ({ baseSha, usedRollingParentFallback: !1 });
+  };
   if (explicitBase) return use(mergeBase(explicitBase));
   let branch = knownBranch || resolveCurrentBranch(repoRoot), { defaultBranch, targetRef, fallback } = resolveDefaultBranchAndTarget(repoRoot, branch), isOnTarget = targetRef === branch, compareRef = isOnTarget ? branch === defaultBranch && !fallback ? `refs/remotes/origin/${defaultBranch}` : null : targetRef, base = compareRef && mergeBase(compareRef);
-  if (base && base !== headSha) return use(base);
-  if (!isOnTarget && targetRef !== defaultBranch) return use(mergeBase(targetRef));
-  try {
-    return { baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]), usedRollingParentFallback: !0 };
-  } catch {
-    return use(null);
-  }
+  if (purpose === "review" && (fallback || !base)) {
+    let remotes = tryRunGit(repoRoot, ["remote"]);
+    if (remotes === null) return use(null);
+    if (remotes) {
+      if (remotes.includes(`
+`) || remotes === "origin") return use(null);
+      let prefix = `refs/remotes/${remotes}/`, target = remoteDefault(repoRoot, prefix);
+      if (!target?.startsWith(prefix)) return use(null);
+      let remoteBase = mergeBase(target);
+      if (remoteBase !== headSha || target !== prefix + branch) return use(remoteBase);
+    }
+  } else if (base && base !== headSha || !isOnTarget && targetRef !== defaultBranch) return use(base);
+  let parent = tryRunGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]);
+  return parent ? { baseSha: parent, usedRollingParentFallback: !0 } : use(null);
+}
+function remoteDefault(repoRoot, prefix) {
+  let names = [prefix + "main", prefix + "master"], refs = readRefs(repoRoot, [prefix + "HEAD", ...names]), head = refs?.get(prefix + "HEAD");
+  if (head) return head.target;
+  let candidates = names.filter((name) => refs?.get(name)?.target === "");
+  return candidates.length === 1 ? candidates[0] : null;
 }
 
 // src/usecases/evidence/clean-sync.ts
@@ -22551,7 +22571,7 @@ function readPlanRules(repoRoot, scope2, env) {
 }
 function guessBase(repoRoot) {
   try {
-    return resolveReviewBaseDetails(repoRoot, resolveHeadSha(repoRoot)).baseSha;
+    return resolveOracleRulesRef(repoRoot, resolveHeadSha(repoRoot));
   } catch {
     return null;
   }
@@ -22733,9 +22753,36 @@ var unreviewed = (headSha) => `owlgate: HEAD ${short2(headSha)} has not passed R
 function judgeBrokenPolicy(headSha, { kind, error, notice }) {
   return kind === "denied" ? { decision: "deny", reason: "policy_config_error", headSha, denyMessage: error, notifyTitle: notice.title, notifyBody: notice.body } : kind === "allowed" ? { decision: "allow", reason: "policy_config_error", headSha, ...notify([notice]) } : { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: unreviewed(headSha), ...notify([notice]) };
 }
-function findHeadReview({ history, identity, worktreePath, headSha, plan }) {
-  let store = history.open(), reviews = { role: "reviewer", kind: "review" }, latest = store && (store.findLatestCase({ ...reviews, repo: identity.repo, branch: identity.branch }) ?? store.findLatestCase({ ...reviews, worktreePath }));
-  return !store || latest?.lastReviewedSha !== headSha ? null : (latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass" && isStillInScope(store, identity, latest)) && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest)) ? latest : null;
+function findHeadReview(push) {
+  let { history, identity, worktreePath, headSha, plan } = push, store = history.open(), reviews = { role: "reviewer", kind: "review" }, latest = store && (store.findLatestCase({ ...reviews, repo: identity.repo, branch: identity.branch }) ?? store.findLatestCase({ ...reviews, worktreePath }));
+  if (!store || latest?.lastReviewedSha !== headSha) return null;
+  let scope2 = readProjectScope(identity.repoRoot);
+  return (latest.status === "skipped" ? isSkippedByOwner(store, latest) : latest.status === "pass" && judgedUnderScope(identity, store.getRound(latest.caseId, latest.round), scope2) && coversPush(push, latest.baseSha, scope2.sha)) && (plan.kind !== "required" || hasPlanReceipt(identity, store, plan, latest)) ? latest : null;
+}
+function coversPush({ input, repoRoot, headSha }, base, originDefault) {
+  let { targetBaseSha, targetRemote, advertisedRefs, isNewRemoteRef } = input, covered = (tip) => !!base && (base === tip || isCommitAncestor(repoRoot, base, tip));
+  if (targetBaseSha && covered(targetBaseSha) || advertisedRefs && coveredByOtherTip(advertisedRefs, targetBaseSha, covered)) return !0;
+  let hasUpdate = !!targetBaseSha || isNewRemoteRef;
+  if (!hasUpdate && originDefault) return covered(originDefault);
+  if (hasUpdate && !advertisedRefs?.size) return !1;
+  let remotes = tryRunGit(repoRoot, ["remote"]);
+  return remotes === "" ? !targetBaseSha && !targetRemote : remotes === null ? !1 : base ? coveredByTrackingRef(repoRoot, input, remotes.split(`
+`), base) : tryRunGit(repoRoot, ["rev-list", "--parents", "-1", headSha]) === headSha;
+}
+function coveredByTrackingRef(repoRoot, { targetRemote, advertisedRefs }, names, base) {
+  let remote = targetRemote || (names.length === 1 ? names[0] : null);
+  if (!remote || !names.includes(remote)) return !1;
+  let prefix = `refs/remotes/${remote}/`;
+  return !!tryRunGit(repoRoot, ["for-each-ref", "--contains", base, "--format=%(refname)%09%(symref)", prefix])?.split(`
+`).some((row) => {
+    let [name, symbolic] = row.split("	");
+    return name?.startsWith(prefix) && !symbolic && name !== prefix + "HEAD" && !advertisedRefs?.has("refs/heads/" + name.slice(prefix.length));
+  });
+}
+function coveredByOtherTip(refs, current, covered) {
+  for (let [ref, tip] of refs)
+    if (ref.startsWith("refs/heads/") && tip !== current && isObjectId(tip) && !/^0+$/.test(tip) && covered(tip)) return !0;
+  return !1;
 }
 function isReviewerPass(store, c) {
   let outcome = decodeRoundOutcome(store.getRound(c.caseId, c.round)?.result);
