@@ -2043,9 +2043,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
       commitTracked(dir, "fix F1");
-      const r2 = await runCli(["review", "--json"], ctx);
+      const r2 = await runCli(["review"], ctx);
       expect(r2.exitCode).toBe(0);
-      expect(r2.output.data?.["verdict"]).toBe("PASS");
+      expect(r2.output.data).toMatchObject({ verdict: "PASS", findings: [], unverifiedPriorNoteCount: 1 });
+      expect(r2.plainText).toContain("1 earlier non-blocking note not verified this round.");
       expect(reviewSpecs[1]).toContain("[F1] (blocker, upheld by Oracle)");
       expect(reviewSpecs[1]).toContain("Real crash on primary path");
       expect(reviewSpecs[1]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
@@ -2321,6 +2322,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r2 = await runCli(["review", "--json"], ctx);
       expect(r2.exitCode).toBe(0);
       expect(r2.output.data?.["verdict"]).toBe("PASS");
+      expect(r2.output.data).not.toHaveProperty("unverifiedPriorNoteCount");
       expect(seenSpecs[1]).toContain("Re-Review Mode (Round 2 — Strict Checklist)");
       expect(seenSpecs[1]).toContain("Reserved Finding IDs (Do Not Reuse for New Findings)");
       expect(seenSpecs[1]).toContain("`F2`");

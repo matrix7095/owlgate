@@ -71,7 +71,9 @@ function setup(arbitrateAfter: number) {
       const answer = spec.includes("Review Task Metadata")
         ? { verdict: "BLOCK", head_sha: git("rev-parse", "HEAD"), summary: "Blocker found", resolved_prior_ids: [], findings: [{
             id: "F1", severity: "blocker", file: "app.ts", line: 1, claim: "Suspected bug", evidence: "Line 1", repro: null,
-            acceptance_criteria: "Fix the suspected bug in app.ts.", prior_id: null }] }
+            acceptance_criteria: "Fix the suspected bug in app.ts.", prior_id: null }, {
+            id: "F2", severity: "major", file: "app.ts", line: 1, claim: "Naming suggestion", evidence: "Line 1", repro: null,
+            acceptance_criteria: null, prior_id: null }] }
         : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "False positive" }] };
       writeFileSync(conclusionPath, JSON.stringify(answer), "utf8");
       return {
@@ -97,6 +99,7 @@ describe("a PASS reached by Oracle arbitration reports its commit status", () =>
     expect(res.exitCode).toBe(0);
     const text = formatCliStdout(res);
     expect(text).toContain("Passed via Oracle arbitration");
+    expect(text).toContain("1 non-blocking note.");
     expect(text).toContain(NOT_PUBLISHED);
     expect(text).toContain("`owlgate review`");
     expect(text).not.toContain("--sync-only");
@@ -122,6 +125,7 @@ describe("a PASS reached by Oracle arbitration reports its commit status", () =>
     const res = await runCli(["review", "--json"], ctx);
     expect(res.exitCode).toBe(0);
     expect(res.output.data?.["overruledByOracle"]).toBe(true);
+    expect(res.output.data?.["findings"]).toMatchObject([{ id: "F2", severity: "major", claim: "Naming suggestion" }]);
     expect(res.output.data?.["forgeStatus"]).toEqual(expect.objectContaining({ written: false, state: "success" }));
   });
 
