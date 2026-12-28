@@ -19,6 +19,7 @@ import type { OwnedReview } from "./owned.js";
 import { refuseReview, type ReviewRefusal } from "./refusal.js";
 import { syncFingerprint, type ReviewScope } from "./reuse.js";
 import { storedWarnings, withRiskPrefix } from "./risk.js";
+import { earlierBlocks } from "../records.js";
 import { stopReviewer } from "./round.js";
 
 /** What the reviewer's answer counts for, and everything that follows from it. */
@@ -36,9 +37,10 @@ export type ReviewVerdict =
 export async function settleVerdict(owned: OwnedReview, request: ReviewRequest, work: Assignment, plan: CaseRecord | null, session: Answered<ReviewerConclusion>): Promise<ReviewVerdict | ReviewRefusal> {
   const { basis, claim, caseId, round } = owned, { choice: { pick }, step: { action, nextState }, loop } = claim, { terminalHandle, sessionId, dispatchId, recoveredFrom } = session;
   const weighed = weigh(owned, work, session.conclusion), { conclusion } = weighed;
-  const next = stepReviewLoop(nextState, { type: "conclusion_valid", conclusion, reviewer: { agent: pick.agent, model: pick.model, family: pick.family, terminalHandle, sessionId, dispatchId } }, loop).action;
+  const blocked = claim.sequence?.blocks ?? (basis.rework ? earlierBlocks(owned.store, caseId) : 0);
+  const next = stepReviewLoop({ ...nextState, round: round + blocked }, { type: "conclusion_valid", conclusion, reviewer: { agent: pick.agent, model: pick.model, family: pick.family, terminalHandle, sessionId, dispatchId } }, loop).action;
   const end = {
-    round: { ...session.roundRecord, result: encodeAnswer(owned, request, work, weighed, recoveredFrom), endedAt: new Date().toISOString() },
+    round: { ...session.roundRecord, result: encodeAnswer(owned, request, work, weighed, recoveredFrom, plan?.caseId ?? null), endedAt: new Date().toISOString() },
     findings: mergeFindings(owned.store.listFindings(caseId), caseId, round, conclusion.resolved_prior_ids, conclusion.findings),
   };
   const lost = async () => {
@@ -92,7 +94,7 @@ function weigh({ desk, basis, round }: OwnedReview, { prior, rubrics, since, isI
   return { conclusion: capped.conclusion, downgraded: frozen.downgraded, rekeyedIds: frozen.rekeyedIds, rubricDowngrades: capped.downgraded };
 }
 
-function encodeAnswer({ desk, basis, claim: { timing, choice, sequence } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, recoveredFrom: string | undefined): string {
+function encodeAnswer({ desk, basis, claim: { timing, choice, sequence } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, recoveredFrom: string | undefined, planId: string | null): string {
   const { conclusion, downgraded, rekeyedIds, rubricDowngrades } = weighed, { proof } = basis;
   timing.enter();
   return encodeRoundResult({
@@ -100,7 +102,8 @@ function encodeAnswer({ desk, basis, claim: { timing, choice, sequence } }: Owne
     base_sha: basis.baseSha, project_scope: scopeBasis(basis.scope), sync_fingerprint: syncFingerprint(desk, basis, template, rubricDocs),
     ...(conclusion.verdict === "PASS" ? { status_same_family: choice.pick.crossFamily === false } : {}),
     review_scope: {
-      ...(conclusion.verdict === "BLOCK" ? { rollingParent: basis.isRollingParent } : {}), ...(sequence ? { earlierArbitrations: sequence.arbitrations } : {}),
+      ...(conclusion.verdict === "BLOCK" ? { rollingParent: basis.isRollingParent, planId,
+        ...(sequence ? { earlierBlocks: sequence.blocks, earlierArbitrations: sequence.arbitrations } : {}) } : {}),
       kind: scope.kind, earlierCaseId: replaced?.caseId ?? null, priorSha: scope.priorSha, fileCount: scope.fileCount, force: request.isForced, baseSource: request.baseSource, previousCaseId: basis.latest?.caseId ?? null },
     ...(downgraded.length ? { convergence_downgrades: downgraded } : {}), ...(rekeyedIds.length ? { rekeyed_finding_ids: rekeyedIds } : {}), ...(rubricDowngrades.length ? { rubric_downgrades: rubricDowngrades } : {}),
     ...storedWarnings(basis.risk), ...(proof ? { plan_evidence: proof.receipt } : {}),

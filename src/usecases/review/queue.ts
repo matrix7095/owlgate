@@ -31,9 +31,9 @@ export const isUnsettled = (f: FindingRecord): boolean => f.status === "open" ||
 /** Rounds that started before this time no longer count as running. */
 export const freshSince = ({ timeoutMinutes }: ReviewBasis): string => new Date(Date.now() - timeoutMinutes * 60_000 - DEFAULT_WORKER_LIVENESS_MARGIN_MS).toISOString();
 
-export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: ApprovedPlan, request: ReviewRequest): Promise<ReviewClaim | ReviewRefusal> {
+export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: CaseRecord | null, request: ReviewRequest): Promise<ReviewClaim | ReviewRefusal> {
   const { rework, config, headSha, observed } = basis, caseId = rework?.caseId ?? newReviewId(), store = desk.ledger.openForWork();
-  const sequence = plan ? null : priorBlocks(desk, basis, request);
+  const sequence = priorBlocks(desk, basis, request, plan);
   const pool = await findReviewers(desk, basis, caseId);
   let choice = await pool.choose();
   if (choice.action !== "review") return refuseReview("NO_AVAILABLE_MODEL", choice.reason, 4, { role: choice.action === "no_model" ? choice.role : "reviewer" });
@@ -92,7 +92,7 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
 function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, sequence, choice: { pick } }: Pick<ReviewClaim, "sequence" | "lastRound" | "priorFindings" | "choice">): ReviewState {
   const { repo, branch, worktreePath } = desk, terminalHandle = lastRound?.terminalHandle;
   return {
-    caseId, repo, branch, worktreePath, round: rework?.round ?? sequence?.round ?? 0, lastReviewedSha: rework?.lastReviewedSha ?? null, lastVerdict: rework ? "BLOCK" : null,
+    caseId, repo, branch, worktreePath, round: rework?.round ?? 0, lastReviewedSha: rework?.lastReviewedSha ?? null, lastVerdict: rework ? "BLOCK" : null,
     openFindings: priorFindings.filter(isUnsettled).map(({ findingId: id, severity, file, line, claim, status }) => ({ id, severity, file, line, claim, status })),
     reviewer: lastRound && terminalHandle ? {
       agent: lastRound.agent ?? pick.agent, model: lastRound.model ?? pick.model, family: lastRound.family ?? pick.family, terminalHandle, sessionId: lastRound.sessionId, dispatchId: lastRound.orcaDispatchId,

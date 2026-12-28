@@ -24,8 +24,17 @@ export function makeRoundRecord(p: Pick<RoundRecord, RoundCore> & Partial<Omit<R
   return { caseId: p.caseId, round: p.round, trigger: p.trigger, reason: p.reason, startedAt: p.startedAt, ...optional };
 }
 
+/** A fresh full review has its own round one, even when the same change has already been blocked. */
+function inheritedCount(store: SqliteV1Store, caseId: string, key: "earlierBlocks" | "earlierArbitrations"): number {
+  const first = decodeRoundOutcome(store.getRound(caseId, 1)?.result);
+  const value = first?.reviewScope?.[key];
+  return first?.verdict === "BLOCK" && typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+export const earlierBlocks = (store: SqliteV1Store, caseId: string) => inheritedCount(store, caseId, "earlierBlocks");
+
 export const countDecidedArbitrations = (store: SqliteV1Store, repo: string, reviewCaseId: string): number => {
-  const earlier = decodeRoundOutcome(store.listRounds(reviewCaseId)[0]?.result)?.reviewScope?.["earlierArbitrations"];
+  const earlier = inheritedCount(store, reviewCaseId, "earlierArbitrations");
   const here = store.listCases({ role: "oracle", kind: "arbitrate", repo }).filter((c) => c.planPath === reviewCaseId && c.status === "decided").length;
-  return here + (earlier === 1 || earlier === 2 ? earlier : 0);
+  return here + earlier;
 };

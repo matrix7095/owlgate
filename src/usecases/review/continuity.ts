@@ -3,12 +3,12 @@ import { isObjectId } from "../../kernel/git-output.js";
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import type { CaseRecord } from "../../ports/store.js";
 import { judgedUnderScope } from "../evidence/project-scope.js";
-import { countDecidedArbitrations } from "../records.js";
+import { countDecidedArbitrations, earlierBlocks } from "../records.js";
 import type { ReviewBasis, ReviewDesk, ReviewRequest } from "./basis.js";
 
 export interface BlockSequence {
   readonly source: CaseRecord;
-  readonly round: number;
+  readonly blocks: number;
   readonly arbitrations: number;
 }
 
@@ -44,32 +44,45 @@ function blockedRound(desk: ReviewDesk, source: CaseRecord): number | null {
 }
 
 function lastBlock(desk: ReviewDesk, source: CaseRecord, round: number) {
-  if (!source.lastReviewedSha || source.planHash || source.kind !== "review" || source.repo !== desk.repo || source.branch !== desk.branch || source.worktreePath !== desk.worktreePath) return null;
+  if (!source.lastReviewedSha || source.kind !== "review" || source.repo !== desk.repo || source.branch !== desk.branch || source.worktreePath !== desk.worktreePath) return null;
   const judged = desk.ledger.open().getRound(source.caseId, round), outcome = decodeRoundOutcome(judged?.result), scope = outcome?.reviewScope;
   if (!judged?.endedAt || judged.headSha !== source.lastReviewedSha || outcome?.verdict !== "BLOCK" || outcome.reviewerConclusion.head_sha !== judged.headSha || !outcome.baseSha || outcome.planEvidence) return null;
   if (scope?.["force"] !== false || scope["baseSource"] !== "default" || scope["rollingParent"] !== false) return null;
-  return { source, round, judged, base: outcome.baseSha, head: judged.headSha };
+  return { source, round, judged, planId: scope["planId"], base: outcome.baseSha, head: judged.headSha };
 }
 
-/** A second interruption in a fresh case points straight to the original case. Never follow a chain of pointers. */
-function precedingBlock(desk: ReviewDesk, latest: CaseRecord) {
-  const round = blockedRound(desk, latest);
-  if (!round) return null;
-  if (latest.lastReviewedSha) return lastBlock(desk, latest, round);
-  const store = desk.ledger.open(), last = store.getRound(latest.caseId, latest.round);
-  const id = decodeRoundOutcome(last?.result)?.reviewScope?.["blockedCaseId"];
-  const source = typeof id === "string" ? store.getCase(id) : null;
-  return source && blockedRound(desk, source) === round ? lastBlock(desk, source, round) : null;
+/** When a fresh case stops before its first answer, look directly at its original BLOCK again. */
+function precedingBlock(desk: ReviewDesk, latest: CaseRecord, basis: ReviewBasis) {
+  const store = desk.ledger.open();
+  let source: CaseRecord | null = latest;
+  if (!latest.lastReviewedSha) {
+    if (latest.round !== 1 || (latest.status !== "tampered" && latest.status !== "human")) return null;
+    const attempt = store.getRound(latest.caseId, 1), result = decodeRoundOutcome(attempt?.result);
+    if (latest.status === "human" && result?.attention !== "invalid_conclusion"
+      && !(result?.questionCheckpoint && attempt?.headSha === basis.headSha && latest.baseSha === basis.baseSha)) return null;
+    const id = result?.reviewScope?.["blockedCaseId"];
+    source = typeof id === "string" ? store.getCase(id) : null;
+  }
+  const round = source && blockedRound(desk, source);
+  return source && round ? lastBlock(desk, source, round) : null;
+}
+
+/** Keep the actual observed case for the slot check. An unjudged error cannot supersede the effective BLOCK. */
+function matchesObserved(basis: ReviewBasis, latest: CaseRecord) {
+  const { observed } = basis;
+  return observed && (observed.caseId === latest.caseId
+    || (observed.status === "error" && !observed.lastReviewedSha && observed.worktreePath === latest.worktreePath));
 }
 
 /** Only progress and advisory leads cross into a fresh full review. The new case owns all its findings. */
-export function priorBlocks(desk: ReviewDesk, basis: ReviewBasis, request: ReviewRequest): BlockSequence | null {
-  const { latest, observed, scope } = basis;
+export function priorBlocks(desk: ReviewDesk, basis: ReviewBasis, request: ReviewRequest, plan: CaseRecord | null): BlockSequence | null {
+  const { latest, scope } = basis;
   if (basis.rework || basis.proof || basis.hasExplicitBase || basis.isRollingParent || request.isForced || request.baseSource !== "default") return null;
-  if (!latest || latest.caseId !== observed?.caseId || !desk.branch || desk.branch === "HEAD" || latest.planHash || (scope.status !== "present" && scope.status !== "missing")) return null;
-  const previous = precedingBlock(desk, latest);
-  if (!previous || !judgedUnderScope(desk, previous.judged, scope) || !follows(desk, basis, previous.base, previous.head)) return null;
+  if (!latest || !matchesObserved(basis, latest) || !desk.branch || desk.branch === "HEAD" || (scope.status !== "present" && scope.status !== "missing")) return null;
+  const previous = precedingBlock(desk, latest, basis);
+  if (!previous || previous.planId !== (plan?.caseId ?? null) || previous.source.planHash !== (plan?.planHash ?? null)) return null;
+  if (!judgedUnderScope(desk, previous.judged, scope) || !follows(desk, basis, previous.base, previous.head)) return null;
   const { source, round } = previous, store = desk.ledger.open();
   if (!store.listFindings(source.caseId).some(f => f.severity === "blocker" && (f.status === "open" || f.status === "upheld"))) return null;
-  return { source, round, arbitrations: countDecidedArbitrations(store, desk.repo, source.caseId) };
+  return { source, blocks: earlierBlocks(store, source.caseId) + round, arbitrations: countDecidedArbitrations(store, desk.repo, source.caseId) };
 }
