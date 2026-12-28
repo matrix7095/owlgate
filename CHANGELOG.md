@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.8
+
+### Patch Changes
+
+- f7d0187: `owlgate review` now reports the current round's non-blocking notes when Oracle arbitration grants a PASS. After rework, PASS results count earlier notes separately and mark them as unverified this round.
+
 ## 5.4.7
 
 ### Patch Changes
