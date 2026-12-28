@@ -29,6 +29,7 @@ const askOwner = (extra: Partial<OracleConclusion> = {}): OracleConclusion => ({
 });
 const blocker = { id: "P1", severity: "blocker" as const, section: null, claim: "Rollback missing", acceptance_criteria: "Add rollback", prior_id: null };
 const approval = { kind: "plan", result: "APPROVE", summary: "Within the decision.", findings: [], resolved_prior_ids: [] };
+const stop = { kind: "plan", result: "NO_CHANGE", summary: "Polling still works.", revisit_when: "Polling no longer works.", findings: [], resolved_prior_ids: [] };
 
 function project(conclusions: () => object, policyExtra = "") {
   const stateDir = mkdtempSync(join(tmpdir(), "og-ask-owner-"));
@@ -150,6 +151,55 @@ describe("oracle plan with ASK_OWNER", () => {
       oracleItems: expect.arrayContaining([expect.objectContaining({ caseId, result: "ASK_OWNER", status: "human" })]),
     });
     expect((await p.cli("why", caseId)).output.data).toMatchObject({ status: "human", askOwner: { options } });
+  });
+
+  it("retires only the answered question when Oracle stops two identical plans", async () => {
+    let result: object = askOwner();
+    const p = project(() => result), other = join(p.stateDir, "other.md"), original = readFileSync(p.plan, "utf8");
+    writeFileSync(other, original);
+    const answered = String((await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"]);
+    const waiting = (await p.cli("oracle", "plan", other)).output.data?.["caseId"];
+    const choice = m.timeline_owner_answer({ caseId: answered, ...options[1]! }, { locale: "zh-CN" });
+    writeFileSync(p.plan, original + "\n## Owner decision\n" + choice + "\n");
+    result = stop;
+    const stopped = await p.cli("oracle", "plan", p.plan);
+    expect(stopped.exitCode).toBe(1);
+    expect(stopped.output.data).toMatchObject({ result: "NO_CHANGE", revisitWhen: stop.revisit_when });
+    expect(stopped.output.data).not.toHaveProperty("commitTrailer");
+    expect((await p.cli("oracle", "plan", other)).output.data).toMatchObject({ result: "NO_CHANGE" });
+    for (const scope of [[], ["--project"]]) {
+      expect((await p.cli("report", ...scope)).output.data).toMatchObject({
+        totalCases: 4, attention: [{ caseId: waiting }], humanNeeded: [{ caseId: waiting }],
+        oracleItems: expect.arrayContaining([
+          expect.objectContaining({ caseId: answered, result: "ASK_OWNER", status: "human" }),
+          expect.objectContaining({ caseId: stopped.output.data?.["caseId"], result: "NO_CHANGE", status: "decided", summary: stop.summary, revisitWhen: stop.revisit_when }),
+        ]),
+      });
+    }
+    expect((await p.cli("why", answered)).output.data).toMatchObject({ status: "human", askOwner: { options } });
+  });
+
+  it("keeps an answered question when the stop record is incomplete or inconsistent", async () => {
+    let result: object = askOwner();
+    const p = project(() => result), caseId = (await p.cli("oracle", "plan", p.plan)).output.data?.["caseId"];
+    writeFileSync(p.plan, readFileSync(p.plan, "utf8") + '\n## Owner decision\nOwner: "reject".\n');
+    result = stop;
+    const stopped = await p.cli("oracle", "plan", p.plan);
+    const store = new SqliteV1Store(p.ctx.v1DbPath);
+    try {
+      const round = store.getRound(String(stopped.output.data?.["caseId"]), 1)!;
+      const saved = JSON.parse(round.result!) as Record<string, unknown>;
+      expect(saved["answered_plan_questions"]).toEqual([`${caseId}/r1`]);
+      store.upsertRound({ ...round, endedAt: null });
+      expect((await p.cli("report")).output.data).toMatchObject({ attention: [{ caseId }], humanNeeded: [{ caseId }] });
+      for (const change of [
+        { summary: " " }, { revisit_when: null }, { project_source: null }, { plan_hash: "different" },
+        { effective_result: "CONFIRM" }, { result: "REVISE", effective_result: "NO_CHANGE" }, { answered_plan_questions: [`${caseId}/r2`] },
+      ]) {
+        store.upsertRound({ ...round, result: JSON.stringify({ ...saved, ...change }) });
+        expect((await p.cli("report")).output.data, JSON.stringify(change)).toMatchObject({ attention: [{ caseId }], humanNeeded: [{ caseId }] });
+      }
+    } finally { store.close(); }
   });
 
   it.each([
