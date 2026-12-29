@@ -84,6 +84,10 @@ Only implement a submitted option on exit `0` with `data.result` equal to `DECID
 owlgate report --since 2026-12-07T00:00:00Z
 owlgate report --since 2026-12-07T00:00:00Z --json
 
+# Read one choice and its current review status using the case ID from the report
+owlgate why <case_id>
+owlgate why <case_id> --json
+
 # Accept a delegated decision
 owlgate decide-review <case_id> --accept
 

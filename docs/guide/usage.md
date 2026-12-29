@@ -189,7 +189,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
-| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or use `owlgate policy test --json \| owlgate why`) |
+| `owlgate why <sha\|case_id>` | Explain the matched rule, selected model and same-family fallback, inspect a delegated choice or show a question waiting for the owner. Also accepts `owlgate policy test --json \| owlgate why`. |
 | `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
 | `owlgate presence status\|delegate\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
@@ -228,6 +228,8 @@ Preconditions such as `--timeout`, missing input files, Git repository detection
 - If `.owlgate/policy.yaml` has a syntax/schema error, `git push` is **not** blocked; Orca notifies you to fix the config.
 
 For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the matching round. An earlier commit can show `block` while `caseStatus` is now `pass`. Missing verdicts show `unknown`. For skipped rounds, `policySkip` identifies policy skips. Query by case ID for current status. Check `source` for a policy preview when no record matches.
+
+Follow `owlgate why <case_id>` from the morning report to read the chosen option, rationale and current review status. The same ID works after the owner accepts or rolls back the choice. Inspection leaves the decision unchanged.
 
 ### Preview a review
 

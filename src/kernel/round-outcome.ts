@@ -135,7 +135,7 @@ export const nonEmptyString = (v: unknown): string | null => (typeof v === "stri
 const objects = (v: unknown): Record<string, unknown>[] | null => (Array.isArray(v) ? v.filter(isPlainObject) : null);
 const object = (v: unknown): Record<string, unknown> | null => (isPlainObject(v) ? v : null);
 
-function parseStored(raw: string | null | undefined): Record<string, unknown> | null {
+export function parseStored(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   try { return object(JSON.parse(raw)); } catch { return null; }
 }

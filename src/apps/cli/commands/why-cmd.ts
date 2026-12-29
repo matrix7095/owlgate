@@ -56,9 +56,21 @@ function explainCase(found: RecordedCase, show: Show): CommandResult {
   const summary = summarizeDecision(data) + current + waiting, warnings = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : [], headSha = round?.headSha ?? record.lastReviewedSha;
   return show(okOutput("why", { ...data, summary, ...(history ? { workerReadCommand: history } : {}) }, warnings.length > 0 ? warnings : undefined), [
     `owlgate why · ${record.caseId} (${record.role}/${record.kind}${record.branch ? ` · ${record.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`, summary,
+    ...describeDelegation(found.delegationDecision),
     ...(isStopped ? [`Stopped: ${outcome?.summary ?? "no reason recorded"}`, `Look again when: ${outcome?.revisitWhen ?? "not recorded"}`] : []), ...describeQuestion(found), ...describeRequest(outcome), ...describeRisk(outcome?.risk),
     ...describeState(found, history), ...warnings.map((w) => `Warning: ${w}`),
   ]);
+}
+
+function describeDelegation(decision: RecordedCase["delegationDecision"]): readonly string[] {
+  if (!decision) return [];
+  const { optionId, reviewStatus, rationale, confidence, compensationSummary } = decision;
+  return [
+    `Chosen option: ${optionId ?? "not recorded"} · Review: ${reviewStatus}`,
+    `Rationale: ${rationale ?? "not recorded"}`,
+    ...(confidence ? [`Confidence: ${confidence}`] : []),
+    ...(compensationSummary ? [`Compensation: ${compensationSummary}`] : []),
+  ];
 }
 
 /** The question that still waits for the owner. */
@@ -79,6 +91,7 @@ function caseData(found: RecordedCase): Record<string, unknown> {
     ...(outcome?.planEvidence ? { planEvidence: outcome.planEvidence } : {}), ...(outcome?.skipped ? { policySkip: outcome.policySkip } : {}),
     ...(awaitsOwner ? { oracleResult: outcome?.result, softLanded: outcome?.softLanded } : {}), ...(isStopped ? { stopReason: outcome?.summary, revisitWhen: outcome?.revisitWhen } : {}), ...openQuestion(found),
     ruleIndex: round?.ruleIndex ?? null, reason: round?.reason ?? "",
+    ...(found.delegationDecision ? { delegationDecision: found.delegationDecision } : {}),
     ...riskFields(outcome?.risk),
     ...Object.fromEntries((["agent", "model", "effort", "family"] as const).flatMap((key) => (round?.[key] ? [[key, round[key]]] : []))),
   };
