@@ -3,7 +3,8 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL_BASE_VIEWS = [
+// Desktop fallback for shared changes or failed Git discovery. Renderer CI covers every scenario.
+const REPRESENTATIVE_BASE_VIEWS = [
   "timeline_worktree",
   "timeline_worktree_empty",
   "timeline_confirm",
@@ -29,6 +30,8 @@ const EXTRA_TARGETED_BASE_VIEWS = [
   "lease_drawer",
   "host_menu",
   "review_drawer",
+  "timeline_step_open",
+  "settings_rubric_open",
 ];
 
 const TIMELINE_BASE_VIEWS = [
@@ -42,6 +45,7 @@ const TIMELINE_BASE_VIEWS = [
   "timeline_host",
 ];
 
+const TIMELINE_RENDER_VIEWS = [...TIMELINE_BASE_VIEWS, "delegation_active", "timeline_step_open"];
 const DELEGATION_VIEWS = ["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"];
 
 /**
@@ -50,24 +54,26 @@ const DELEGATION_VIEWS = ["timeline_worktree", "timeline_host", "delegation_acti
  */
 export const PANEL_PARTS = [
   ["src/kernel/case-summary.ts", TIMELINE_BASE_VIEWS],
+  ["src/kernel/delegation-time.ts", ["delegation_active"]],
   ["src/kernel/pipeline/", TIMELINE_BASE_VIEWS],
-  ["src/apps/plugin/panel/timeline/", [...TIMELINE_BASE_VIEWS, "delegation_active"]],
-  ["src/apps/plugin/panel/format/", [...TIMELINE_BASE_VIEWS, "delegation_active", "settings_policy", "settings_system"]],
+  ["src/apps/plugin/panel/timeline/", TIMELINE_RENDER_VIEWS],
+  ["src/apps/plugin/panel/format/", [...TIMELINE_RENDER_VIEWS, "settings_policy", "settings_system"]],
   ["src/apps/plugin/panel/policy/delegation-hints.ts", DELEGATION_VIEWS],
   ["src/apps/plugin/panel/delegation-demos.ts", DELEGATION_VIEWS],
   ["src/apps/plugin/panel/policy/compensation.ts", ["delegation_active"]],
-  ["src/apps/plugin/panel/policy/rubrics.ts", ["settings_policy"]],
+  ["src/apps/plugin/panel/policy/rubrics.ts", ["settings_policy", "settings_rubric_open"]],
   ["src/apps/plugin/panel/policy/quota.ts", ["settings_policy"]],
   ["src/apps/plugin/panel/policy/", ["settings_policy", "settings_policy_dirty"]],
   ["src/apps/plugin/panel/settings/badge-card.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/connection-card.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/guidance-card.tsx", ["settings_system", "settings_system_ready"]],
+  ["src/apps/plugin/panel/settings/rubrics-section.tsx", ["settings_policy", "settings_policy_dirty", "settings_rubric_open"]],
   ["src/apps/plugin/panel/settings/system-page.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/version-card.tsx", ["settings_system"]],
   ["src/apps/plugin/panel/settings/settings-page.tsx", ["settings_policy", "settings_policy_dirty", "settings_system"]],
   ["src/apps/plugin/panel/settings/", ["settings_policy", "settings_policy_dirty"]],
   ["src/apps/plugin/panel/flow/save-policy.ts", ["settings_policy", "settings_policy_dirty"]],
-  ["src/apps/plugin/panel/header.tsx", [...ALL_BASE_VIEWS, "host_menu"]],
+  ["src/apps/plugin/panel/header.tsx", [...REPRESENTATIVE_BASE_VIEWS, "host_menu"]],
   ["src/apps/plugin/panel/notice.tsx", ["timeline_worktree", "settings_policy", "orca_cli_missing", "cli_missing", "offline", "policy_error", "error_no_snapshot"]],
   ["src/apps/plugin/panel/review-drawer.tsx", ["timeline_worktree", "review_drawer"]],
   ["src/apps/plugin/panel/footer.tsx", ["timeline_worktree", "delegation_active", "cli_missing", "paused", "lease_drawer", "settings_policy_dirty"]],
@@ -86,8 +92,8 @@ function toScenarioNames(baseViews, locales) {
  * Maps changed repository file paths to the minimal required Orca panel
  * scenario list (TurboSnap-style selective visual regression).
  *
- * Fail-closed: any unmapped file under `src/apps/plugin/`,
- * `assets/`, `messages/`, or `orca-plugin.json` triggers a full visual rebuild.
+ * On an unmapped plugin or shared UI change, fullRebuild adds the representative
+ * desktop views to any targeted scenarios already selected.
  *
  * @param {readonly string[]} changedFiles
  * @param {{ locale?: "zh-CN" | "en" | "all" }} [options]
@@ -107,14 +113,14 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
   for (const file of normalized) {
     if (file === "messages/en.json") {
       locales.add("en");
-      for (const v of ALL_BASE_VIEWS) baseViews.add(v);
-      reasons.push(`${file} -> all en views`);
+      for (const v of REPRESENTATIVE_BASE_VIEWS) baseViews.add(v);
+      reasons.push(`${file} -> representative en views`);
       continue;
     }
     if (file === "messages/zh-CN.json") {
       locales.add("zh-CN");
-      for (const v of ALL_BASE_VIEWS) baseViews.add(v);
-      reasons.push(`${file} -> all zh-CN views`);
+      for (const v of REPRESENTATIVE_BASE_VIEWS) baseViews.add(v);
+      reasons.push(`${file} -> representative zh-CN views`);
       continue;
     }
     const known = PANEL_PARTS.find(([part]) => (part.endsWith("/") ? file.startsWith(part) : file === part));
@@ -135,8 +141,8 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       fullRebuild = true;
       locales.add("zh-CN");
       locales.add("en");
-      for (const v of ALL_BASE_VIEWS) baseViews.add(v);
-      reasons.push(`${file} -> full rebuild (shared plugin/UI surface)`);
+      for (const v of REPRESENTATIVE_BASE_VIEWS) baseViews.add(v);
+      reasons.push(`${file} -> representative desktop views (shared plugin/UI surface)`);
       continue;
     }
   }
@@ -161,7 +167,7 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
     };
   }
 
-  const orderedBase = [...ALL_BASE_VIEWS, ...EXTRA_TARGETED_BASE_VIEWS].filter((v) => baseViews.has(v));
+  const orderedBase = [...REPRESENTATIVE_BASE_VIEWS, ...EXTRA_TARGETED_BASE_VIEWS].filter((v) => baseViews.has(v));
   const views = toScenarioNames(orderedBase, effectiveLocales);
   return {
     skip: false,
@@ -216,7 +222,7 @@ export function collectChangedFiles(baseRef, cwd) {
   return { ok: true, files: [...files], error: null };
 }
 
-function buildFullCoverageFallback(locale, error) {
+function buildRepresentativeFallback(locale, error) {
   const effectiveLocales = locale === "all" ? ["zh-CN", "en"] : [locale];
   return {
     skip: false,
@@ -224,8 +230,8 @@ function buildFullCoverageFallback(locale, error) {
     discoveryFailed: true,
     discoveryError: error,
     locales: effectiveLocales,
-    views: toScenarioNames(ALL_BASE_VIEWS, effectiveLocales),
-    reasons: [`git change discovery failed (${error}); falling back to full coverage`],
+    views: toScenarioNames(REPRESENTATIVE_BASE_VIEWS, effectiveLocales),
+    reasons: [`git change discovery failed (${error}); falling back to representative desktop views`],
   };
 }
 
@@ -241,8 +247,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(pr
   }
   const collected = collectChangedFiles(baseRef, cwd);
   if (!collected.ok) {
-    process.stderr.write(`[resolve-changed-panel-views] WARNING: ${collected.error}; falling back to full coverage.\n`);
-    const fallback = buildFullCoverageFallback(locale, collected.error);
+    process.stderr.write(`[resolve-changed-panel-views] WARNING: ${collected.error}; falling back to representative desktop views.\n`);
+    const fallback = buildRepresentativeFallback(locale, collected.error);
     process.stdout.write(`${JSON.stringify({ baseRef, changedCount: 0, ...fallback })}\n`);
   } else {
     const result = resolveChangedPanelTargets(collected.files, { locale });
