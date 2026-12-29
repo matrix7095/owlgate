@@ -17,6 +17,7 @@ import {
   resolvePrimaryRepoName,
   resolveRepoRoot,
   runGit,
+  runGitRaw,
 } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -48,6 +49,71 @@ afterAll(() => {
 });
 
 describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
+  const configPath = (cwd: string, root: string) => runCli(
+    ["config", "path", "--scope", "repo", "--repo-root", root, "--json"],
+    { cwd, env: { HOME: cwd }, v1DbPath: join(cwd, "ledger.sqlite") },
+  );
+
+  it.each(["malformed", "dangling"])("rejects a %s gitfile without returning a policy path", async (kind) => {
+    const base = mkdtempSync(join(tmpdir(), "owlgate-gitfile-"));
+    try {
+      const dir = join(base, "checkout");
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".git"), kind === "dangling" ? "gitdir: missing\n" : "not a gitfile\n");
+      expect(() => runGit(dir, ["rev-parse", "--show-toplevel"])).toThrow();
+      const result = await configPath(base, dir);
+      expect(result).toMatchObject({ exitCode: 2, output: { ok: false, error: { code: "NOT_A_GIT_REPO" } } });
+      expect(result.output.data).toBeUndefined();
+      expect(() => resolveRepoRoot(dir)).toThrow();
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it.each(["linked", "primary"])("follows Git when the %s worktree root is overridden and restored", async (kind) => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-worktree-root-")));
+    try {
+      const primary = cloneGitRepoTemplate(committedRepoTpl, join(base, "primary"));
+      const root = join(base, kind), elsewhere = join(base, "elsewhere");
+      if (kind === "linked") runGit(primary, ["worktree", "add", "--detach", root]);
+      mkdirSync(elsewhere);
+      const gitRoot = () => realpathSync.native(runGit(root, ["rev-parse", "--show-toplevel"]));
+      const checkPath = async () => {
+        expect(gitRoot()).toBe(root);
+        expect(resolveRepoRoot(root)).toBe(root);
+        expect(await configPath(base, root)).toMatchObject({
+          exitCode: 0, output: { ok: true, data: { repoRoot: root, path: join(primary, ".owlgate", "policy.yaml") } },
+        });
+      };
+      await checkPath();
+      runGit(primary, ["config", "extensions.worktreeConfig", "true"]);
+      runGit(root, ["config", "--worktree", "core.worktree", elsewhere]);
+      expect(gitRoot()).toBe(elsewhere);
+      const redirected = await configPath(base, root);
+      expect(redirected).toMatchObject({ exitCode: 2, output: { ok: false, error: { code: "NOT_A_GIT_ROOT" } } });
+      expect(redirected.output.data).toBeUndefined();
+      expect(realpathSync.native(resolveRepoRoot(root))).toBe(elsewhere);
+      runGit(root, ["config", "--worktree", "--unset", "core.worktree"]);
+      await checkPath();
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === "win32")("preserves trailing spaces in checkout names reported by Git", async () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-root-space-")));
+    try {
+      const primary = cloneGitRepoTemplate(committedRepoTpl, join(base, "primary "));
+      const linked = join(base, "linked ");
+      runGit(primary, ["worktree", "add", "--detach", linked]);
+      runGit(primary, ["config", "extensions.worktreeConfig", "true"]);
+      runGit(primary, ["config", "--worktree", "core.worktree", primary]);
+      for (const root of [primary, linked]) {
+        expect(runGitRaw(root, ["rev-parse", "--show-toplevel"])).toBe(`${root}\n`);
+        expect(resolveRepoRoot(root)).toBe(root);
+        expect((await configPath(base, root)).output.data).toMatchObject({
+          repoRoot: root, path: join(primary, ".owlgate", "policy.yaml"),
+        });
+      }
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
   it("resolves root, nested subdirs, linked worktrees, and origin URL without regressions", () => {
     const base = mkdtempSync(join(tmpdir(), "owlgate-git-fast-"));
     try {
