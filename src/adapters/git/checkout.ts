@@ -1,11 +1,30 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseGitConfigSection } from "../../kernel/git-output.js";
-import { hasGitConfigEnv, runGit } from "./run.js";
+import { hasGitConfigEnv, runGit, runGitWithStatus } from "./run.js";
 
 /** Where a checkout and its Git directories are on disk. Reads files first, because the panel asks this for many worktrees at once. */
 
 export interface GitDirs { readonly gitDir: string; readonly commonDir: string }
+
+/** A stopped sequence can outlive REVERT_HEAD even with a clean index. Null means we couldn't tell. */
+export function hasGitOperationInProgress(cwd: string): boolean | null {
+  try {
+    const gitDir = dirname(resolve(cwd, runGit(cwd, ["rev-parse", "--git-path", "sequencer"])));
+    const entries = new Set(readdirSync(gitDir));
+    const markers = ["sequencer", "MERGE_HEAD", "rebase-merge", "rebase-apply", "BISECT_START"];
+    if (markers.some(name => entries.has(name))) return true;
+    for (const ref of ["REVERT_HEAD", "CHERRY_PICK_HEAD"]) {
+      if (entries.has(ref)) return true;
+      // Reftable stores these per-worktree refs without loose files.
+      if (!entries.has("reftable")) continue;
+      const status = runGitWithStatus(cwd, ["show-ref", "--exists", ref])?.status;
+      if (status === 0) return true;
+      if (status !== 2) return null;
+    }
+    return false;
+  } catch { return null; }
+}
 
 export const canonicalDiskPath = (p: string): string => {
   try { return realpathSync.native(p); } catch { return resolve(p); }

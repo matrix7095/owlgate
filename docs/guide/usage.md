@@ -145,6 +145,8 @@ When you push, the push check only reminds. An unreviewed commit still goes out,
 
 For an authorized, reversible tie, `owlgate oracle decide <file>` checks delegation at the time of the choice. The agent can proceed only on a valid `DECIDE`. Use `owlgate presence status` to diagnose the current route and `owlgate report` to review past decisions.
 
+If `owlgate decide-review <case_id> --rollback` reports a Git operation in progress, it leaves the decision and the worktree unchanged. Finish that operation in the decision's worktree, then retry the same command. Use `--confirm-manual` only if you already undid the decision yourself.
+
 [Example options](../../skills/owlgate/examples/options.yaml) · [Set an eight-hour window](../media/lease.png) · [Delegation guide](./overnight-autopilot.md)
 
 ## What needs my attention?
