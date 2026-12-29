@@ -290,7 +290,7 @@ describe("oracle decide escalation", () => {
       owner_options: options, recommendation: "trial", if_no_decision: "Keep the current serializer." }));
     const opts = join(p.stateDir, "opts.json");
     writeFileSync(opts, JSON.stringify({ question: "Which path?", options: [{ id: "trial", label: "Trial" }, { id: "reject", label: "Reject" }] }));
-    expect((await p.cli("presence", "resting")).exitCode).toBe(0);
+    expect((await p.cli("presence", "delegate")).exitCode).toBe(0);
     const res = await p.cli("oracle", "decide", opts);
     expect(res.exitCode).toBe(3);
     expect(res.output.data?.["result"]).toBe("ESCALATE_HUMAN");

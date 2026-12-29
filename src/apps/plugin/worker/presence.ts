@@ -1,4 +1,4 @@
-import { isValidDelegationRouteState } from "../../../kernel/delegation.js";
+import { isValidDelegationRouteState, parseClockMinutes, parseDurationMs } from "../../../kernel/delegation.js";
 import { isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../../kernel/worktree-badge.js";
 import { hostKeyLabel } from "../host-key.js";
 import type { DecisionAction, Done, HostClient, LeaseTerms } from "../hosts/client.js";
@@ -45,21 +45,27 @@ export class Presence {
     return { ok, message, snapshot };
   }
 
-  async grant({ scopeType: scope, forDuration, untilClock, maxDecisions, ...request }: HostRequest & Partial<LeaseTerms>): Promise<V1DelegationLeaseActionResult> {
-    const { hostId, locale, lo } = this.about(request), { repoRoot } = request, client = await this.parts.clients.for(hostId, locale), refusal = client.isRemote ? await this.refuseLease(hostId) : null;
+  async grant({ scopeType: scope, forDuration, untilClock, ...request }: HostRequest & Partial<LeaseTerms>): Promise<V1DelegationLeaseActionResult> {
+    const { hostId, locale, lo } = this.about(request), { repoRoot } = request;
+    if ((scope !== "repo" && scope !== "global") || "maxDecisions" in request ||
+        (forDuration != null && (untilClock != null || typeof forDuration !== "string" || parseDurationMs(forDuration) === null)) ||
+        (untilClock != null && (typeof untilClock !== "string" || parseClockMinutes(untilClock) === null))) {
+      return { ok: false, error: m.delegation_grant_failed({}, lo) };
+    }
+    const client = await this.parts.clients.for(hostId, locale), refusal = client.isRemote ? await this.refuseLease(hostId) : null;
     if (refusal) return { ok: false, error: refusal };
-    const { ok, lease, error } = await client.grantLease({ scopeType: scope === "repo" ? scope : "global", repoRoot: repoRoot ?? null, forDuration: forDuration ?? null, untilClock: untilClock ?? null, ...(maxDecisions === undefined ? {} : { maxDecisions }) });
+    const { ok, lease, error } = await client.grantLease({ scopeType: scope, repoRoot: repoRoot ?? null, forDuration: forDuration ?? null, untilClock: untilClock ?? null });
     if (!ok || !lease) return { ok: false, error: error ?? m.worker_lease_remote_failed({}, lo) };
     return withSnapshot({ ok, lease, message: m.delegation_granted({}, lo) }, await this.reread(hostId, repoRoot, ({ presence }) => ({ presence })));
   }
-  /** An old CLI would let the owner rest without any limits. So the host must show first that it knows them. */
+  /** Only a live status in the matching format authorizes a remote grant. */
   private async refuseLease(hostId: string): Promise<string | null> {
     const { snapshots, reader, directory } = this.parts, good = snapshots.good(hostId), live = good?.liveAt !== undefined && snapshots.last(hostId) === good.snap ? good.snap : null;
     if (live && knowsLeases(live)) return null;
     const fresh = await reader.read({ hostId, force: true, isProbe: true }).catch(() => null);
     if (fresh && knowsLeases(fresh)) return null;
     const version = fresh?.cliVersion ?? live?.cliVersion, label = directory.find(hostId)?.label ?? hostKeyLabel(hostId);
-    return fresh?.hostError ?? `Remote host ${label} CLI is outdated${version ? ` (v${version})` : ""} and does not support bounded delegation leases; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`;
+    return fresh?.hostError ?? `Remote host ${label} CLI is outdated${version ? ` (v${version})` : ""} and does not support time-only delegation; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`;
   }
 
   async revoke({ repoOnly = false, ...request }: HostRequest & { readonly repoOnly?: boolean }): Promise<V1ActionResult> {
@@ -98,4 +104,4 @@ function laneOf<T>(lanes: Map<string, LatestWins<T, V1ActionResult>>, hostId: st
   return lane;
 }
 const withSnapshot = <R extends object>(reply: R, snapshot: V1PanelSnapshot | undefined): R & { readonly snapshot?: V1PanelSnapshot } => (snapshot ? { ...reply, snapshot } : reply);
-const knowsLeases = ({ cliMissing, dataStale, hostError, cliVersion, delegation: d }: V1PanelSnapshot): boolean => !cliMissing && !dataStale && !hostError && Boolean(cliVersion && d && isValidDelegationRouteState(d.presence, d.route, Boolean(d.activeLease)));
+const knowsLeases = ({ cliMissing, dataStale, hostError, cliVersion, supportsTimedGrant, delegation: d }: V1PanelSnapshot): boolean => !cliMissing && !dataStale && !hostError && Boolean(cliVersion && supportsTimedGrant && d && isValidDelegationRouteState(d.presence, d.route, Boolean(d.activeLease)));

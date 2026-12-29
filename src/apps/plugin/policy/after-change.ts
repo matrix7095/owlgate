@@ -120,7 +120,7 @@ export const changedFile = (reply: PolicyChange, before: PolicySummaryView | und
 
 const { max_concurrent_per_agent: _agents, generated_paths: _paths, ...REVIEW } = DEFAULT_REVIEW_CONFIG;
 type Delegation = NonNullable<PolicySummaryView["delegation"]>;
-const DELEGATION: Omit<Delegation, "allowed_paths"> & { readonly allowed_paths: null } = { enabled: true, quiet_window: null, script: null, default_lease_ttl: "8h", max_decisions_per_lease: 5, allowed_paths: null };
+const DELEGATION: Omit<Delegation, "allowed_paths"> & { readonly allowed_paths: null } = { enabled: true, quiet_window: null, script: null, default_lease_ttl: "8h", allowed_paths: null };
 /** Takes each field from the layer that sets it. */
 class LayerPicker {
   constructor(private readonly own: Sources) {}

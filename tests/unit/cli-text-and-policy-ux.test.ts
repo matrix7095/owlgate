@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
-import { formatQuotaWindows, intFlag, sanitizeTerminalLine } from "../../src/apps/cli/text-format.js";
+import { formatQuotaWindows, sanitizeTerminalLine } from "../../src/apps/cli/text-format.js";
 import { isPlainObject as isPlainRecord } from "../../src/kernel/utils.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../../src/usecases/desk.js";
 
@@ -39,30 +38,6 @@ const fakeOrca: Partial<OrcaPort> = {
 };
 
 describe("src/apps/cli/text-format shared helpers", () => {
-  it("validates integer flags without leaking NaN and checks bounds", () => {
-    expect(intFlag(parseCliArgs([]).flags, "max-decisions")).toEqual({ ok: true, value: undefined });
-    expect(intFlag(parseCliArgs(["--max-decisions", "5"]).flags, "max-decisions", { min: 1 })).toEqual({
-      ok: true,
-      value: 5,
-    });
-    for (const bad of [
-      ["--max-decisions", "abc"],
-      ["--max-decisions", "1.5"],
-      ["--max-decisions", "0"],
-      ["--max-decisions", "-3"],
-      ["--max-decisions"],
-      ["--max-decisions="],
-    ]) {
-      const res = intFlag(parseCliArgs(bad).flags, "max-decisions", { min: 1 });
-      expect(res.ok, bad.join(" ")).toBe(false);
-      if (!res.ok) {
-        expect(res.message).not.toContain("NaN");
-      }
-    }
-    const overMax = intFlag(parseCliArgs(["--days", "4000"]).flags, "days", { min: 1, max: 3650 });
-    expect(overMax.ok).toBe(false);
-  });
-
   it("sanitizes terminal control characters, narrows plain records, and formats quota windows uniformly", () => {
     expect(ORCA_TERMINAL_REQUIRED_MSG).toContain("ORCA_TERMINAL_HANDLE");
     expect(sanitizeTerminalLine("ok\x1b[31m\u202e\u2028end")).toBe("ok [31m  end");
@@ -202,7 +177,7 @@ describe("owlgate why and policy test interactive vs non-interactive parity", ()
   });
 });
 
-describe("quotas, presence integer validation, and guidance recovery hints", () => {
+describe("quotas, presence argument validation, and guidance recovery hints", () => {
   it("formats single-account, multi-pool Antigravity, no-window, and unavailable agent quotas consistently", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-quotas-fmt-"));
     try {
@@ -255,21 +230,21 @@ describe("quotas, presence integer validation, and guidance recovery hints", () 
     }
   });
 
-  it("rejects non-integer `--max-decisions` with INVALID_LEASE_ARGS (exit 2) and no NaN message", async () => {
+  it("rejects the retired cap flag and out-of-range durations before granting", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-maxdec-"));
     const dbPath = join(dir, "presence.sqlite");
     try {
-      for (const bad of ["abc", "0", "-2"]) {
-        const res = await runCli(["presence", "resting", "--for", "2h", "--max-decisions", bad, "--json"], {
+      for (const bad of ["3", "abc", "0", "-2"]) {
+        const res = await runCli(["presence", "delegate", "--for", "2h", "--max-decisions", bad, "--json"], {
           cwd: dir,
           v1DbPath: dbPath,
         });
         expect(res.exitCode).toBe(2);
-        expect(res.output.error?.code).toBe("INVALID_LEASE_ARGS");
+        expect(res.output.error?.code).toBe("INVALID_ARGUMENT");
         expect(res.output.error?.message).not.toContain("NaN");
-        expect(res.output.error?.next_command).toBe("owlgate presence --help");
+        expect(res.output.error?.next_command).toBe("owlgate presence delegate --help");
       }
-      for (const sub of ["resting", "online"]) {
+      for (const sub of ["delegate", "online"]) {
         const huge = await runCli(["presence", sub, "--for", "99999999999d", "--json"], { cwd: dir, v1DbPath: dbPath });
         expect(huge.exitCode, sub).toBe(2);
         expect(huge.output.error?.code, sub).toBe("INVALID_LEASE_ARGS");

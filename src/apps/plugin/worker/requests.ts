@@ -85,7 +85,7 @@ export function answerPanel({ panels }: OrcaWorkerApi, parts: Parts): void {
 
   on<HostRequest & { readonly paused?: boolean }>("v1.pause.set", (request) => presence.setPaused({ ...request, paused: Boolean(request.paused) }));
   on<Parameters<Presence["setBadge"]>[0]>("v1.worktreeBadge.set", (request) => presence.setBadge(request));
-  on<HostRequest & Partial<LeaseTerms>>("v1.delegation.grantLease", (request) => presence.grant(request));
+  on<HostRequest & Partial<LeaseTerms>>("v2.delegation.grantLease", (request) => presence.grant(request));
   on<Parameters<Presence["revoke"]>[0]>("v1.delegation.revokeLease", (request) => presence.revoke(request));
   on<Parameters<Presence["review"]>[0]>("v1.delegation.reviewDecision", (request) => presence.review(request));
   on<HostRequest & ScriptTest>("v1.delegation.testScript", async ({ script, timezone, quietWindow, ...request }) => (await parts.ping.clients.for(session.hostOf(request.hostId), session.localeOf(request))).testScript({ script, timezone, quietWindow }));

@@ -511,13 +511,10 @@ describe("host-capabilities pure helpers", () => {
               leaseId: "lease-1",
               scopeType: "global",
               repo: null,
-              maxDecisions: 5,
-              usedDecisions: 1,
               grantedAt: "2026-12-09T00:00:00.000Z",
               expiresAt: "2026-12-09T02:30:00.000Z",
             },
             remainingLeaseMs: 2.5 * 3_600_000,
-            remainingBudget: 4,
           },
           pipelines: [makePipe("/repo/handfish", "running")],
         }),
@@ -527,7 +524,7 @@ describe("host-capabilities pure helpers", () => {
     ).toMatchObject({
       text: m.statusbar_delegated_rem({ rem: "2h30m" }, { locale: "zh-CN" }),
       tone: "success",
-      tooltip: expect.stringContaining("还能替你定 4/5 件"),
+      tooltip: expect.stringContaining("（剩 2h30m）"),
     });
 
     expect(
@@ -597,7 +594,7 @@ describe("worker Host API 1.10 integrations", () => {
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
-      await mock.handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
+      await mock.handlers.get("v2.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: false });

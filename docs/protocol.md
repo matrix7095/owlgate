@@ -7,11 +7,19 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | Schema | Purpose |
 |---|---|
 | `cli-output.schema.json` | Envelope for all `--json` CLI responses (`schema_version`, `ok`, `command`, `protocol_version`, `data`, `error`, `warnings`) |
-| `status-snapshot.schema.json` | Shared part of `status --json` data, marked `snapshotVersion: 1`. Readers accept unknown keys. A new enumerated value or a changed meaning raises the version ([ADR-0021](adr/0021-versioned-status-format.md)) |
+| `status-snapshot.schema.json` | Shared part of `status --json` data, marked `snapshotVersion: 2`. Readers accept unknown keys. A new enumerated value or a changed meaning raises the version ([ADR-0021](adr/0021-versioned-status-format.md)) |
 | `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
 | `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
 | `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | NO_CHANGE` + non-empty `summary` and `revisit_when` | `ASK_OWNER`, with optional `same_plan` and `reopen_reason`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
+
+### Manual delegation
+
+Status format 2 reports the grant ID, repository scope, start and expiry. An earlier grant can carry `requiresRenewal: true` and does not authorize decisions. `remainingLeaseMs` reports time. The count fields and exhaustion reason are retired. The CLI envelope and the script's `resting` response are unchanged.
+
+The paired panel checks format 1 replies against the shared fields and the original grant counters. It can display reviews, pending decisions and the End delegation action. Only a live format 2 reply allows the panel to request a new grant. When the owner selects a duration, the receipt must cover exactly that interval.
+
+To grant, use `owlgate presence delegate` or the panel's `v2.delegation.grantLease` request. Older grant requests fail without changing the current authority. `presence online` and `presence revoke` retain their meanings. See [migration instructions](guide/overnight-autopilot.md#upgrading-from-a-version-with-a-decision-limit) and [ADR-0027](adr/0027-time-limited-delegation.md).
 
 ### Publishing a missing status
 

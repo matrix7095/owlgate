@@ -162,10 +162,6 @@
           "type": "string",
           "pattern": "^\\d+\\s*[smhd]$"
         },
-        "max_decisions_per_lease": {
-          "type": "integer",
-          "minimum": 1
-        },
         "allowed_paths": {
           "type": "array",
           "items": {

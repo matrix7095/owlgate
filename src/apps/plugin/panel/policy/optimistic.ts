@@ -3,7 +3,7 @@ import type { PolicyRubricFieldSources, PolicyRubricItemView, PolicySavePatch, P
 import type { PolicyLayer } from "./delegation-draft.js";
 import { normalizeFamilyMode, normCandidates } from "./draft.js";
 
-const DELEGATION_DEFAULTS = { enabled: true, quiet_window: null, script: null, default_lease_ttl: "8h", max_decisions_per_lease: 5, allowed_paths: null } as const;
+const DELEGATION_DEFAULTS = { enabled: true, quiet_window: null, script: null, default_lease_ttl: "8h", allowed_paths: null } as const;
 
 /** The given values win. Null is a value, because it takes a setting away. */
 const overlay = <T extends object>(...parts: readonly (Partial<T> | undefined)[]) => Object.assign({}, ...parts.map((part) => Object.fromEntries(Object.entries(part ?? {}).filter(([, value]) => value !== undefined)))) as T;
@@ -18,8 +18,8 @@ function patchRubrics({ rubrics: base }: PolicySummaryView, { rubrics: patch }: 
 }
 function patchDelegation({ delegation: base }: PolicySummaryView, { delegation: patch }: PolicySavePatch): PolicySummaryView["delegation"] {
   if (!patch) return base;
-  const { enabled, quiet_window, script, default_lease_ttl, max_decisions_per_lease, allowed_paths } = overlay<NonNullable<PolicySummaryView["delegation"]>>(DELEGATION_DEFAULTS, base, patch);
-  return { enabled, quiet_window, script, default_lease_ttl, max_decisions_per_lease, allowed_paths };
+  const { enabled, quiet_window, script, default_lease_ttl, allowed_paths } = overlay<NonNullable<PolicySummaryView["delegation"]>>(DELEGATION_DEFAULTS, base, patch);
+  return { enabled, quiet_window, script, default_lease_ttl, allowed_paths };
 }
 
 function patchRubricFieldSources(base: PolicySummaryView, patch: PolicySavePatch, layer: PolicyLayer): PolicySummaryView["rubricFieldSources"] {

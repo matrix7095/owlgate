@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
 import statusSchema from "../../contracts/schemas/status-snapshot.schema.json" with { type: "json" };
-import { validateStatusSnapshot, type StatusSnapshot } from "../../src/contracts/index.js";
+import { validateOwlGatePolicyOverlay, validateStatusSnapshot, type StatusSnapshot } from "../../src/contracts/index.js";
 import { analyzeArchitecture } from "../../tools/arch-check.js";
 import { checkDependenciesPolicy } from "../../tools/check-deps.js";
 import { checkInlineExceptions } from "../../tools/check-exceptions.js";
@@ -212,15 +212,21 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(diffSchemas("root-ref.schema.json", rootRefPrev, structuredClone(rootRefPrev))).toEqual([]);
   });
 
+  it("rejects a retired delegation limit instead of discarding the owner's restriction", () => {
+    const delegation = { default_lease_ttl: "2h" };
+    expect(validateOwlGatePolicyOverlay({ delegation }).ok).toBe(true);
+    expect(validateOwlGatePolicyOverlay({ delegation: { ...delegation, max_decisions_per_lease: 2 } }).ok).toBe(false);
+  });
+
   it("requires major coverage when an inline anyOf bound excludes a valid status snapshot", () => {
     const snapshot: StatusSnapshot = {
-      snapshotVersion: 1, presence: "online", paused: false, pipelines: [],
+      snapshotVersion: 2, presence: "online", paused: false, pipelines: [],
       worktreeBadge: { enabled: true, style: "text" },
       delegation: {
-        presence: "online", route: "pep_blocked", reason: "Quota exhausted",
-        reasonCode: "lease_budget_exhausted", reasonParams: { used: 1, max: 1 },
+        presence: "online", route: "pep_blocked", reason: "Outside allowed paths",
+        reasonCode: "pep_outside_allowed_paths", reasonParams: { paths: 1, files: 1 },
         allowOracleDecide: false, enabled: true, activeLease: null, remainingLeaseMs: null,
-        remainingBudget: 0, quietWindow: null, script: null, scriptProbe: null, pendingDecisions: [],
+        quietWindow: null, script: null, scriptProbe: null, pendingDecisions: [],
       },
     };
     expect(validateStatusSnapshot(snapshot).ok).toBe(true);
@@ -247,7 +253,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(validate(snapshot)).toBe(false);
       const failures = validate.errors?.filter((e) => e.keyword === "minimum");
       expect(failures?.map((e) => e.instancePath).sort())
-        .toEqual(["/delegation/reasonParams/max", "/delegation/reasonParams/used"]);
+        .toEqual(["/delegation/reasonParams/files", "/delegation/reasonParams/paths"]);
       const path = `reasonParams.additionalProperties.anyOf[${branches.indexOf(numeric)}]`;
       expect(check()).toMatchObject({ ok: false, errors: [expect.stringContaining(`${path}): minimum`)] });
       branches.reverse();

@@ -19,7 +19,6 @@ export interface DelegationSnapshotView {
   readonly enabled?: boolean;
   readonly activeLease?: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs?: number | null;
-  readonly remainingBudget?: number | null;
   readonly onlineOverrideUntil?: string | null;
   readonly quietWindow?: PolicyDelegationQuietWindowView | null;
   readonly script?: string | null;
@@ -57,6 +56,7 @@ export interface PluginUpdateView {
   readonly approvalCommand?: string;
 }
 export interface V1PanelSnapshot {
+  readonly supportsTimedGrant?: boolean;
   readonly hostDiscoveryIssue?: HostDiscoveryIssue;
   readonly timelineSyncedAt?: string;
   readonly hostId: string; readonly hosts: readonly HostOptionView[]; readonly repos: readonly RepoOptionView[];

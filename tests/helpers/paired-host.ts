@@ -9,6 +9,14 @@ import { DEFAULT_LOCALE, type SupportedLocale } from "../../src/apps/plugin/i18n
 import type { PolicyScope } from "../../src/apps/plugin/policy/scoped.js";
 import type { PolicySavePatch } from "../../src/apps/plugin/views/policy.js";
 
+export const currentStatus = () => ({
+  snapshotVersion: 2, presence: "online", paused: false, pipelines: [], worktreeBadge: { enabled: true, style: "text" },
+  delegation: {
+    presence: "online", route: "default_online", reason: "Online", enabled: true, allowOracleDecide: false, activeLease: null,
+    remainingLeaseMs: null, quietWindow: null, script: null, scriptProbe: null, pendingDecisions: [],
+  },
+} satisfies import("../../src/contracts/index.js").StatusSnapshot);
+
 type Hashes = { readonly repo?: string; readonly global?: string; readonly repoPath?: string };
 
 export const clearRemoteRootProbeCache = (): void => allHosts().forEach((host) => host.rootChecks.clear());

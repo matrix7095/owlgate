@@ -28,7 +28,6 @@ const BASE_POLICY: PolicySummaryView = {
     quiet_window: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" },
     script: "~/.config/owlgate/probes/holiday-cn.mjs",
     default_lease_ttl: "8h",
-    max_decisions_per_lease: 5,
     allowed_paths: null,
   },
   oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }],
@@ -108,7 +107,6 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
         enabled: true,
         activeLease: null,
         remainingLeaseMs: null,
-        remainingBudget: null,
         quietWindow: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" },
         pendingDecisions: [],
       },
@@ -145,7 +143,6 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
         enabled: false,
         activeLease: null,
         remainingLeaseMs: null,
-        remainingBudget: null,
         pendingDecisions: [],
       },
     });
@@ -155,7 +152,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
       requests: {
         "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
         "v1.snapshot": () => repoDisabledSnap,
-        "v1.delegation.grantLease": (p: unknown) => { grantCalls.push(p); return { ok: true, snapshot: repoDisabledSnap }; },
+        "v2.delegation.grantLease": (p: unknown) => { grantCalls.push(p); return { ok: true, snapshot: repoDisabledSnap }; },
       },
     });
     try {
@@ -187,7 +184,6 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
         enabled: false,
         activeLease: null,
         remainingLeaseMs: null,
-        remainingBudget: null,
         pendingDecisions: [],
       },
     });
@@ -482,8 +478,8 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
           if (args[0] === "status") {
             statusCalls += 1;
             const delObj = remoteDelegationEnabled
-              ? { presence: "resting", route: "quiet_window", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] }
-              : { presence: "online", route: "pep_blocked", reasonCode: "disabled_in_repo", enabled: false, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] };
+              ? { presence: "resting", route: "quiet_window", enabled: true, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] }
+              : { presence: "online", route: "pep_blocked", reasonCode: "disabled_in_repo", enabled: false, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] };
             const polObj = {
               version: 1,
               delegation: { enabled: remoteDelegationEnabled, quiet_window: { start: "00:00", end: "23:59", timezone: "UTC" } },

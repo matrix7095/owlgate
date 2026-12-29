@@ -296,7 +296,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       expect(onlineDecide.output.data?.["result"]).toBe("ask_human");
       expect(startCalls.length).toBe(startsBeforeOnline);
 
-      const setRest = await runCli(["presence", "resting", "--json"], ctx);
+      const setRest = await runCli(["presence", "delegate", "--json"], ctx);
       expect(setRest.exitCode).toBe(0);
       nextOracleMode = "decide_bad_then_good";
       const restDecide = await runCli(["oracle", "decide", twoOptFile, "--json"], ctx);

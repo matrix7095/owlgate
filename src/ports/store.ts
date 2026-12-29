@@ -30,8 +30,7 @@ export interface DelegationLeaseRecord {
   readonly leaseId: string;
   readonly scopeType: DelegationLeaseScope;
   readonly repo: string | null;
-  readonly maxDecisions: number;
-  readonly usedDecisions: number;
+  readonly requiresRenewal?: boolean;
   readonly grantedAt: string;
   readonly expiresAt: string;
   readonly revokedAt: string | null;

@@ -93,9 +93,9 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     flags: [option("since", "<iso>", "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", { kind: "iso", missingValueCode: "INVALID_SINCE" }), option("days", "<n>", "Lookback window in days (integer 1..3650)", { kind: "int", missingValueCode: "INVALID_DAYS", intRange: [1, 3650] }), flag("project", "Scope report to the current Git project (defaults to 30 days)"), option("repo-root", "<dir>", "Repository root directory override", { missingValueCode: "INVALID_REPO_ROOT" }), flag("usage", "Estimate whole-session token usage from local agent transcripts")],
   },
   presence: {
-    syntax: "presence [subcommand]", group: "Delegation & Ops", summary: "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)",
-    usage: "owlgate presence [status | resting [--for <dur> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]",
-    examples: ["owlgate presence status", "owlgate presence resting --for 4h --repo", "owlgate presence online"], defaultSubcommand: "status", invalidSubcommandCode: "INVALID_PRESENCE", maxPositionals: 2,
+    syntax: "presence [subcommand]", group: "Delegation & Ops", summary: "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `delegate` | `online` | `test-script`)",
+    usage: "owlgate presence [status | delegate [--for <dur> | --until <HH:MM>] [--repo | --global] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]",
+    examples: ["owlgate presence status", "owlgate presence delegate --for 4h --repo", "owlgate presence online"], defaultSubcommand: "status", invalidSubcommandCode: "INVALID_PRESENCE", strictFlags: true, maxPositionals: 2, mutuallyExclusiveFlags: [["repo", "global"], ["for", "until"]],
     flags: [REPO_ROOT],
     subcommands: [
       {
@@ -103,9 +103,9 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
         usage: "owlgate presence status [--repo-root <dir>] [--json]", examples: ["owlgate presence status"],
       },
       {
-        name: "resting", summary: "Grant a TTL-bounded L1 Oracle delegation lease",
-        usage: "owlgate presence resting [--for <duration> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] [--repo-root <dir>] [--json]", examples: ["owlgate presence resting --for 4h --repo", "owlgate presence resting --until 09:00 --global --max-decisions 3"],
-        flags: [option("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)"), option("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)"), flag("repo", "Scope lease to the current repository only"), flag("global", "Scope lease globally across repositories (default)"), option("max-decisions", "<n>", "Maximum delegated L1 decisions permitted under this lease")],
+        name: "delegate", summary: "Delegate reversible choices until expiry or revocation, with no decision count",
+        usage: "owlgate presence delegate [--for <duration> | --until <HH:MM>] [--repo | --global] [--repo-root <dir>] [--json]", examples: ["owlgate presence delegate --for 4h --repo", "owlgate presence delegate --until 09:00 --global"],
+        flags: [option("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)", { missingValueCode: "INVALID_LEASE_ARGS" }), option("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)", { missingValueCode: "INVALID_LEASE_ARGS" }), flag("repo", "Scope lease to the current repository only"), flag("global", "Scope lease globally across repositories (default)")],
       },
       {
         name: "online", summary: "Return to online mode, revoking leases and overriding quiet window or resting script",

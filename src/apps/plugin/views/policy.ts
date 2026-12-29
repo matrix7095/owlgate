@@ -22,7 +22,6 @@ export interface PolicyDelegationView {
   readonly quiet_window: PolicyDelegationQuietWindowView | null;
   readonly script: string | null;
   readonly default_lease_ttl: string;
-  readonly max_decisions_per_lease: number;
   readonly allowed_paths: readonly string[] | null;
 }
 export interface PolicyRubricItemView {
@@ -47,7 +46,6 @@ export interface PolicySavePatch {
     readonly quiet_window?: PolicyDelegationQuietWindowView | null;
     readonly script?: string | null;
     readonly default_lease_ttl?: string;
-    readonly max_decisions_per_lease?: number;
     readonly allowed_paths?: readonly string[];
   };
   readonly rubrics?: {

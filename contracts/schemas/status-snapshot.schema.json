@@ -6,7 +6,7 @@
   "type": "object",
   "required": ["snapshotVersion", "presence", "paused", "delegation", "worktreeBadge", "pipelines"],
   "properties": {
-    "snapshotVersion": { "const": 1 },
+    "snapshotVersion": { "const": 2 },
     "presence": {
       "type": "string",
       "enum": ["online", "resting"]
@@ -335,7 +335,7 @@
     },
     "StatusLease": {
       "type": "object",
-      "required": ["leaseId", "scopeType", "repo", "maxDecisions", "usedDecisions", "grantedAt", "expiresAt"],
+      "required": ["leaseId", "scopeType", "repo", "grantedAt", "expiresAt"],
       "properties": {
         "leaseId": { "type": "string", "minLength": 1 },
         "scopeType": {
@@ -345,8 +345,7 @@
         "repo": {
           "type": ["string", "null"]
         },
-        "maxDecisions": { "type": "integer", "minimum": 1 },
-        "usedDecisions": { "type": "integer", "minimum": 0 },
+        "requiresRenewal": { "type": "boolean" },
         "grantedAt": { "type": "string" },
         "expiresAt": { "type": "string" }
       }
@@ -428,7 +427,6 @@
         "enabled",
         "activeLease",
         "remainingLeaseMs",
-        "remainingBudget",
         "quietWindow",
         "script",
         "scriptProbe",
@@ -453,9 +451,6 @@
           ]
         },
         "remainingLeaseMs": {
-          "type": ["number", "null"]
-        },
-        "remainingBudget": {
           "type": ["number", "null"]
         },
         "quietWindow": {

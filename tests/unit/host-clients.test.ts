@@ -32,7 +32,7 @@ describe("clients for paired hosts", () => {
       expect(snap).not.toHaveProperty("timelineSyncedAt");
     });
     it("clears the rows when a status with a version lacks the delegation", async () => {
-      const snap = await read({ cliVersion: PLUGIN_VERSION, snapshotVersion: 1, repoRoot: "/r/a", pipelines: [row] });
+      const snap = await read({ cliVersion: PLUGIN_VERSION, snapshotVersion: 2, repoRoot: "/r/a", pipelines: [row] });
       expect(snap.pipelines).toEqual([]);
       expect(snap.hostError).toContain("sent status data that this plugin cannot read");
     });

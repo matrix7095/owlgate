@@ -53,7 +53,7 @@ export class StatusBar {
     const readAtMs = [snapshots.good(hostId)?.liveAt, Date.parse(snap.refreshedAt)].find((ms) => ms !== undefined && Number.isFinite(ms)) ?? atMs, isChanged = kind !== null && next !== kind;
     const isScriptDue = asksScript && hasConfiguredDelegationScript(snap) && nowMs - readAtMs >= STATUSBAR_SCRIPT_POLL_MS;
     // The end of a quiet window follows from the clock. What comes after a lease or a script is known only to the host.
-    const isUnknown = hostId === "local" || kind === "delegated_lease" || kind === "online_override" || hasConfiguredDelegationScript(snap);
+    const isUnknown = hostId === "local" || kind === "delegated_lease" || kind === "lease_requires_renewal" || kind === "online_override" || hasConfiguredDelegationScript(snap);
     if (isScriptDue || (isChanged && isUnknown)) live.refresh(hostId);
   }
 }

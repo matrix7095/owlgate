@@ -1,3 +1,4 @@
+import { parseDurationMs } from "../../../../kernel/delegation.js";
 import { m } from "../../i18n/index.js";
 import { formatDecisionReviewOutcome, hasDecisionOutcome } from "../../decision-outcome.js";
 import { PLUGIN_VERSION } from "../../plugin-version.js";
@@ -23,15 +24,18 @@ export async function setBadge(host: PairedAccess, { enabled, style }: Parameter
   return { ok: false, error: error || m.notice_badge_failed({}, host.locale) };
 }
 
-/** Counts as granted only with a lease that has limits. An old CLI would switch to "resting" without any. */
-export async function grantLease(host: PairedAccess, { scopeType, repoRoot, forDuration, untilClock, maxDecisions }: LeaseTerms): ReturnType<HostClient["grantLease"]> {
+/** An older CLI rejects the new verb even if the host version changed after the status check. */
+export async function grantLease(host: PairedAccess, { scopeType, repoRoot, forDuration, untilClock }: LeaseTerms): ReturnType<HostClient["grantLease"]> {
   const isRepo = scopeType === "repo", root = repoRoot?.trim();
   if (isRepo && !root) return { ok: false, error: `Remote ${host.name} is missing target repo path; refusing repo-scoped lease` };
-  const end = untilClock ? ["--until", untilClock] : forDuration ? ["--for", forDuration] : [], limit = maxDecisions === undefined || maxDecisions === null ? [] : ["--max-decisions", String(maxDecisions)];
-  const res = await host.run(["presence", "resting", ...(isRepo && root ? ["--repo", "--repo-root", root] : ["--global"]), ...end, ...limit]);
+  const end = untilClock ? ["--until", untilClock] : forDuration ? ["--for", forDuration] : [];
+  const res = await host.run(["presence", "delegate", ...(isRepo && root ? ["--repo", "--repo-root", root] : ["--global"]), ...end]);
   if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${host.name}` };
   const lease = readLease(res.output?.data?.["lease"]);
-  if (lease?.scopeType !== scopeType) return { ok: false, error: `Remote host ${host.name} CLI did not return a valid bounded delegation lease receipt; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
+  if (lease?.scopeType !== scopeType || lease.requiresRenewal) return { ok: false, error: `Remote host ${host.name} CLI did not return a valid bounded delegation lease receipt; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
+  if (forDuration && Date.parse(lease.expiresAt) - Date.parse(lease.grantedAt) !== parseDurationMs(forDuration)) {
+    return { ok: false, error: `Remote host ${host.name} reported a different grant duration. Check the remote grant and end it if necessary.` };
+  }
   return { ok: true, lease };
 }
 export const revokeLease = (host: PairedAccess, repoRoot: string | null): Promise<Done> =>

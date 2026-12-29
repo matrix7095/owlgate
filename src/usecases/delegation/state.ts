@@ -11,7 +11,7 @@ export interface DelegationStatusView {
   readonly presence: EffectivePresenceMode; readonly route: DelegationRouteResult["route"];
   readonly reason: string; readonly reasonCode?: DelegationReasonCode; readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly allowOracleDecide: boolean; readonly enabled: boolean;
-  readonly activeLease: ActiveDelegationLeaseView | null; readonly remainingLeaseMs: number | null; readonly remainingBudget: number | null; readonly onlineOverrideUntil?: string | null;
+  readonly activeLease: ActiveDelegationLeaseView | null; readonly remainingLeaseMs: number | null; readonly onlineOverrideUntil?: string | null;
   readonly quietWindow: { readonly start: string; readonly end: string; readonly timezone: string } | null;
   readonly script: string | null; readonly scriptProbe: DelegationScriptProbeResult | null;
   readonly pendingDecisions: readonly DelegationDecisionRecord[]; readonly recentDecisions?: readonly DelegationDecisionRecord[];
@@ -30,7 +30,7 @@ export const tryWrite = (write: () => void): void => { try { write(); } catch {}
 
 /** The lease decides who is present. The `presence` setting only repeats it for older readers, so it is corrected on every read. */
 export function syncPresenceMirror(store: StorePort, nowMs = Date.now(), repo?: string | null): ActiveDelegationLeaseView | null {
-  const lease = readLease(store, nowMs, repo ?? null), expected: EffectivePresenceMode = lease ? "resting" : "online";
+  const lease = readLease(store, nowMs, repo ?? null), expected: EffectivePresenceMode = lease && !lease.requiresRenewal ? "resting" : "online";
   if (store.getSetting("presence") !== expected) tryWrite(() => store.setSetting("presence", expected));
   return lease;
 }
@@ -75,7 +75,7 @@ function describe(store: StorePort, { policy, nowMs, isPaused, lease, override, 
   const cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, unresolvedScope, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
   return {
     presence: r.presence, route: r.route, reason: r.reason, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.reasonParams ? { reasonParams: r.reasonParams } : {}),
-    allowOracleDecide: r.allowOracleDecide, enabled: cfg.enabled, activeLease: r.activeLease, remainingLeaseMs: r.remainingLeaseMs, remainingBudget: r.remainingBudget,
+    allowOracleDecide: r.allowOracleDecide, enabled: cfg.enabled, activeLease: r.activeLease, remainingLeaseMs: r.remainingLeaseMs,
     ...(r.onlineOverrideUntil ? { onlineOverrideUntil: r.onlineOverrideUntil } : {}), quietWindow: cfg.quiet_window, script: cfg.script, scriptProbe,
     pendingDecisions: store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 }), recentDecisions: store.listDelegationDecisions({ limit: 30 }),
   };

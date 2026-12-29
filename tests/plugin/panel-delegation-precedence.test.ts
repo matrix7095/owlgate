@@ -37,7 +37,6 @@ const BASE_POLICY: PolicySummaryView = {
     quiet_window: { start: "23:00", end: "09:00", timezone: "Asia/Shanghai" },
     script: SCRIPT_PATH,
     default_lease_ttl: "8h",
-    max_decisions_per_lease: 5,
     allowed_paths: null,
   },
   oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }],
@@ -98,8 +97,6 @@ describe("Panel delegation precedence hints and contextual save notices", () => 
       leaseId: "lease-1",
       scopeType: "global" as const,
       repo: null,
-      maxDecisions: 5,
-      usedDecisions: 0,
       grantedAt: "2026-12-15T11:00:00.000Z",
       expiresAt: "2026-12-15T19:00:00.000Z",
     };

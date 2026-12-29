@@ -262,7 +262,7 @@ it("keeps Oracle plan and decide rules on the parent when the review base is unk
   const plan = await p.ask(planText("Compare the files.", "Run tests."), verdict("APPROVE"));
   expect(plan.data["planMaxRounds"]).toBe(3);
   expect(p.specs.at(-1)).toContain("Parent rubric.");
-  await p.run(["presence", "resting", "--repo", "--for", "1h"]);
+  await p.run(["presence", "delegate", "--repo", "--for", "1h"]);
   writeFileSync(p.plan, "question: Pick a lookup\naffected_paths: [src/a.ts]\noptions:\n  - {id: opt_a, label: Map}\n  - {id: opt_b, label: Array}\n");
   p.state.oracle = { kind: "decide", result: "DECIDE", option_id: "opt_a", confidence: "high", rationale: "Simple", rollback_plan: "Revert", compensation: { kind: "git_revert", summary: "Revert", base_sha: head } };
   expect(await p.run(["oracle", "decide", p.plan])).toMatchObject({ dispatched: 1 });

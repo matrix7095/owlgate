@@ -12,7 +12,7 @@ export function formatStatus({ repo, snapshot: { presence, delegation, paused, p
   const { activeLease: lease, route } = delegation;
   return toText([
     `OwlGate status (${repo ?? "all repos"}) | presence=${presence} (${route}) | paused=${paused}`,
-    ...(lease ? [`Lease: ${lease.scopeType}${lease.repo ? ` (${lease.repo})` : ""} until ${lease.expiresAt} (${lease.usedDecisions}/${lease.maxDecisions} used)`] : []),
+    ...(lease ? [`Lease: ${lease.scopeType}${lease.repo ? ` (${lease.repo})` : ""} until ${lease.expiresAt}`] : []),
     ...(diff ? [`Worktree diff: ${diff.scope} (${diff.files} file(s), +${diff.added}/-${diff.deleted})`] : []), ...(projectReports.length > 0 ? [`Project quality (30d): ${projectReports.length} project(s)`] : []),
     "", `Reviewer (${reviewers.length}):`,
     ...orNone(reviewers.flatMap((r) => [`  - ${r.branch ?? "-"} [${unconfirmed(r) ?? r.status}${r.sameFamily ? ", same-family" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`, ...describeRisk(r.risk)])),

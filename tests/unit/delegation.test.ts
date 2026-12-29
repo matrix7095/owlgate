@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { applyPolicyPatch } from "../../src/adapters/fs/policy-writer.js";
@@ -124,8 +124,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       leaseId: "lease-1",
       scopeType: "repo" as const,
       repo: "matrix7095/owlgate",
-      maxDecisions: 2,
-      usedDecisions: 0,
       grantedAt: new Date(nowMs - 60_000).toISOString(),
       expiresAt: new Date(nowMs + 3_600_000).toISOString(),
     };
@@ -161,7 +159,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(byScriptDefault.allowOracleDecide).toBe(true);
 
     const outsideAllowed = evaluateDelegationPep(
-      { policy: basePolicy, activeLease: liveLease, affectedPaths: ["docs/readme.md"], nowMs },
+      { policy: basePolicy, affectedPaths: ["docs/readme.md"] },
       l2Rules,
       glob,
     );
@@ -169,23 +167,21 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(outsideAllowed.blockedBy).toBe("allowed_paths");
 
     const l2Hit = evaluateDelegationPep(
-      { policy: basePolicy, activeLease: liveLease, affectedPaths: ["auth/login.ts"], nowMs },
+      { policy: basePolicy, affectedPaths: ["auth/login.ts"] },
       l2Rules,
       glob,
     );
     expect(l2Hit.allowed).toBe(false);
     expect(l2Hit.blockedBy).toBe("l2_risk");
 
-    const exhausted = evaluateDelegationPep(
-      { policy: basePolicy, activeLease: { ...liveLease, usedDecisions: 2 }, affectedPaths: ["src/app.ts"], nowMs },
-      l2Rules,
-      glob,
-    );
-    expect(exhausted.allowed).toBe(false);
-    expect(exhausted.blockedBy).toBe("lease_budget");
+    const legacy = resolveDelegationRoute({
+      policy: basePolicy, activeLease: { ...liveLease, requiresRenewal: true }, nowMs,
+      scriptProbe: { ok: true, state: "resting", reason: "automatic" },
+    });
+    expect(legacy).toMatchObject({ reasonCode: "lease_requires_renewal", allowOracleDecide: false });
 
     const okPep = evaluateDelegationPep(
-      { policy: basePolicy, activeLease: liveLease, affectedPaths: ["src/app.ts"], nowMs },
+      { policy: basePolicy, affectedPaths: ["src/app.ts"] },
       l2Rules,
       glob,
     );
@@ -329,7 +325,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPolicyPath;
 
     try {
-      const grantRes = await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "3"], {
+      const grantRes = await runCli(["presence", "delegate", "--for", "2h", "--repo"], {
         cwd: repoDir,
         v1DbPath: dbPath,
       });
@@ -563,7 +559,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     }
   });
 
-  it("enforces atomic lease settlement against overlapping slots, revocation, and expiry (F2)", async () => {
+  it("allows a sixth and overlapping decisions while still checking revocation and expiry at settlement", async () => {
     const repoDir = initGitRepo();
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-f2-"));
     const dbPath = join(stateDir, "v1.sqlite");
@@ -591,7 +587,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     );
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath };
     try {
-      const repoGrantRes = await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "1"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const repoGrantRes = await runCli(["presence", "delegate", "--for", "2h", "--repo"], { cwd: repoDir, v1DbPath: dbPath, env });
       const grantedRepoSlug = (repoGrantRes.output.data?.["lease"] as { repo?: string | null } | undefined)?.repo ?? null;
       let started = 0;
       const gates: Array<() => void> = [];
@@ -619,66 +615,54 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         },
       };
 
-      const p1 = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: overlapOrca as OrcaPort });
-      const p2 = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: overlapOrca as OrcaPort });
-      while (gates.length < 2) await new Promise((r) => setTimeout(r, 5));
-      gates.shift()!();
-      gates.shift()!();
-      const [r1, r2] = await Promise.all([p1, p2]);
-      expect([r1.exitCode, r2.exitCode].sort()).toEqual([0, 3]);
-      expect([r1.output.data?.["result"], r2.output.data?.["result"]].sort()).toEqual(["DECIDE", "ESCALATE_HUMAN"]);
+      const decide = () => runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: overlapOrca as OrcaPort });
+      for (const count of [2, 1, 1, 1, 1]) {
+        const pending = Array.from({ length: count }, decide);
+        await vi.waitFor(() => expect(gates).toHaveLength(count), { timeout: 5000 });
+        for (const release of gates.splice(0)) release();
+        for (const result of await Promise.all(pending)) {
+          expect(result.exitCode).toBe(0);
+          expect(result.output.data?.["result"]).toBe("DECIDE");
+        }
+      }
 
       const s1 = new SqliteV1Store(dbPath);
       const allDecs = s1.listDelegationDecisions();
-      expect(allDecs).toHaveLength(1);
+      expect(allDecs).toHaveLength(6);
       const activeLease = s1.getActiveDelegationLease(new Date().toISOString(), grantedRepoSlug);
-      expect(activeLease?.usedDecisions).toBe(1);
+      expect(activeLease).toMatchObject({ ...repoGrantRes.output.data?.["lease"] as object, revokedAt: null });
+      expect(allDecs.every((row) => row.leaseId === activeLease?.leaseId)).toBe(true);
       s1.close();
 
-      await runCli(["presence", "resting", "--for", "2h", "--global", "--max-decisions", "5"], { cwd: repoDir, v1DbPath: dbPath, env });
-      const revokeGate: Array<() => void> = [];
-      const revokeOrca: Partial<OrcaPort> = {
-        ...overlapOrca,
-        workerRead: async (req) => {
-          await new Promise<void>((resolve) => { revokeGate.push(resolve); });
-          return { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
-        },
+      await runCli(["presence", "delegate", "--for", "2h", "--global"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const rejectDuringDecision = async (change: () => Promise<unknown>) => {
+        const pending = decide();
+        await vi.waitFor(() => expect(gates).toHaveLength(1), { timeout: 5000 });
+        try { await change(); } finally { gates.shift()!(); }
+        const result = await pending;
+        expect(result.exitCode).toBe(3);
+        expect(result.output.data?.["result"]).toBe("ESCALATE_HUMAN");
       };
-      const pRev = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: revokeOrca as OrcaPort });
-      while (revokeGate.length < 1) await new Promise((r) => setTimeout(r, 5));
-      await runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath, env });
-      revokeGate.shift()!();
-      const rRev = await pRev;
-      expect(rRev.exitCode).toBe(3);
-      expect(rRev.output.data?.["result"]).toBe("ESCALATE_HUMAN");
+      // A new repo grant takes precedence even while the original global one remains live.
+      await rejectDuringDecision(() => runCli(["presence", "delegate", "--repo"], { cwd: repoDir, v1DbPath: dbPath, env }));
+      await rejectDuringDecision(() => runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath, env }));
 
       const sExp = new SqliteV1Store(dbPath);
       const nowMs = Date.now();
       sExp.grantDelegationLease({
-        leaseId: "lease-exp-race", scopeType: "global", repo: null, maxDecisions: 3, usedDecisions: 0,
+        leaseId: "lease-exp-race", scopeType: "global", repo: null,
         grantedAt: new Date(nowMs - 10_000).toISOString(), expiresAt: new Date(nowMs + 60_000).toISOString(), revokedAt: null,
       });
       sExp.close();
-      const expGate: Array<() => void> = [];
-      const expOrca: Partial<OrcaPort> = {
-        ...overlapOrca,
-        workerRead: async (req) => {
-          await new Promise<void>((resolve) => { expGate.push(resolve); });
-          return { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
-        },
-      };
-      const pExp = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: expOrca as OrcaPort });
-      while (expGate.length < 1) await new Promise((r) => setTimeout(r, 5));
-      const sMut = new SqliteV1Store(dbPath);
-      sMut.grantDelegationLease({
-        leaseId: "lease-exp-race", scopeType: "global", repo: null, maxDecisions: 3, usedDecisions: 0,
-        grantedAt: new Date(nowMs - 10_000).toISOString(), expiresAt: new Date(nowMs - 1_000).toISOString(), revokedAt: null,
+      await rejectDuringDecision(async () => {
+        const sMut = new SqliteV1Store(dbPath);
+        try {
+          sMut.grantDelegationLease({
+            leaseId: "lease-exp-race", scopeType: "global", repo: null,
+            grantedAt: new Date(nowMs - 10_000).toISOString(), expiresAt: new Date(nowMs - 1_000).toISOString(), revokedAt: null,
+          });
+        } finally { sMut.close(); }
       });
-      sMut.close();
-      expGate.shift()!();
-      const rExp = await pExp;
-      expect(rExp.exitCode).toBe(3);
-      expect(rExp.output.data?.["result"]).toBe("ESCALATE_HUMAN");
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

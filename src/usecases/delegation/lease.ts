@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import { runDelegationScriptProbe } from "../../adapters/probe/index.js";
 import {
-  computeQuietWindowRemainingMs, DEFAULT_DELEGATION_TIMEZONE, DEFAULT_DELEGATION_TTL, DEFAULT_MAX_DECISIONS_PER_LEASE, ONLINE_OVERRIDE_REPO_PREFIX, onlineOverrideSettingKey,
+  computeQuietWindowRemainingMs, DEFAULT_DELEGATION_TIMEZONE, DEFAULT_DELEGATION_TTL, ONLINE_OVERRIDE_REPO_PREFIX, onlineOverrideSettingKey,
   parseDurationMs, parseUntilMs, resolveDelegationConfig, resolveDelegationRoute, type ActiveDelegationLeaseView, type OnlineOverrideView,
 } from "../../kernel/delegation.js";
 import type { DelegationLeaseRecord, DelegationLeaseScope, StorePort } from "../../ports/store.js";
@@ -26,7 +26,7 @@ function readExpiry({ untilClock, nowMs, cfg, what, duration }: ExpirySpec): { r
   return lastsMs === null ? failed(`Invalid ${what} duration "${duration}" (expected e.g. 2h, 8h, 30m; at most 36500d).`) : { ok: true, atMs: nowMs + lastsMs };
 }
 
-interface LeaseTerms { readonly scopeType: DelegationLeaseScope; readonly repo: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null }
+interface LeaseTerms { readonly scopeType: DelegationLeaseScope; readonly repo: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null }
 
 export function grantBoundedDelegationLease(
   { store, policy, nowMs = Date.now(), ...terms }: LeaseTerms & { readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly nowMs?: number },
@@ -35,13 +35,11 @@ export function grantBoundedDelegationLease(
   if (!cfg.enabled) return failed(`Delegation is disabled ${isRepo ? "in this repository" : "by policy"} (delegation.enabled = false).`);
   const expiry = readExpiry({ ...terms, nowMs, cfg, what: "lease", duration: terms.forDuration?.trim() || cfg.default_lease_ttl || DEFAULT_DELEGATION_TTL });
   if (!expiry.ok) return expiry;
-  const maxDecisions = Math.floor(terms.maxDecisions ?? cfg.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS_PER_LEASE);
-  if (!Number.isFinite(maxDecisions) || maxDecisions < 1) return failed(`Invalid maxDecisions "${terms.maxDecisions}" (must be >= 1).`);
   if (isRepo && !repo) return failed("Repo scope lease requires an active repository.");
 
   const grantedAt = new Date(nowMs).toISOString();
   const lease: DelegationLeaseRecord = {
-    leaseId: `lease-${randomUUID().slice(0, 8)}`, scopeType: terms.scopeType, repo, maxDecisions, usedDecisions: 0, grantedAt, expiresAt: new Date(expiry.atMs!).toISOString(), revokedAt: null,
+    leaseId: `lease-${randomUUID().slice(0, 8)}`, scopeType: terms.scopeType, repo, grantedAt, expiresAt: new Date(expiry.atMs!).toISOString(), revokedAt: null,
   };
   store.revokeActiveDelegationLeases(grantedAt, repo);
   store.grantDelegationLease(lease);
