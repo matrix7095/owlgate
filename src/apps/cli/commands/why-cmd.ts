@@ -1,6 +1,6 @@
 import { buildWorkerReadArgs } from "../../../adapters/orca-cli/index.js";
 import { formatOwnerQuestion } from "../../../kernel/owner-question.js";
-import { confirmNextHint, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
+import { oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
 import type { RoundOutcome, StoredRiskDetails } from "../../../kernel/round-outcome.js";
 import { isPlainObject } from "../../../kernel/utils.js";
 import { previewPolicy } from "../../../usecases/preview/policy.js";
@@ -9,6 +9,7 @@ import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { sanitizeTerminalLine } from "../text-format.js";
+import { confirmNextHint } from "./plan-confirmation-hint.js";
 import { describeRisk, describeRiskIn, previewData, readEvent, showPreviewProblem, summarizeDecision } from "./policy-output.js";
 
 /** `owlgate why`: the reason for a decision, from the output of `policy test`, from the ledger, or from a preview of the change here. */
@@ -125,7 +126,7 @@ function describeState({ record, round, status, isById, awaitsOwner, openBlocker
   const next = isById ? NEXT[status] : undefined;
   return [
     ...(isById ? [`Worktree: ${record.worktreePath} · round ${record.round} · updated ${record.updatedAt}`] : []), ...(history ? ["Read worker output if available (original Orca host, read-only):", history] : []),
-    ...(isById && !round ? ["No round details recorded."] : []), ...(next ? [next] : []), ...(awaitsOwner && round && record.planPath ? confirmNextHint(record.caseId, round.round, record.planPath).split("\n") : []),
+    ...(isById && !round ? ["No round details recorded."] : []), ...(next ? [next] : []), ...(awaitsOwner && round && record.planPath ? confirmNextHint(record.caseId, round.round, record.planPath, record.worktreePath).split("\n") : []),
     ...(openBlockers.length > 0 ? [`Open blockers (${openBlockers.length})`, ...openBlockers.map((f) => `  ${f.findingId}  ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""}  ` : ""}${f.claim}`)] : []),
   ];
 }

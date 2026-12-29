@@ -42,7 +42,7 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     flags: [FROM, TIMEOUT, REPO_ROOT],
     subcommands: [
       {
-        name: "plan", summary: "Review a plan before coding. State the requested outcome, what must keep working, and the smallest check that verifies the outcome.",
+        name: "plan", maxPositionals: 3, summary: "Review a plan before coding. State the requested outcome, what must keep working, and the smallest check that verifies the outcome.",
         usage: "owlgate oracle plan <file> [--note <rationale>] [--force] [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", examples: ["owlgate oracle plan /tmp/plan.md", 'owlgate oracle plan /tmp/plan.md --note "Accepted sync read"'],
         flags: [option("note", "<rationale>", "Explain accepted trade-offs when re-running after REVISE"), FORCE],
       },
