@@ -52,11 +52,9 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
   const tag = `v${version}`;
   const updatedFiles: string[] = [];
 
-  for (const name of ["README.md", "README.zh-CN.md"]) {
-    const path = join(root, name);
-    if (existsSync(path) && replaceExactlyOne(path, INSTALL_LINE, "$1" + tag + ".tar.gz", "OwlGate install command")) {
-      updatedFiles.push(name);
-    }
+  const readme = join(root, "README.md");
+  if (existsSync(readme) && replaceExactlyOne(readme, INSTALL_LINE, "$1" + tag + ".tar.gz", "OwlGate install command")) {
+    updatedFiles.push("README.md");
   }
 
   const orcaManifest = join(root, "orca-plugin.json");

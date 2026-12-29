@@ -57,6 +57,9 @@ describe("agent skill install", () => {
     installAgentSkill("codex", options());
     const dir = at(".agents"), entry = read(dir);
     expect(entry.length).toBeLessThan(1600);
+    for (const file of files(dir)) {
+      if (/\.(md|yaml)$/.test(file)) expect(read(dir, file), file).not.toMatch(/\p{Script=Han}/u);
+    }
     const topics = readdirSync(join(dir, "references"));
     expect(topics.length).toBeGreaterThan(0);
     for (const name of topics) expect(entry).toContain(`(./references/${name})`);

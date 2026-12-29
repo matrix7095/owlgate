@@ -1,317 +1,228 @@
-# OwlGate 面板设计规范
-
-- 状态：生效
-- 日期：2026-12-08
-- 适用范围：Orca 插件面板（`src/apps/plugin/panel.tsx` 及其拆出的 UI 文件）里的所有视图和组件。新增或修改任何面板界面，都必须遵循本规范。
-- 验收以本规范与实际渲染结果为准。场景数据见 `src/apps/plugin/panel.check.ts`。
-- 配套文档见[品牌与文档规范](identity.md)和[使用指南](../guide/agent-workflow.zh-CN.md)。
-
----
-
-## 1. 基调
-
-OwlGate 是 Orca 里的**安静检查器**。用户把审查交给 AI，不需要盯着每一次通过和拦截。面板只回答四个问题：
-
-1. 当前 worktree 的门禁走到哪一步了？
-2. 每一步是谁做的、用了什么模型、花了多久、消耗多少？
-3. AI 找出了什么问题、修好了几个、做了什么决定？
-4. 有没有需要我亲自处理的事？
-
-由此得出五条原则：
-
-| 原则 | 含义 |
-|---|---|
-| **跟随 Orca** | 默认显示 Orca 左栏当前选中的 worktree。不在面板里重复做 worktree 导航。 |
-| **结果先于过程** | 先给数字（耗时、消耗、问题数、已修数），再给每一步的过程。只有等你决定的提问排在数字前面。 |
-| **异常才出声** | 正常状态（进行中、拦截、放行）用中性色。只有需要人工处理的事用红色。 |
-| **最近的在最上面** | 时间线、列表、日志按时间倒序。只有一个例外：主机视图在「全部」中把等你处理的先列在最上面，下面的列表不变。「未通过」只显示筛选结果。 |
-| **看是看，动是动** | 点击默认只展开详情，不产生副作用。有副作用的操作必须是单独的按钮，并写明后果。 |
+# OwlGate panel design system
 
-## 2. 平台约束
+Effective 2026-12-08. This specification covers every view and component in `src/apps/plugin/panel.tsx` and its UI modules. Check changes against these rules and the actual rendered scenarios in `src/apps/plugin/panel.check.ts`. See the [identity guide](identity.md) and [agent workflow](../guide/agent-workflow.md).
 
-- 只用 Orca 插件组件库（`orca` 模块导出的组件，类型见 `src/apps/plugin/orca-types.d.ts`）。不引入其他 UI 库。
-- **不写任何色值**（如 `#f7c35f`、`rgb()`）。颜色只能通过组件的 `tone` 属性表达，可用值只有 5 个：`neutral`、`accent`、`success`、`warning`、`danger`。这样深色和浅色主题会自动适配。
-- 不指定字体。字体由 Orca 决定。设计稿里的等宽字体只是示意。
-- 面板宽度按 **360–480 px** 设计。360 px 时不能出现横向滚动，长文本必须截断（`truncate`）。
-- 不做动画。正在运行的状态用 Orca 的 `Spinner` 组件表示。
+## 1. Principles
 
-## 3. 颜色语义
+OwlGate quietly monitors work in Orca. The owner should be able to see how far the selected worktree has progressed, which agent and model ran each step, how much time and usage it took, what was found, fixed or decided, and what still needs a person.
 
-**一句话：红色只给需要人处理的，琥珀色（`accent`）只给能点的，其他都是灰色。**
+- Follow the worktree selected in Orca's sidebar by default. Avoid duplicating worktree navigation.
+- Lead with duration, usage, findings and fixes. Only an owner question comes before these totals.
+- Keep ordinary review loops quiet. Reserve red for human attention and errors.
+- Order timelines, lists and logs newest first. In the host's All view put owner actions above the unchanged list. Show only matching rows in the failed filter.
+- Clicking a row opens details. Give side effects separate buttons that explain the consequences.
 
-### 3.1 状态到色调的映射
+## 2. Platform
 
-| 状态 | 色调 | 表现形式 |
-|---|---|---|
-| 进行中（running） | `neutral` | `Spinner` + 文字「进行中」 |
-| 拦截（block） | `neutral` | 文字「拦截」 |
-| 方案打回（revise） | `neutral` | 文字「打回」 |
-| 放行（pass） | `success` | 小圆点或文字「放行」，不用胶囊 |
-| 批准（approve） | `success` | 文字「批准」 |
-| 已决策（decided） | `success` | 文字「选 \<选项\>」 |
-| 不值得做（方案结论 `NO_CHANGE`） | `neutral` | 文字「不值得做」。最新一步在行下写全理由和「什么时候再看」。它不算放行 |
-| 跳过（skipped，用户 `--skip` 或策略跳过） | `warning` | 文字「跳过」，详情里写原因 |
-| 需人工（human / `ESCALATE_HUMAN`、多轮未达成一致） | `danger` | 文字「需人工」，可以用胶囊 |
-| 出错（error）、被篡改（tampered） | `danger` | 文字「出错」「被篡改」，可以用胶囊 |
-| 无记录 | `neutral` | 文字「无记录」 |
+Use only components exported by `orca` (see `src/apps/plugin/orca-types.d.ts`). Let Orca control fonts. Use `tone` with `neutral`, `accent`, `success`, `warning` or `danger`. Never specify color values. Design for 360–480 px without horizontal scrolling at 360 px. Use `truncate` for long single-line text. Use Orca's `Spinner` for work in progress and add no animations.
 
-### 3.2 其他用色
+## 3. Color
 
-| 元素 | 色调 |
-|---|---|
-| 主按钮（每个视图最多 1 个，如「打开终端」） | `accent` |
-| 选中的值（分段按钮的当前项、模型列表的「当前」） | `accent` |
-| 切换页面的标签（worktree / 项目 / 主机，策略 / 主机与系统）、打开设置时的 ⚙ | 不用 `accent`。标签用 Orca `Tabs` 自带的下划线，⚙ 用中性实心。这样主题色只留给能做的事 |
-| 文字链接式操作（「改 ›」「项目 ›」「↺ 恢复继承」） | `accent` |
-| 问题严重度：高（`blocker`）/ 中（`major`）/ 低（`minor`） | `danger` / `warning` / `neutral` |
-| 已修复的问题标记 | `success` |
-| 代码改动行数（`+N` / `-M`） | `success` / `danger`（仅行内数字文字，不计入全屏 `danger` 容器预算） |
-| 次要信息（模型、耗时、时间、说明） | 默认文字的 muted 样式 |
+### 3.1 States
 
-### 3.3 禁止
+| State | Tone | Presentation |
+| --- | --- | --- |
+| Running | `neutral` | Spinner and label |
+| Block or revise | `neutral` | Text |
+| Pass | `success` | Small dot with label or text, no pill |
+| Approved or decided | `success` | Approval or chosen option |
+| `NO_CHANGE` | `neutral` | Not worth it. Under the latest row give the full reason and revisit condition. Never count this as a pass. |
+| Skipped by policy or `--skip` | `warning` | Label and reason in details |
+| Human, `ESCALATE_HUMAN` or unresolved disagreement | `danger` | Text, optional pill |
+| Error or tampering | `danger` | Text, optional pill |
+| No runs | `neutral` | Text |
 
-- 禁止用红色表示「拦截」。拦截是 AI 正常的修改循环。
-- 禁止用 `accent` 表示状态（包括进行中）。
-- 禁止只靠颜色传达信息。每个带颜色的状态都必须同时有文字。
-- 一屏里 `danger` 元素超过 3 个时，说明状态映射用错了，回头检查。
+### 3.2 Other elements
 
-## 4. 文字层级
+- Use `accent` for at most one primary action per view, selected segmented values, current model markers and text actions such as Change, Project or Restore inheritance.
+- Use native `Tabs` underlines for scope and settings pages. Show a solid neutral gear when settings are open.
+- Use `danger`, `warning` and `neutral` for blocker, major and minor respectively. Mark fixes with `success`.
+- Inline diff counts use `success` for additions and `danger` for removals. Exclude these numbers from the count of danger containers.
+- Mute secondary details such as model, duration, time and explanations.
 
-一共四级，不要再增加：
+### 3.3 Restrictions
 
-| 层级 | 用途 | 实现 |
-|---|---|---|
-| L1 标题 | worktree 名、项目名、主机下的项目和 worktree 总数；等你决定的提问（见 6.4.1） | `Text` 正文大小（sm）+ 半粗体 |
-| L2 条目 | 步骤名（「审查 R3」）、卡片标题 | `Text` 默认字号 + 中等字重，进行中或展开的步骤用半粗体 |
-| L3 正文 | 结论、问题描述、设置项名称、候选模型名 | `Text` 默认字号 |
-| L4 辅助 | agent 和模型、耗时、token、相对时间、说明文字 | muted 小字号 |
+A block is ordinary review work. Never mark it red. Never use accent for a status, including running. Always pair color with text. Recheck the mapping if more than three danger elements appear on one screen. Keep persistent danger alerts to one.
 
-- 一行里最多出现两个层级。
-- 数字合计（耗时、消耗、问题）用「小标签（L4）+ 正文大小（sm）中等字重数值」的上下结构，数值比标签大一档，一眼先看到数字，三项按比例占满一行（`27%` / `28%` / 剩余宽度），避免短数值向左堆叠且防止 360 px 英文问题数截断。
+## 4. Type hierarchy
 
-## 5. 布局与间距
+| Level | Use | Style |
+| --- | --- | --- |
+| L1 | Worktree or project name, host totals, owner question | Semibold `Text` at body size (`sm`) |
+| L2 | Step name or card heading | Default medium, semibold for running or open steps |
+| L3 | Result, finding, setting or model name | Default `Text` |
+| L4 | Agent, model, duration, tokens, relative time and hints | Small muted text |
 
-- 视图从上到下固定为：**顶栏 → 范围切换 → 标题块 → 内容 → 页脚**。
-- 区块之间用 `Separator` 或细分隔线，不用卡片套卡片。唯一的例外是原地展开的编辑器（模型选择器、准则详情）：它在所属卡片里再用一层 `CARD`，因为里面的分段按钮和实心按钮在浅底色上看不清。
-- **列表条目不用卡片边框**，用行加分隔线。卡片（`CARD`）只用于两处：设置页两个标签里的每个分组，以及时间线顶部的合计数字。「策略」和「主机与系统」用同一种卡片节奏，分组之间不再加分隔线。
-- 间距只用 Orca 的间距档位（`xs`、`sm`、`md`），不写 px。行内元素之间用 `xs`，区块之间用 `md`。
-- 左右对齐：名称靠左，状态和时间靠右（`SplitRow` 模式），时间列不换行。
-- worktree 标题右侧只放一个状态词，分支单独一行。项目列表也优先保留 worktree 名和当前标记，分支另起一行。
-### 5.1 框只有这几种
+Use at most two levels per line. Stack each small L4 total label over a medium-weight `sm` value, one size larger than the label. Use the widths in 6.6 so short values spread across the row and English counts fit at 360 px.
 
-一眼能分清两类内容：**有边框的是信息分组，只是看；有浅底色的是等你处理的，或者属于上一行的内容。** 带底色、边框或圆角的区域，只能用 `src/apps/plugin/panel/ui/surfaces.ts` 里的几种写法。视图文件里不直接写 `radius`、`background`、`border`，`tests/unit/panel-surfaces.test.ts` 会拦住。圆角一律 `md`，内边距一律 `sm`。
+## 5. Layout and spacing
 
-| 名称 | 外观 | 用在哪 |
-|---|---|---|
-| `CARD` | 卡片底色 + 细边框 | 设置页的分组、底部抽屉、保存栏、原地展开的编辑器（模型选择器、准则详情）。卡片里只有一个 `Collapsible` 时用 `CARD_FOLD`，上下内边距减到 `xs`，因为标题行自带留白 |
-| `INSET` | 浅底色，无边框 | 等你处理的内容和属于上一行的内容：待审阅的托管决策、提问的选项、步骤详情、送审预览、要你确认的小问题、脚本范例。里面是列表时用 `LIST_INSET`（左右不留内边距，标题自己加 `sm`），主机视图的「等你处理」就是它 |
-| `LIVE` | 浅底色 + 细边框，左右不留内边距 | 只给正在进行的那一步 |
-| `STRIP` | 浅底色的单行 | 操作回执 |
-| `EDITING` | 主题色细边框 | 编辑器正开着的那一行 |
+Keep the order header, scope, title, content, footer. Separate sections with `Separator` or fine lines. Use rows and separators for lists. Use the same card rhythm for both settings tabs without extra separators. Group totals in one card. Only an inline editor may nest a card to keep controls legible. Use Orca spacing tokens (`xs` within rows, `sm` for padding, `md` between sections). Never hardcode spacing in pixels.
 
-### 5.2 对齐和箭头
+Use `SplitRow` with names left, status and unwrapped times right. Give the worktree title one status word on the right and the branch its own line. In project lists preserve the name and current marker first.
 
-- 页面只有三条左边线：页面边线、卡片内 `sm`、列表行内 `sm`。不用带内边距的按钮当标题，不在列表外面再包一层 `xs` 内边距，否则同一列的文字会错开几个像素。
-- 步骤行下面的提示、命令和按钮，与该行的箭头左对齐。
-- 能原地展开的行只用 Orca 自带的箭头：`Collapsible` 自带的，或 `ListItem` 的 `icon`（收起 `next`，展开 `expand`，写作 `disclosure(isOpen)`）。不手写 `▸`、`▾` 等字符，箭头统一在行首。
+### 5.1 Surfaces
 
-- 主机与项目按状态分别计数，仅全部放行时写「全部放行」。总数包括无记录的 worktree。耗时、消耗与问题只汇总今日更新的 worktree，在合计前标明范围。
+Use `src/apps/plugin/panel/ui/surfaces.ts`. The guard in `tests/unit/panel-surfaces.test.ts` rejects direct `radius`, `background` or `border` in views. Use `md` radius and `sm` padding except where noted.
 
-## 6. 组件模式
+| Surface | Appearance and use |
+| --- | --- |
+| `CARD` | Card fill and thin border for groups, totals, drawers, save bars and inline editors. Use `CARD_FOLD` with `xs` vertical padding for a single `Collapsible`. |
+| `INSET` | Subtle fill without border for owner actions, delegated decisions awaiting review, options, step details, previews, confirmations and scripts. Lists use `LIST_INSET` with no horizontal padding. Pad the heading by `sm`, as in the host attention list. |
+| `LIVE` | Subtle fill, thin border and no horizontal padding for the running step only. |
+| `STRIP` | Subtle single-line action receipt. |
+| `EDITING` | Thin accent border around a row with an open editor. |
 
-### 6.1 顶栏
+### 5.2 Alignment and disclosure
 
-`OwlGate` + 连接状态胶囊（正常 / 已暂停 / 托管中 / 缓存 / 同步中 / 同步失败 / 已离线 / 未连接）+ 主机菜单按钮 + 刷新 `IconButton` + 设置 `IconButton`（⚙）。设置页打开时，⚙ 显示为选中态。连得上、没有别的情况时写「正常」，不写「运行中」，免得看成有审查正在跑。
+Align to the page edge, the card's `sm` inset or the row's `sm` inset. Avoid padded button headings or extra list wrappers. Align hints, commands and buttons with the step's leading arrow. Use native `Collapsible` arrows or `ListItem` with `disclosure(isOpen)` (`next` closed, `expand` open). Never draw arrows as characters.
 
-主机菜单用 Orca 原生 `Select`。Orca 插件没有浮层组件，只有 `Select` 的选项列表浮在面板上方，打开时不挤压下方内容。代价是选项只能写文字：
+Count each state separately on host and project pages, including worktrees with no runs. Say all passed only when every worktree passed. Label totals for duration, usage and findings as covering only worktrees updated today.
 
-- 第一项是「跟随当前活动工作区」。它是跟随的唯一开关，设置页不再重复提供。跟随时，该项写成「<主机> · 跟随当前活动工作区」，使收起的按钮仍显示当前主机。
-- 其余每项是一台主机：名称，再按需接「本机」「当前」标签，例如「MBP14 · 本机 · 当前」。「当前」跟随生效主机移动，跟随和固定时都显示。离线和同步失败的其他主机在末尾写出状态词。当前主机的问题已由旁边的状态胶囊显示，不在选项里重复。
-- 选择主机即固定在该主机，直到重新选择跟随。策略有未保存修改时，确认放弃后才切换并停止跟随。
+## 6. Components
 
-页脚写插件版本号，旁边是「诊断」按钮，点开审查诊断。版本号本身不能点。有更新、升级这类按钮要占地方时，「诊断」缩成图标。
+### 6.1 Header and footer
 
-### 6.1.1 底部抽屉
+Show OwlGate, the connection pill, host menu, refresh and settings `IconButton` controls. Select the gear while settings are open. Distinguish ready, paused, delegated, cached, syncing, sync failed, offline and disconnected. Ready indicates connectivity. Running describes active work.
 
-抽屉不得被上方滚动区压缩（`shrink={false}`），总高不超过 280 px。内容超高时只滚动正文，操作按钮固定在滚动区下方，始终可见。
+Use Orca's native `Select` so text-only options float over content. The first option follows the active workspace and is the sole follow switch. Prefix it with the effective host while following. List each host by name with local and current markers where applicable. Mark the effective host in both modes. Add offline or sync failure text only for other hosts. The pill already describes the current host. Selecting a host pins it until following is selected again. With unsaved policy edits, require confirmation before discarding and switching.
 
-### 6.2 范围切换
+Show the noninteractive plugin version and a Diagnostics button for review diagnostics in the footer. Collapse Diagnostics to an icon when updates need room.
 
-三个标签：`worktree | 项目 | 主机`，默认 `worktree`。使用 Orca 的 `Tabs`，读屏软件能报出选中了哪个，方向键能切换。设置页的两个页面同样用 `Tabs`。
+### 6.1.1 Bottom drawer
 
-### 6.3 流水线（核心组件）
+Set `shrink={false}` and cap height at 280 px. Only the body scrolls. Pin actions below it.
 
-- 每一步一行：左侧状态圆点 + 竖线，竖线把各步连起来。
-- 第一行：Orca 自带的箭头（见 5.2）+ 状态圆点 + 步骤名 + `agent · 模型`（muted，可截断）+ 右侧结论词。展开时 agent 与模型另起一行，允许换行。
-- 第二行（muted）：`耗时 · 消耗 · 一句结果`，右侧是相对时间。
-- **倒序**：最新的一步在最上面，最早的一步在最下面。
-- 正在进行的一步用浅底色加细边框高亮（5.1 的 `LIVE`），并带 `Spinner`。它的箭头和其他步骤的箭头在同一条竖线上。
-- 点击某一步，在原地展开详情（`Collapsible` 的行为）；再点一次收起。同一时间只展开一步。
+### 6.2 Scope
 
-### 6.4 详情展开区
+Use native `Tabs` for Worktree (default), Project and Host and for the two settings pages. Preserve selection announcements and arrow navigation.
 
-内容按这个顺序排：触发原因 → 本轮发现的问题 → 本轮修复的问题 → 争议和裁决 → 操作按钮。问题条目的格式：`严重度 · 问题描述 · 文件:行号 · 状态`。
+### 6.3 Pipeline
 
-### 6.4.1 等你决定的提问
+Connect status dots vertically. Each step has a leading native disclosure, dot, step name, muted truncatable `agent · model` and right-aligned verdict. On expansion let agent and model wrap on their own line. Mute the second line with duration, usage, one result sentence and relative time on the right. Show newest first. Use `LIVE` and a spinner for the running row, keeping its disclosure aligned. Click to toggle inline details. Open only one step at a time.
 
-Oracle 提问时（`ASK_OWNER`，或带选项的 `ESCALATE_HUMAN`），提问放在 worktree 标题下面、合计数字上面：
+### 6.4 Details
 
-- 先写问题（L1 字号，粗体），下面一行 muted 小字写为什么要你定。
-- 每个选项一块浅底色：名称（L2）、「推荐」标签（只标 Oracle 推荐的那个）、右侧「复制答复」次按钮；下面写好处和代价；不能撤回的再加一行 `warning` 小字「做了就收不回来」。选项名称完整换行，不截断。
-- 最后写怎么答复，以及不答复会怎样。
-- 面板只显示和复制，不替用户记录答复。答复由用户贴回原对话。
-- 提问已经写在上面，时间线里那一步不再重复问题，也不再写「请在原对话中查看选项」和排查命令。
-- 旧版主机没有这些数据时，保留原来的那句提示。
+Order the trigger, current findings, fixes, disputes and rulings, then actions. Format findings as `severity · description · file:line · state`.
 
-### 6.5 有副作用的操作
+### 6.4.1 Owner questions
 
-| 场景 | 按钮文案 | 样式 |
-|---|---|---|
-| 会话还开着 | 「打开终端」 | 主按钮（`accent`） |
-| 会话已关闭，需要重启 agent | 「恢复会话 · 会重启 agent」 | 次按钮（outline） |
-| 清除仓库覆盖等立即生效的破坏性操作 | 独立按钮，文字用 `danger` | — |
-| 托管决策「推翻并回滚」（同屏已有 `需人工` 红色徽标时） | 次按钮（outline，`neutral`），行内常驻显示回滚补偿说明以控制单屏 `danger <= 1` | 次按钮（outline） |
-| 候选模型的上移、下移、删除 | 行尾内联三个中性幽灵图标按钮（`collapse` / `expand` / `delete`）；删除仅改未保存草稿，用 `neutral` 不用 `danger` | — |
+For `ASK_OWNER` or `ESCALATE_HUMAN` with options, place the question below the worktree title and above totals.
 
-### 6.6 合计数字
+- Lead with the bold L1 question and a small muted reason for involving the owner.
+- Give each option a subtle inset, a wrapping L2 name and a secondary Copy answer button on the right. Mark only Oracle's recommendation. Explain benefits and costs, with a small warning for irreversible choices.
+- Explain how to answer and what happens without an answer. Copy the English handoff with the original label, option and case. The owner pastes it into the original conversation. Copying records nothing.
+- Omit duplicate questions, directions to the conversation and troubleshooting commands from the timeline step. Keep the fallback hint for older hosts without these fields.
 
-三项按比例占满一行（耗时 `27%`、消耗 `28%`、问题占剩余宽度），放在一张 `CARD` 里。只汇总今日更新的 worktree 时，范围说明写在卡片里第一行。问题按「阻断优先、建议降级」展示：有未修阻断写 `剩 N`（另有已修补 `· 已修复 M`，`已修复 M` 用 `success`）；阻断全修写 `已修复 M`（`success`）；无阻断仅有非阻断参考建议写 `无阻断`（`success`）`· K 建议`（muted）；无阻断且无建议在放行态写 `无`（`success`），拿不到数据或进行中显示 `—`。
+### 6.5 Side effects
 
-### 6.7 来源标记（设置页）
+| Action | Control |
+| --- | --- |
+| Open an active terminal | Primary accent |
+| Resume a closed session | Secondary outline with explicit agent restart warning |
+| Immediate destructive write such as clearing overrides | Dedicated button with danger text |
+| Overrule and roll back with a human badge already visible | Neutral secondary outline with persistent inline compensation details, keeping one danger indicator |
+| Move or delete draft candidates | Three trailing neutral ghost icons as in 6.8 |
 
-仓库级设置项旁边用小字标明来源：「继承全局」（muted）或「仓库覆盖 ↺」（`accent`，可点击，点击后恢复继承）。
+### 6.6 Totals
 
-「仓库覆盖 ↺」和「清除覆盖」一点就写进文件，所以回执里带一个「撤销」，点一下把刚才的值写回去。关掉回执、换范围或换主机后，撤销就没有了；有未保存的修改时按钮变灰。策略文件里有面板写不回去的项（例如 `rules`）时，「清除覆盖」的提示先写明会删掉哪几项，之后不给撤销。
+Use one `CARD` and one row with 27% for time, 28% for usage and the rest for findings. Put a today-only scope note first where applicable. Lead with remaining blockers and append fixed counts in `success`. Once all blockers are fixed show just the fixed count in `success`. With advice alone, use a success label for no blockers and mute the advice count. On a clean pass show None in `success`. Use an em dash for unavailable or running totals.
 
-### 6.8 候选模型
+### 6.7 Setting sources
 
-- 每个候选一行：序号、模型图标、模型名（第 1 个加「首选」标签）、`agent · effort`。
-- 点整行，在原地展开模型选择器：搜索框、按 agent 分组的标签、模型列表（当前项标「当前」）、思考强度分段按钮。
-- 不可用的模型显示为灰色，并写原因；低于额度保底阈值的候选在第二行末尾加 `warning` 轻提示（不用红色）。额度用完的写「额度已耗尽，先跳过」，因为审查时会跳过它，即使它标着「首选」。
-- 「添加候选」默认填一个列表里还没有的模型；全都有了就留空让用户选。
-- 只能看、不能改的时候，模型名保持正常亮度，只把会改动内容的按钮变灰。
-- 上移、下移、删除直接作为行尾三个中性幽灵图标按钮（`collapse` / `expand` / `delete`），首项禁用上移、末项禁用下移；删除仅改未保存草稿，需点「保存」才落盘。
+Mark inherited global values with small muted text. Mark repository overrides with an accent reset action. Reset and Clear overrides write immediately. Offer Undo in the receipt to restore the last value. Disable it with unsaved edits and remove it on dismissal, scope change or host change. When the panel cannot restore fields such as `rules`, list what clearing removes before the action and omit Undo.
 
-### 6.9 准则、托管、额度保底与工作区状态图标
+### 6.8 Model candidates
 
-- 准则（`Rubrics` / `准则`）折叠区位于 `Oracle` 与 `托管` 之间。摘要显示启用总数与方案确认状态，如「7 条启用 · 改前需确认」。
-  - 展开后用 `Reviewer`、`Oracle`、`共用` 三个分段按钮切换，默认显示 Reviewer。按每条准则的角色归类，两个角色都使用的准则只放在「共用」。内置与自定义准则采用同一分组规则。切换分组不改变配置。
-  - Oracle 组首行放「改代码前确认方案」开关。说明按需展开，保留仓库来源、重置入口与旧主机禁用提示。即使准则目录为空也保留此开关。它不计入准则数量与用量。
-  - 每条准则按第 8.1 节分两行显示。第一行的 `Switch` 独占整行。第二行的 `ListItem` 显示完整用途、来源或覆盖标记、执行方式和箭头。点击展开执行方式、编号、仓库重置入口、角色、阶段、前置扫描、用量、来源路径和预览。一次只展开一条准则。
-  - 底部「用量详情」按需展开系统规则说明与各阶段用量和上限。用量按所有分组计算。达到上限的 90% 后，显示一条带阶段名的提示，优先显示超限阶段。不显示常驻进度条。
-  - 各组共用「新建准则模板」入口。远端配对主机提示仅本地支持打开文件和创建模板。本地新建模板遵守 `INV-07`。
-- 托管作为独立折叠区（`Collapsible`）位于 `准则` 与 `额度保底` 之间：全局默认展示默认托管时段、动态偏移时区下拉框（含「其他 IANA 时区…」回退输入）与可选自定义脚本（含「测试」与可展开的「查看示例」代码范例区，支持复制、保存文件与填入路径）；本仓库仅展示「允许本仓库托管」开关与来源标记。页脚「托管」按钮展开内联抽屉（含时长、范围与单一 `accent` 主按钮「开始托管」）；抽屉写明能替用户定几件小事，数字取自 `delegation.max_decisions_per_lease`。托管中顶栏显示 `托管中 · 剩 XhYm`（`success` 胶囊，与「正常」统一），页脚显示「结束托管」，不论托管是手动开始的还是按时段开始的。「租约」只在 CLI 和配置里用。
-- 额度保底作为独立折叠区（`Collapsible`）位于 `托管` 与 `循环与轮换` 之间，展开后按 Agent 分行展示实时剩余窗口及并排两列下拉框（`5 小时` / `周`）。
-- 「主机与系统」中的「Agent 接入」常显就绪数、刷新和提醒开关。标题是普通文字，和卡片里其他行左对齐；展开或收起名单用标题行右侧的图标按钮（`expand` / `collapse`），不在文字里写箭头字符。后台刷新时不禁用提醒开关。全部就绪或仅暂停提醒时收起名单和批量操作。需要安装、补齐或确认信任等情况默认展开，待处理项排在前面。当前主机的问题未变时，刷新保留手动展开或收起的选择。外部管理的 skill 合并说明，混合管理时列出对应的 Agent。
-- 「主机与系统」里的开关行统一用 `SwitchRow`：`Switch` 的 `label` 就是设置名，开关贴右，其后是 `info` 图标按钮。不另写标题，也不用「已开启 / 已关闭」当标签。
-- 「主机与系统」中的工作区状态图标仅保留单个开关行，不暴露样式下拉选择；图标含义通过行内 `info` 幽灵图标按钮的 hover `tooltip` 展示（点击可原地展开/收起说明文字）。
-- 「主机与系统」中的「版本」与「排查日志」「环境详情」一样，是放在卡片边框里的 `Collapsible` 折叠区，和上面三块同一种外框。副说明单行展示插件/CLI 版本与状态词，展开后仍在，所以正文不再重复版本号和状态徽章。自动更新开着而 CLI 仍旧时，开关下必须有一句说明和下一步。仅在 CLI 未安装、自动更新熔断、非托管跳过或插件需权限审批时默认展开。新版要额外权限时，主按钮和页脚的按钮都换成「复制审批命令」，不再放一按就失败的「更新插件」。页脚的更新按钮写明版本，如「更新到 v5.2.12」，旁边不再单独放版本号。自动更新运行时状态用中性「更新中」并隐藏手动命令行与重复升级按钮，静默说明收纳至「自动更新 CLI」行内 `info` 提示，本地 CLI 路径归入「环境详情」。
+- Show rank, icon, name, a first-choice marker for the first model and `agent · effort`. Clicking the row opens inline search, agent groups, models with a current marker and segmented effort controls.
+- Dim unavailable models and give a reason. Put a light warning at the end of line two below the reserve threshold. Explain that exhausted candidates are skipped even if ranked first.
+- Add candidate defaults to a model outside the list. Leave it blank when all are present. In read-only mode keep names at normal brightness and dim only write controls.
+- Use trailing `collapse`, `expand` and `delete` icons. Disable moving the first entry up and the last down. Deletion edits only the draft until Save.
 
-## 7. 时间与数字格式
+### 6.9 Rubrics, delegation, reserves and host settings
 
-| 内容 | 格式 | 例子 |
-|---|---|---|
-| 相对时间 | Orca `RelativeTime`（short） | 刚刚、6分钟前、2小时前 |
-| 时长 | `XmYYs`；不到 1 分钟写 `XXs`；1 小时以上写 `XhYYm` | 4m36s、56s、1h12m |
-| token | 1000 以下原值；1000 以上写 `K`；100 万以上写 `M`，保留一位小数 | 360、2.2M |
-| 提交范围 | 7 位 SHA | `614a79b..9f3e2a1` |
-| 最后同步的时间 | 当天只写钟点；昨天写「昨天」；更早写日期 | 18:06、昨天 18:06、12月24日 18:06 |
+Place the Rubrics `Collapsible` between Oracle and Delegation. Summarize enabled count and plan confirmation status.
 
-## 8. 文案与双语规范（`en` / `zh-CN`）
+- Use Reviewer (default), Oracle and Shared segments. Shared entries appear only once. Group built-in and custom rubrics by role. Switching groups leaves settings unchanged.
+- Put plan confirmation first in Oracle, even with an empty catalog. Keep expandable help, repository source, reset and the older-host disabled hint. Exclude this switch from counts and usage.
+- Give each switch a full row as in 8.1. The next `ListItem` shows the complete purpose, source or override, enforcement and disclosure. Expand one at a time to show mode, ID, reset, roles, stages, prescan, usage, path and preview.
+- Expand usage details on demand to explain system rules, stage totals and limits across all groups. At 90% show one stage-specific hint, prioritizing over-limit stages. Omit permanent progress bars.
+- Share one template action. Explain that remote hosts cannot open files or create templates. Local creation observes `INV-07`.
 
-- 面板与 Orca 插件 worker 支持 `en` 与 `zh-CN`（默认跟随 Orca `env.locale`，可在「主机与系统 / Host & System」手动切换；偏好仅保存在插件本地存储，不写入 `.owlgate/policy.yaml`）。
-- 短句，不用感叹号；所有面板与插件文案统一维护在 `messages/en.json` 与 `messages/zh-CN.json`（经 `tools/compile-i18n.ts` 编译为 `src/apps/plugin/i18n/generated/`）。
-- **CLI 与 kernel 输出全英文**。工作区文字前缀（`--style text`）固定使用 `[Plan]`、`[Rev R2]`、`[Decide]`、`[Arb]`、`[Human]` 这样的英文标签。默认 `emoji` 样式与语言无关。
-- 评审终端标题以仓库名开头（`<repo> · Review R1`、`<repo> · Human`），便于在窄标签中区分仓库。Oracle 终端标题保留 `OwlGate · ...`。
-- **状态词固定**（同一个状态不换说法）：
+Use a separate Delegation fold between Rubrics and Quota reserve. Global settings include the default window, time zones with live offsets and custom IANA input, plus an optional probe with Test and expandable examples supporting copy, file save and path insertion. Repository scope shows only the allow switch and source. The footer action opens an inline drawer with duration, scope, the decision count from `delegation.max_decisions_per_lease` and one primary Start delegation button. During manual or scheduled delegation show a success pill with time remaining and a footer End delegation action. Reserve the term lease for CLI and configuration.
 
-| 语义 | `zh-CN` | `en` |
-|---|---|---|
-| running | 进行中 | Running |
-| block | 拦截 | Block |
-| pass | 放行 | Pass |
-| approve | 批准 | Approve |
-| revise | 打回 | Revise |
-| decided | 已决策 / 选 \<选项\> | Decided / Chose \<option\> |
-| ruled | 已裁决 | Ruled |
-| skipped | 跳过 | Skipped |
-| human | 需人工 | Human |
-| error | 出错 | Error |
-| tampered | 被篡改 | Tampered |
-| idle | 无记录 | No runs |
-| 方案结论 `NO_CHANGE` | 不值得做 | Not worth it |
+Place the Quota reserve fold between Delegation and loop settings. Show live remaining windows per agent with side-by-side five-hour and weekly selectors.
 
-- **步骤名固定**：
-  - `zh-CN`：方案、决策、仲裁、审查 R\<n\>
-  - `en`：Plan、Decide、Arbitrate、Review R\<n\>
-- 按钮文案用动词开头（如「打开终端 / Open terminal」、「添加候选 / Add candidate」、「清除覆盖 / Clear overrides」）。
-- 不写技术内部名（如 `case_id`、`upheld`）。需要时在详情区里，用 `Code` 组件原样显示。
+Apply these rules in Host & System.
 
-### 8.1 标题、开关与列表项命名标准（强制）
+- Keep the Agent setup ready count, refresh and reminders visible. Left-align the plain heading. Toggle the roster with a trailing `expand` or `collapse` icon. Leave reminders available during refresh. Collapse the roster and batch actions when all are ready or only reminders are paused. Otherwise show pending installation, repair and trust actions first. Preserve manual expansion while the host and problems stay the same. Group external skill management notices and identify affected agents in mixed setups.
+- Use `SwitchRow` with the setting name as `Switch.label`, a right-aligned switch and an info icon. Avoid duplicate headings and on/off labels. Workspace status icons have one switch and no style selector. Explain meanings via the ghost info button's tooltip and toggle inline details on click.
+- Use the same bordered fold for Version, troubleshooting logs and environment details. Keep plugin and CLI versions and status in a one-line summary while open. Avoid duplicates in the body. If automatic updates are enabled but the CLI is old, give a reason and next step below the switch.
+- Expand by default only for an absent CLI, suspended automatic updates, skipped unmanaged installations or pending permission approval. Replace both plugin update actions with Copy approval command if new permissions are needed. Put the target version inside the footer update button. During automatic updates show neutral progress and hide manual commands and duplicate upgrade actions. Keep silent update details in the automatic CLI update info hint and the local CLI path in environment details.
 
-所有新增或修改的设置项标题、开关 `Switch` 标签、折叠区条目名与选项名，必须满足以下四条标准：
+## 7. Formatting
 
-1. **一眼看懂效果（结果导向）**：标题必须直接说明开启或点击后的实际效果或防什么问题。禁止把内部编号、路径前缀、英文 slug 或内部术语（如 `owlgate/reviewer-lean-diff`、`lean-diff`、`premortem`、`case_id`）直接放进主标题或 `Switch` 的 `label`。
-2. **动宾短语，克制字数**：
-   - `zh-CN`：优先 **4–8 个汉字**的「动词 + 结果/对象」结构（例：「减少过度设计」「清理多余注释」「确保方案精简可测」「确保决策可回滚」）。避免堆砌「检查」「管理」「策略」「机制」「预演」等抽象后缀，避免用「查 X 与 Y」类并列长标题。
-   - `en`：优先 **2–4 个英文词**的祈使动词短语（例：`Avoid over-engineering`、`Trim noisy comments`、`Keep plans lean & testable`、`Ensure decisions roll back`）。
-3. **三层信息分工，禁止主视图塞技术噪音**：
-   - **主标题**：回答「开它图什么」（简短目标）。
-   - **副说明（1 行 muted）**：回答「具体查什么 / 怎么起作用」（白话解释，完整换行，不强截断）。
-   - **技术元数据**（内部 ID、来源路径、单条 token 估算、规则正文预览）：一律沉到展开详情区，用 `Code` 或 `muted` 展示，不得在折叠列表中与主内容抢宽度。
-4. **Orca `Switch` 布局禁令**：Orca 的 `Switch` 会按正文大字号始终可见渲染 `label`（不支持 `labelHidden`）。**禁止**把带长文本或内部编号的 `Switch` 放进 `<NoShrink>` 与左侧 `<ListItem>` 并排抢宽。带说明或可展开详情的开关项必须采用**上下两行**布局：第一行 `Switch` 独占整行（`label` 即精简用途标题，开关贴右对齐），第二行整行放副说明与轻量状态/展开入口。自定义项同名冲突时，在标题末尾附加来源后缀（如 `sql-safety · 本仓库` / `sql-safety · 全局`）确保开关标签唯一。
+| Value | Format | Examples |
+| --- | --- | --- |
+| Relative time | Orca `RelativeTime`, short | Just now, 6m ago, 2h ago |
+| Duration | Seconds below a minute, minutes and padded seconds below an hour, then hours and padded minutes | 56s, 4m36s, 1h12m |
+| Tokens | Exact below 1,000, then K and M at one million with one decimal | 360, 2.2M |
+| Commit range | Seven-character SHAs | `614a79b..9f3e2a1` |
+| Last sync | Time today, yesterday plus time, date plus time for older entries | 18:06, Yesterday 18:06, Dec 24 18:06 |
 
-## 9. 状态覆盖
+## 8. UI copy and locales
 
-窄面板顶部的主机按钮将系统生成的本机名称简写为「本地」或「Local」。过长的名称截断，完整名称放进 tooltip。主机菜单保留完整名称，主机视图不重复顶部已显示的名称。切换主机或工作树后，新视图可以立即打开终端，旧视图的请求不得改变新视图的按钮状态或提示。
+The panel and plugin worker UI support `en` and `zh-CN`. Follow Orca `env.locale` by default. Host & System may override this in local plugin storage only. Never write the preference into `.owlgate/policy.yaml`. Keep sentences short and avoid exclamation marks. Maintain both catalogs in `messages/en.json` and `messages/zh-CN.json`. Compile with `tools/compile-i18n.ts` to `src/apps/plugin/i18n/generated/`.
 
-项目与主机默认显示全部工作树。有没通过的记录时，提供「全部 / 未通过」筛选。未通过包括拦截、打回、出错、被篡改和需人工。拦截和打回是 AI 自己在改，所以不叫「待处理」。筛选仅影响列表，顶部统计保持完整。查看工作树后保留返回原列表和当前工作树的入口。手动切换主机时，如果策略还有未保存修改，先让用户选择取消或放弃并切换。
+Use English outside the UI, including CLI and kernel output, prompts, probe examples and copied answer templates. Keep original evidence, identifiers and quotes intact. Text badges use `[Plan]`, `[Rev R2]`, `[Decide]`, `[Arb]` and `[Human]`. The default emoji style is locale independent. Review terminal titles start with the repository name, as in `<repo> · Review R1` or `<repo> · Human`. Oracle titles keep `OwlGate · ...`.
 
-主机视图在「全部」的筛选和列表上面放「等你处理」：每条写 worktree、项目、哪一步、为什么等你，点一下直接进入。只列需人工的，不列出错的。没有时整块不出现。
+Keep the same status terms in each locale. Use the corresponding catalog entries for Running, Block, Pass, Approve, Revise, Decided or `Chose <option>`, Ruled, Skipped, Human, Error, Tampered, No runs and Not worth it (`NO_CHANGE`). Keep step names Plan, Decide, Arbitrate and `Review R<n>` and their localized equivalents. Start buttons with verbs, such as Open terminal, Add candidate and Clear overrides. Show internal names like `case_id` and `upheld` only in details with `Code`.
 
-Orca 底部的状态栏在没有托管时写「未托管」，有事等你时改写「N 件等你」；托管中则接在剩余时间后面。颜色不变红，出错和进行中的数量仍在鼠标提示里。
+### 8.1 Required naming and layout
 
-复制诊断日志时重新读取当前主机记录。共享报告只保留已知的耗时、事件名、状态和故障分类。工作树以面板会话内的编号表示，不复制绝对路径、终端正文或凭据。单个工作树无法转发时，只暂停该路径的转发尝试。
+Apply these rules to setting headings, switch labels, folds and options.
 
-每个视图都必须设计并实现下面这些状态：
+1. Name the outcome or problem prevented. Keep IDs, path prefixes, slugs and terms such as `owlgate/reviewer-lean-diff`, `lean-diff`, `premortem` and `case_id` out of titles and switch labels.
+2. Prefer a verb and object or outcome. Aim for four to eight Chinese characters in the UI, avoiding abstract suffixes and compound headings. Aim for two to four English words, such as Avoid over-engineering or Trim noisy comments.
+3. Give the title the goal and a muted secondary line the behavior. Allow it to wrap. Move IDs, source paths, token estimates and rule previews into expanded details as code or muted text.
+4. Never crowd a `Switch` into `NoShrink` beside a `ListItem`. Orca keeps the full body-size label visible. Give the switch a full row with the short title and right-aligned control. Put the explanation, light status and disclosure on the next row. Distinguish duplicate custom names with repository or global suffixes.
 
-| 状态 | 处理方式 |
-|---|---|
-| 加载中 | `Skeleton`，形状和最终内容接近。不要出现「读取中…」这样单独的一行字。 |
-| 空 | 写清怎么开始，只给一条能复制的命令 `owlgate review`，再用一个灰底框写现在送审会怎样（谁来审、哪条规则）。不要只写「暂无记录」。push 只提醒，不会触发审查，不要写成 push 会触发。暂停时不给命令。 |
-| 切换工作树、恢复缓存 | 先显示目标主机的缓存和最后同步时间。更新时顶栏显示「同步中」。不能仅凭缓存年龄或裁剪状态认定离线。旧数据保持只读，不显示重试按钮或红色告警。设置页在顶栏下面写明原因：「正在同步，完成后才能修改。当前数据：昨天 18:06」。状态栏和顶栏用同一个词，面板在等主机回话时都写「同步中」。旧数据里的「进行中」只写文字，不带 `Spinner`。 |
-| 同步失败或离线 | 仅在有明确断开证据时显示「已离线」。超时显示「同步失败」，单一 warning 提示保留原因、最后同步时间和「复制诊断日志」。没有请求在途时显示「重试」。设置页在提示下面加一句「连上主机之前只能看，不能改」。恢复后清除提示。 |
-| CLI 未安装或版本过旧 | 顶栏状态为 `warning`「未连接」，持续告警槽放单一 `warning` `Callout` 附唯一 `accent` 安装/升级按钮；底栏仅保留版本号，不再重复渲染红色「CLI 未装」胶囊与第二个安装按钮。 |
-| 出错与临时回执 | 出错或无快照时在持续告警槽用 `Callout`（`danger`）写原因并附「重试」按钮，页面其他地方不再写别的重试办法；成功/中性动作回执渲染在独立的单行回执槽，不覆盖持续告警，且全屏 `danger` 元素不超过 1 个。 |
-| 策略表单脏态与校验 | 有未保存改动时在滚动区外底栏停靠「保存 / 放弃修改」操作栏，360/480 px 无需滚动即可操作；保存失败时，修改留在草稿里，回执写明原因，可以再点一次「保存」。字段校验失败优先通过 `Field.error` 与 `Input.invalid` 就地标注并展开对应折叠区。 |
-| 旧版 CLI 数据（缺少新字段） | 降级显示，不报错。详见开发文档第 6 节。 |
+## 9. State coverage
 
-## 10. 图标
+Shorten generated local host names to Local on narrow panels. Truncate long names with full tooltips. Keep full names in the menu and avoid repeating the header name in the host view. Terminal actions work immediately after host or worktree changes. Stale requests must never change current actions or hints.
 
-插件目录和侧栏入口遵循[品牌与文档规范](identity.md)。侧栏使用 `orca-plugin.json` 中的单色猫头鹰路径。面板内部的操作图标遵循下列规则。
+Project and host views default to All. Offer a failed filter when a worktree has a block, revision request, error, tampering or human escalation. A block or revision can still be the agent's responsibility. Filter only the list, retain complete totals and keep routes back to the list and current worktree. Confirm discard or cancel before manually switching hosts with dirty policy edits.
 
-- 模型和 agent 图标只用现有的 `modelIconPath(agent, model, isDark)`。拿不到时用 OwlGate 图标。
-- 其他图标只用 Orca 内置的图标名（如 `check`、`bot`、`refresh`）。不用 emoji。
-- 只有图标的按钮必须提供 `label`，供读屏软件使用。
+In the host All view put owner actions above filters and the list. Show worktree, project, step and reason with direct navigation. Include human cases only, exclude errors and hide the section when empty. The Orca status bar shows no delegation or a waiting count when idle. During delegation append that count to remaining time. Keep the existing color and put errors and running counts in the tooltip.
 
-## 11. 可访问性
+When copying diagnostics reread the current host. Share only known durations, event names, states and failure categories. Use session-local worktree numbers and exclude absolute paths, terminal content and credentials. Suspend forwarding only for the affected path on a single-worktree failure.
 
-- 所有可点击元素用 `Button`、`IconButton` 或 `ListItem`，不在普通 `Box` 上绑定点击。
-- 颜色之外必须有文字（见 3.3）。
-- 截断的文本，完整内容放进 tooltip 或详情区。
+| State | Required behavior |
+| --- | --- |
+| Loading | Use a `Skeleton` shaped like the final view. |
+| Empty | Explain how to start. Offer just `owlgate review` to copy unless paused. Preview the reviewer and rule in an inset. A push only reminds. |
+| Switching or restoring cache | Show the target host's cached data and last sync. Use Syncing in header and status bar during requests. Age or trimming alone cannot prove disconnection. Keep stale data read-only without retry, red alerts or a running spinner. Explain the lock and snapshot time below the settings header. |
+| Offline or failed sync | Require evidence for offline. Treat timeouts as sync failures. Show one warning with reason, last sync and Copy diagnostics. Show Retry only with no request in flight. Explain that settings remain read-only until reconnection. Clear the warning on recovery. |
+| Missing or outdated CLI | Use a disconnected warning and one persistent warning `Callout` with a single accent install or upgrade action. Keep just the version in the footer. |
+| Errors and receipts | For errors or missing snapshots show one persistent danger `Callout` with cause and Retry. Keep transient neutral or success receipts in a separate single-line slot. Never obscure the warning or duplicate recovery controls. |
+| Dirty or invalid policy | Pin Save and Discard below the scroll area at both widths. Keep edits on failure, explain why and allow Save again. Expand failed fields and use `Field.error` and `Input.invalid` in place. |
+| Older CLI | Degrade gracefully when new fields are absent. |
 
-## 12. 验收清单
+## 10. Icons
 
-每次面板相关的改动，合并前逐条自查：
+Follow the [identity guide](identity.md) for the catalog and monochrome sidebar path in `orca-plugin.json`. Use `modelIconPath(agent, model, isDark)` for models and agents with the OwlGate icon as fallback. Use built-in Orca icons such as `check`, `bot` and `refresh` elsewhere. Avoid emoji. Give each icon-only button a screen-reader `label`.
 
-- [ ] 没有写任何色值，颜色只通过 `tone` 设置。
-- [ ] 框只用 5.1 的几种，有边框的是信息、有浅底色的是等你处理或属于上一行；箭头只用 Orca 自带的，没有手写的 `▸` `▾`。
-- [ ] 状态色符合第 3 节；拦截不是红色，进行中不是琥珀色。
-- [ ] 列表和时间线按时间倒序。
-- [ ] 点击默认只展开详情；有副作用的操作是单独的按钮，并写明后果。
-- [ ] 360 px 和 480 px 宽度下，`en` 和 `zh-CN` 都没有横向滚动、文字重叠或溢出。CI 另外用 360 px 画主要视图（`*.narrow.png`）。
-- [ ] 深色和浅色主题都检查过（`tools/panel-shots.ps1` 或 `orca plugin shot`）。
-- [ ] 加载、空、离线、出错四种状态都有处理。
-- [ ] 状态词和步骤名只用第 8 节列出的词。
-- [ ] 标题与开关文案符合第 8.1 节标准：主视图无内部 ID/slug，中文标题 4–8 字直指效果，`Switch` 不放进 `NoShrink` 与 `ListItem` 争宽。
-- [ ] 每个视图最多一个 `accent` 主按钮（分段控件选中项与「当前」标记属第 3.2 节选中态，不计为主按钮）。
+## 11. Accessibility
+
+Use `Button`, `IconButton` or `ListItem` for actions. Do not bind clicks to plain `Box`. Pair color with text. Make truncated content available in a tooltip or details.
+
+## 12. Before merging panel changes
+
+- [ ] All colors use `tone`. Surfaces follow 5.1 and disclosures use native arrows.
+- [ ] State colors follow section 3, including neutral blocks and running steps.
+- [ ] Lists and timelines run newest first. Expansion has no side effects. Write actions are explicit.
+- [ ] Neither locale scrolls horizontally, overlaps or overflows at 360 or 480 px. CI also covers key 360 px views with `*.narrow.png`.
+- [ ] Both themes were inspected via `tools/panel-shots.ps1` or `orca plugin shot`.
+- [ ] Loading, empty, offline and error states work.
+- [ ] Status words, steps, titles and switches follow sections 8 and 8.1.
+- [ ] Each view has at most one primary accent action. Selected values and current markers are excluded.

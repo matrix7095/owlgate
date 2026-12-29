@@ -60,10 +60,10 @@ export function checkRulesTable(
       continue;
     }
 
-    if (enforcerRaw === "无") {
+    if (enforcerRaw === "none") {
       if (layerNum !== 5) {
         errors.push(
-          `${ruleId}: enforcer "无" is only permitted for Layer 5 (documentation/judgment), found Layer ${layerNum}.`,
+          `${ruleId}: enforcer "none" is only permitted for Layer 5 (documentation/judgment), found Layer ${layerNum}.`,
         );
       }
       continue;

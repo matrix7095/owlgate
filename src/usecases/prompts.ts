@@ -9,10 +9,14 @@ import { withProjectScope, type ProjectScope } from "./evidence/project-scope.js
 
 /** The instructions that ship with OwlGate for each kind of worker. A project scope is added where the worker has to weigh it. */
 const WITH_SCOPE = new Set(["oracle-plan.md", "oracle-decide.md", "reviewer.md"]);
+const ENGLISH_OUTPUT = "Write all original explanations, questions, findings, and next steps in English. Preserve verbatim evidence, identifiers, paths, commands, and owner quotes exactly.";
 
 export function loadPromptTemplate(repoRoot: string, fileName: string, fallback: string, scope?: ProjectScope): string {
   const path = resolvePackagedAsset("prompts", fileName), template = path && existsSync(path) ? readFileSync(path, "utf8") : fallback;
-  return WITH_SCOPE.has(fileName) ? withProjectScope(repoRoot, template, scope) : template;
+  const scoped = WITH_SCOPE.has(fileName);
+  if (!scoped && fileName !== "oracle-arbitrate.md") return template;
+  const instructions = `${template}\n\n${ENGLISH_OUTPUT}`;
+  return scoped ? withProjectScope(repoRoot, instructions, scope) : instructions;
 }
 export const loadReviewerPromptTemplate = (repoRoot: string, scope?: ProjectScope): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done without stating a verdict.", scope);

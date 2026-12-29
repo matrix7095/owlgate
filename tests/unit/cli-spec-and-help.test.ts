@@ -105,7 +105,13 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
     try {
       expect((await runCli(["--help"])).plainText).toContain(`OwlGate CLI v${CLI_VERSION}`);
       expect((await runCli(["--help", "--json"])).output.data).toEqual({ version: CLI_VERSION, commands: CLI_COMMANDS });
-      expect((await runCli(["oracle", "plan", "--help"])).plainText).toContain("--note <rationale>");
+      for (const lang of ["en_US.UTF-8", "zh_CN.UTF-8"]) {
+        const options = { ...ctx, env: { ...ctx.env, LANG: lang, LC_ALL: lang } };
+        const planHelp = (await runCli(["oracle", "plan", "--help"], options)).plainText;
+        expect(planHelp).toContain("--note <rationale>");
+        expect(planHelp).toContain("requested outcome");
+        expect((await runCli(["oracle", "decide", "--help"], options)).plainText).toContain("evidence and rollback");
+      }
       expect((await runCli(["reviw", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate review --help" });
       expect((await runCli(["delegation", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate presence --help" });
       for (const [argv, code, suggestion] of [

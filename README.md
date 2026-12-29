@@ -1,7 +1,5 @@
 # <img src="./assets/icon.png" alt="" width="44" height="44"> OwlGate
 
-> [中文文档](./README.zh-CN.md)
-
 **You set the direction. Agents make the improvements.**
 
 Coding agents that improve a project on their own tend to cause two problems: they build features nobody needs, and nobody else checks their code. OwlGate reviews the plan before any code is written: is the change worth making, and does it fit the project scope, meaning what the project does and does not do? After the commit, a different agent reviews the code. Any change of direction is your decision.

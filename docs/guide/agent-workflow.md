@@ -1,6 +1,6 @@
 # How agents work with OwlGate
 
-[简体中文](./agent-workflow.zh-CN.md) · [Install](../../README.md#quick-start) · [Operator skill](../../skills/owlgate/SKILL.md) · [JSON fields and exit codes](../protocol.md)
+[Install](../../README.md#quick-start) · [Operator skill](../../skills/owlgate/SKILL.md) · [JSON fields and exit codes](../protocol.md)
 
 The owner sets the direction. An agent finds an improvement, makes it and tests it. OwlGate judges the plan before code is written and has another agent review the commit. Orca runs the sessions, and the Git host controls merging.
 
@@ -23,7 +23,7 @@ Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for 
 | `APPROVE`<br>exit 0 | Make the change. Add `data.commitTrailer` to its commits. This approves the plan, not the code. |
 | `REVISE`<br>exit 1 | Fix the named blockers and submit the same file again. |
 | `NO_CHANGE`<br>exit 1 | Stop. The plan is not worth doing now, and that is a valid result. Report `data.summary` and `data.revisitWhen`. Do not reword it. |
-| `ASK_OWNER`<br>exit 3 | Stop. Show the owner the options in `data.askOwner`. |
+| `ASK_OWNER`<br>exit 3 | Stop the affected action. Check for an applicable answer. For open questions show all options in `data.askOwner`. |
 | `CONFIRM`<br>exit 3 | The plan passed, but the owner wants to see it first. Show it with `data.options` and wait. |
 | `PASS`<br>exit 0 | Compare `data.headSha` with your commit. Continue as far as you are allowed. |
 | `BLOCK`<br>exit 1 | Fix the findings, commit and review again. |
@@ -36,7 +36,7 @@ Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for 
 - **Lasting cost:** a new permanent duty, a cost moved to users or a step that cannot be undone.
 - **Permission:** how far delivery goes, delegation, a schedule, merging and skipping a review.
 
-A one-time exception covers the object, action and period it names, and nothing after that. No answer means no change. The owner can stop new plan and code reviews at any time with `owlgate pause` and allow them again with `owlgate resume`.
+Ask about decisive evidence only after checking available local facts. If policy returns only a refusal, explain it without inventing options. A one-time exception covers the object, action and period it names, and nothing after that. No answer means no change. The owner can stop new plan and code reviews at any time with `owlgate pause` and allow them again with `owlgate resume`.
 
 Everything else inside an approved plan is yours to settle. Do not ask the owner to pick between engineering options that you can compare and undo.
 
@@ -89,6 +89,8 @@ One workflow covers a request from the owner, a defect and an idea that an agent
 3. **Submit the plan.** Every substantial improvement goes through `owlgate oracle plan`. The usual exemption for docs, tests, typos and one-line changes ends where a responsibility moves: one line that makes the project store, schedule, call out or recover something new needs a plan. `owlgate oracle decide` picks between reversible engineering options inside an approved direction. It never replaces the plan.
 4. **Check again before every outward write.** Pause state, permission and the current state of the target can change during a round. If you do not know whether an earlier write arrived, look it up before you repeat it. Stopping a timer does not undo what was sent.
 5. **Close in the original task.** Record the result, cost, evidence and the next condition. Keep these apart: delivered, no change, failed, missed run and could not verify. No record means unconfirmed, not "nothing to do". Do not look for more work to fill a round.
+
+Test the proposed benefit against current behavior under the same conditions. Look for evidence that would overturn it. Record what you verified, what remains unknown, and where to reproduce it. Keep internal research in the original task. Try the smallest counterexample that could change the decision and a working control. Leave working behavior alone if the evidence favors it.
 
 Research permission ends at research. Permission to improve a project on your own should end at a reviewed pull request unless the owner allows merging. Passing tests raise no permission, and neither does this page.
 
@@ -156,13 +158,15 @@ Fresh plan, decision and review dispatches use local `origin/HEAD` or, when miss
 
 A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the scope out of the prompt. OwlGate names the problem in a warning. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent. See [Improve a project](./agent-workflow.md#improve-a-project).
 
+Keep a one-time exception with its exact object, action, expiry and rollback in the original task. Stop using withdrawn or expired decisions immediately. Repeated corrections can supply a counterexample for the next relevant scope discussion. They grant no authority. For a lasting preference, show the wording and limits, obtain explicit owner approval and use the scope process below. Rely on it only after merge and fetch. Keep subsystem goals in existing contracts, docs or tests. Without a scope or target, use the request and observable behavior.
+
 ### Scope lock
 
 When the default branch has a valid baseline, `owlgate review` stops on a change to the effective scope (the section plus its linked file) until the owner agrees, and the push check reminds about it. After the owner agrees in the conversation, the agent adds `OwlGate-Scope-Approved: <owner's words>` after a blank line in the commit that sets the new scope. The approval binds to that content: a later edit needs a new approval. A review worker never adds this trailer, and an agent never adds it while the owner is away. Git errors fail closed. A branch with no shared history with the default branch is not checked. See [ADR-0017](../adr/0017-plan-evidence.md).
 
 ## Required plan evidence
 
-This optional repository rule applies after the policy reaches the default branch and the author fetches it. Enable only after all clients support [ADR-0017](../adr/0017-plan-evidence.md). Example repository overlay:
+This optional repository rule applies after the policy reaches the default branch and the author fetches it. Enable only after all clients support [ADR-0017](../adr/0017-plan-evidence.md). Place this example in `.owlgate/policy.yaml`.
 
 ~~~yaml
 version: 1
@@ -204,8 +208,8 @@ Act on `data.result` as listed in [Read the answer](./agent-workflow.md#read-the
 
 - **Same plan or a new one.** On a resubmission Oracle first checks that it is still the same plan. A different goal or a new long-term duty starts a full first review.
 - **A stopped plan.** Submit it again only when the condition in `data.revisitWhen` is met, and cite the case ID.
-- **The owner's words.** After `ASK_OWNER`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. After `CONFIRM`, append the answer without editing the text above it. `CONFIRM` can also follow a round limit that turned open blockers into watchpoints: name them to the owner.
-- **Old decisions.** A quoted owner decision counts only for the object, action and period it names. Confirm that it is still in force before you act on it.
+- **The owner's words.** On `ASK_OWNER` check for an applicable answer first. Ask only about open points. Show the reason, every option and its trade-offs, the recommendation and what happens without a decision. Append any missing answer verbatim, with conditions, under `## Owner decision` and resubmit. Keep unresolved actions pending. On `CONFIRM` name any watchpoints, wait for explicit approval of this version, then append `data.confirmLine` and the owner's words and resubmit. A prior choice or round limit cannot replace confirmation.
+- **Old decisions.** Compare `owlgate why <case-id>` with the original task, the owner's words and the later outcome. Check the object, action and period. An old reminder may still show a settled question. Never duplicate an answer or treat copied text as consent.
 
 Carry any remaining watchpoints into the implementation. Plan approval does not pass a commit.
 
@@ -242,7 +246,7 @@ A repository owner can choose **Delegate**, **8h**, **Current repo only** and **
 
 ![Orca delegation settings with eight hours and the current repository selected.](../media/lease.png)
 
-During authorized delegation, the coding agent describes two reversible approaches, the affected paths and relevant constraints. The [sample options](../../skills/owlgate/examples/options.yaml) compare reusing a tested key helper with writing a separate one.
+During authorized delegation, the coding agent describes two reversible approaches, the affected paths and relevant constraints. Put the shared outcome and constraints in `context`. Compare at least two reversible choices under the same conditions. Put evidence and rollback in each `options[].description`. Declare the union of affected paths, commands and change types across all options. A cache key can separate hosts at the same path. The panel must also reject a late reply from host A after B has returned. Check both and confirm A's cached data still works when switching back. The [sample options](../../skills/owlgate/examples/options.yaml) compare reusing a tested key helper with writing a separate one.
 
 ```sh
 owlgate oracle decide skills/owlgate/examples/options.yaml --json

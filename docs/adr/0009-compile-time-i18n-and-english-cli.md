@@ -29,3 +29,9 @@ OwlGate's Orca plugin panel, worker status bar/notifications, and parts of the C
 - `npm run verify` enforces catalog key/placeholder parity and generated output freshness via `npm run i18n:check` (`R-19`).
 - Adding future plugin locales only requires adding a catalog file in `messages/`, registering the locale in `project.inlang/settings.json`, and re-running `npm run i18n:compile`.
 - CLI automation, CI logs, and agent interactions remain deterministic English-only.
+
+## Clarification on 2026-12-29
+
+Localization ends at the Orca UI. The CLI, agent instructions, worker-authored prose, clipboard handoffs, probes, tutorials and documentation use English regardless of UI locale. Preserve identifiers, paths, user data, evidence and exact owner quotes in their original form. Keep recognizing historical replies. Never translate stored records or infer consent from a copy action.
+
+The worker instruction is part of the existing prompt fingerprint. It adds no dispatch, retry, translation service or permission. Generated prose can still depart from the instruction. The English retirement marker in `docs/invariants.md` and the Layer 5 sentinel in `docs/rules.md` change documentation and their readers together. Invariant IDs, active checks, approval requirements and policy semantics are unchanged.

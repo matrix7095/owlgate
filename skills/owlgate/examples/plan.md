@@ -12,6 +12,8 @@ No cache administration screen, new settings, persistent cache service or access
 
 ## Problem
 
+Users must see results only from the selected host. Prefer a brief empty state to showing data from a different host. Cache hit rate cannot establish this.
+
 Two hosts can open the same project path. A cache keyed by path alone can show another host's panel. An in-flight reply from the previous host can also arrive after a switch.
 
 ## Proposed change
@@ -21,5 +23,5 @@ Use the existing host-aware key helper on both cache reads and writes. Before di
 ## Verification
 
 1. Open the same path on two hosts with different panel data. Each should show its own data.
-2. Switch from host A to B, then deliver A's delayed reply. B should remain visible.
+2. Request A, switch to B, deliver B's reply and then A's delayed reply. B should remain visible.
 3. Reopen the original path on A. Its own cache entry should still be available.

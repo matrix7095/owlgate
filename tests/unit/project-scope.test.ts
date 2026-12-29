@@ -17,6 +17,21 @@ function requests(dir: string): string[] {
 }
 
 describe("project scope for fresh dispatches", () => {
+  it("requests English prose once for every role without changing evidence or unknown templates", () => {
+    const repo = createGitRepoTemplate({ files: { "AGENTS.md": "## Project Scope\nRetain the original quotes." } });
+    try {
+      runGit(repo.dir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+      const instruction = "Write all original explanations";
+      const arbitration = loadPromptTemplate(repo.dir, "oracle-arbitrate.md", "");
+      for (const spec of [...requests(repo.dir), arbitration]) {
+        expect(spec.split(instruction)).toHaveLength(2);
+        expect(spec).toContain("owner quotes exactly");
+      }
+      expect(arbitration).not.toContain("Retain the original quotes.");
+      expect(loadPromptTemplate(repo.dir, "unrelated.md", "plain")).toBe("plain");
+    } finally { repo.cleanup(); }
+  });
+
   it("uses only origin/main without origin/HEAD and ignores local changes and unrelated instructions", () => {
     const agents = "# Agent\n~~~md\n## Project Scope\nexample\n~~~\n## Project Scope\nRead reports.\n### Non-goals\nNo hosting.\n## Other\nprivate notes";
     const repo = createGitRepoTemplate({ files: { "AGENTS.md": agents } });

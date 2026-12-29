@@ -270,6 +270,9 @@ describe("oracle plan with ASK_OWNER", () => {
     expect(first.plainText).toContain("1. [trial] (recommended)");
     expect(first.plainText).toContain("2. [reject]");
     expect(first.plainText).toContain('"## Owner decision"');
+    expect(first.plainText).toContain("already answered");
+    expect(first.plainText).toContain("verbatim");
+    expect(first.plainText).toContain(`owlgate oracle plan ${p.plan}`);
     const again = await p.cli("oracle", "plan", p.plan);
     expect(again.exitCode).toBe(3);
     expect(p.specs).toHaveLength(2);

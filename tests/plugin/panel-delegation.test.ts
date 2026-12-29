@@ -488,6 +488,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const templateCode = readFileSync(join(process.cwd(), "templates/probes/holiday-cn.mjs"), "utf8").trim();
     const holidayDemo = DELEGATION_SCRIPT_DEMOS.find((d) => d.id === "holiday_cn")!;
     expect(holidayDemo.code.trim()).toBe(templateCode);
+    for (const demo of DELEGATION_SCRIPT_DEMOS) expect(demo.code).not.toMatch(/\p{Script=Han}/u);
 
     const winterOpts = buildDelegationTimezoneOptions({
       currentTz: "Asia/Bangkok",

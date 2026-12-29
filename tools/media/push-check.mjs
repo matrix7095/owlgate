@@ -1,28 +1,16 @@
-import { fontFor, backdrop, card, INK, MONO, owlMark, text } from "./owl.mjs";
+import { FONT, backdrop, card, INK, MONO, owlMark, text } from "./owl.mjs";
 
 // What `git push` does with OwlGate's push check (ADR-0020): a reviewed commit pushes quietly, an unreviewed one pushes
 // with a reminder, and an agent's force push to main or master is denied. Terminal lines are the real output, in English.
 const COPY = {
-  en: {
-    eyebrow: "PUSH CHECK", title: "A missing review gets a reminder, not a block.",
-    subtitle: "What happens when you or your agent run git push.",
-    cards: [
-      { head: "Reviewed commit", body: ["The last review of this", "commit passed."], outcome: "Pushes quietly" },
-      { head: "Not reviewed yet", body: ["One reminder for each", "branch you push."], outcome: "Pushes, with a reminder" },
-      { head: "Force-push to main", body: ["By an agent: a safety red line,", "not a review rule."], outcome: "Denied" },
-    ],
-    footer: "Want a hard stop? Require owlgate/review on your Git host. A missing review still shows in the panel and the commit status.",
-  },
-  "zh-CN": {
-    eyebrow: "推送检查", title: "没审查的提交，只提醒，不拦截",
-    subtitle: "你或编程助手运行 git push 时，会发生什么。",
-    cards: [
-      { head: "已审查的提交", body: ["这笔提交最近一次", "审查已通过。"], outcome: "照常推送" },
-      { head: "还没审查", body: ["推送的每个分支", "各提醒一次。"], outcome: "照样推送，附带提醒" },
-      { head: "助手强推 main", body: ["这是安全红线，", "不是审查规则。"], outcome: "拒绝执行" },
-    ],
-    footer: "想要强制审查？在代码平台把 owlgate/review 设为必需检查。没审查的提交，面板和提交状态里照样看得到。",
-  },
+  eyebrow: "PUSH CHECK", title: "A missing review gets a reminder, not a block.",
+  subtitle: "What happens when you or your agent run git push.",
+  cards: [
+    { head: "Reviewed commit", body: ["The last review of this", "commit passed."], outcome: "Pushes quietly" },
+    { head: "Not reviewed yet", body: ["One reminder for each", "branch you push."], outcome: "Pushes, with a reminder" },
+    { head: "Force-push to main", body: ["By an agent: a safety red line,", "not a review rule."], outcome: "Denied" },
+  ],
+  footer: "Want a hard stop? Require owlgate/review on your Git host. A missing review still shows in the panel and the commit status.",
 };
 
 const GREEN = "#4ADE80", RED = "#F87171";
@@ -51,9 +39,9 @@ function terminal(x, y, w, lines, tone) {
     ${rows}`;
 }
 
-export function pushCheckSvg(lang = "en") {
-  const T = (x, y, str, o = {}) => text(x, y, str, { family: fontFor(lang), ...o });
-  const c = COPY[lang], W = 1600, H = 900;
+export function pushCheckSvg() {
+  const T = (x, y, str, o = {}) => text(x, y, str, { family: FONT, ...o });
+  const c = COPY, W = 1600, H = 900;
   const x0 = 96, cardW = 452, gap = 24, cardY = 300, cardH = 480, lineY = 262;
   const center = (i) => x0 + i * (cardW + gap) + cardW / 2;
   const cards = c.cards.map((s, i) => {
@@ -74,7 +62,7 @@ export function pushCheckSvg(lang = "en") {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   ${backdrop(W, H, 0.5, 0.5)}
-  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: lang === "en" ? 3 : 2 })}
+  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: 3 })}
   ${T(94, 160, c.title, { size: 52, weight: 800, fill: INK.title })}
   ${T(97, 204, c.subtitle, { size: 23 })}
   ${owlMark(1392, 66, 112)}

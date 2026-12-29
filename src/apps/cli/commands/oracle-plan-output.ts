@@ -58,7 +58,7 @@ function judgedText(answer: JudgedPlan, target: string, question: Question | nul
   const { caseId, round, maxRounds, result, verdict, choice, recoveredFrom } = answer, { pick } = choice, body = judgedBody(answer, question);
   const head = `${result} (${causeOf(answer)}${caseId}, ${verdict.softLanded ? "soft-landed at " : ""}round ${round}/${maxRounds}, ${pick.agent}/${pick.model}${familyTag(choice)})`;
   const next = result === "CONFIRM" ? confirmNextHint(caseId, round, target)
-    : result === "ASK_OWNER" ? `Next: ask the owner, record the owner's choice and words under "## Owner decision" in "${target}", then re-run \`owlgate oracle plan ${target}\`.`
+    : result === "ASK_OWNER" ? `Next: Check whether the owner has already answered this question for the same object, action, and time period. Ask only about what remains unresolved. Append any missing answer verbatim under "## Owner decision" at the end of "${target}", including all conditions. After adding the answer, run \`owlgate oracle plan ${target}\` again. Stop the affected action until the question is resolved.`
     : result === "REVISE" ? `Next: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
   return [recoveredFrom && `Recovered from ${recoveredFrom} after revalidation.`, head, result === "APPROVE" && `OwlGate-Plan: ${caseId}`, body, next].filter(Boolean).join("\n");
 }

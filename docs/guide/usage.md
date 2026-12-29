@@ -1,7 +1,5 @@
 # Using OwlGate
 
-[简体中文](./usage.zh-CN.md)
-
 The [README](../../README.md) is the overview. This guide has the details: installation and setup, requesting an improvement, daily use and the full CLI reference. If you are an agent, read [How agents work with OwlGate](./agent-workflow.md) instead.
 
 ## Quick Start
@@ -105,7 +103,7 @@ The project scope is a short statement of what the project does and does not do.
 - **Set the direction.** Ask your agent to onboard the project. It drafts the `## Project Scope` section in your root `AGENTS.md` with you and commits it after you agree. See [Set up a project](./agent-workflow.md#set-up-a-project). `owlgate doctor` reports the scope; ordinary sessions do not ask for one.
 - **Lock the direction.** Once the scope is on the default branch, `owlgate review` stops on a change to it (the section or its linked file) until the owner agrees in the conversation, and the push check reminds about it. The agent then records the owner's words in the commit as `OwlGate-Scope-Approved: <words>`. Later edits need a new approval.
 - **Count the upkeep.** The built-in `owlgate/responsibility-ledger` rubric asks plan, decision and code review which long-term responsibilities a change adds or removes, and whether an existing tool already carries them.
-- **Ask the owner.** When a plan changes the scope, adds a responsibility, shifts cost to users, lacks confidence or crosses a red line, `owlgate oracle plan` returns `ASK_OWNER` (exit `3`) with numbered options, trade-offs and a recommendation. The agent asks you in the same session, and the panel shows the question with its options: press **Copy answer** on one and paste it into that session. It never auto-approves.
+- **Ask the owner.** When a plan changes the scope, adds a responsibility, shifts cost to users, lacks confidence or crosses a red line, `owlgate oracle plan` returns `ASK_OWNER` (exit `3`) with numbered options, trade-offs and a recommendation. The agent [checks for an applicable answer](./agent-workflow.md#1-plan-review-before-coding) before asking about unresolved points. If a decision is still needed, choose **Copy answer** in the panel and paste your reply into the original session. Copying alone grants no approval.
 
 See [scope sources and limits](./agent-workflow.md#project-scope) and [ADR-0018](../adr/0018-owner-questions.md).
 
@@ -115,7 +113,7 @@ Teams can [require plan evidence on selected paths](./agent-workflow.md#required
 
 A plan is a short description written before the code: what to change, which constraints apply and how to verify the result. Oracle, the agent that reviews it, judges whether the change is worth making. In the [sample plan](../../skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
 
-Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `NO_CHANGE`, stop: the plan is not worth doing, and the answer says why and when to look again. On `ASK_OWNER`, ask the owner to pick an option. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
+Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `NO_CHANGE`, stop: the plan is not worth doing, and the answer says why and when to look again. On `ASK_OWNER`, pause the affected action and [check whether the owner already answered](./agent-workflow.md#1-plan-review-before-coding). Append any missing answer verbatim with its conditions and resubmit. Ask only about unresolved points. On `APPROVE`, keep any watchpoints for implementation. On `CONFIRM`, plan confirmation is on and the plan passed Oracle, so show it to the owner and wait. Approval covers the plan only. [View the plan note](../media/plan.png).
 
 ![The five answers of a plan review. APPROVE means implement it, REVISE means change the plan first, NO_CHANGE means it is not worth doing, ASK_OWNER needs the owner's decision and CONFIRM means approved and waiting for the owner.](../media/plan-results.png)
 
@@ -191,7 +189,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
-| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or pipe from `policy test --json`) |
+| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or use `owlgate policy test --json \| owlgate why`) |
 | `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |

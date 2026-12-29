@@ -1,41 +1,24 @@
-import { fontFor, agentIcon, backdrop, card, INK, owlMark, text } from "./owl.mjs";
+import { FONT, agentIcon, backdrop, card, INK, owlMark, text } from "./owl.mjs";
 
 const COPY = {
-  en: {
-    tag: "Example setup", title: "Three models in Orca", subtitle: "How do we keep two hosts with the same path distinct?",
-    steps: [
-      { icon: "antigravity", model: "Gemini 4 Carbon", role: "Plan", line: "Key the cache by host ID and project path." },
-      { icon: "claude", model: "Fable 5.2", role: "Plan review", line: "What if the old host responds after the switch?" },
-      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "Code review", line: "Check that late responses cannot replace newer data." },
-    ],
-    policy: "Policy", policyNote: "First choices only", prefer: "Prefer cross-family",
-    roles: [
-      { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
-      { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
-    ],
-    policyFoot: "Selection depends on policy and quota.",
-    footer: "OwlGate routes reviews through Orca. No need to copy plans, diffs or feedback between sessions.",
-  },
-  "zh-CN": {
-    tag: "示例配置", title: "在 Orca 里分工协作", subtitle: "两台主机上的项目路径相同，怎样防止面板读错缓存？",
-    steps: [
-      { icon: "antigravity", model: "Gemini 4 Carbon", role: "起草方案", line: "按主机 ID 和项目路径区分缓存。" },
-      { icon: "claude", model: "Fable 5.2", role: "方案审核", line: "切换主机后，旧请求的结果晚到了怎么办？" },
-      { icon: "openai-dark", model: "GPT-6.3-Astra", role: "代码审查", line: "核对代码和测试，确认旧响应不会覆盖新数据。" },
-    ],
-    policy: "策略", policyNote: "仅展示首选模型", prefer: "优先跨家族",
-    roles: [
-      { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
-      { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
-    ],
-    policyFoot: "实际选择取决于策略、可用性和额度。",
-    footer: "OwlGate 通过 Orca 派发审查，开发者不用在多个会话间复制方案、代码和反馈。",
-  },
+  tag: "Example setup", title: "Three models in Orca", subtitle: "How do we keep two hosts with the same path distinct?",
+  steps: [
+    { icon: "antigravity", model: "Gemini 4 Carbon", role: "Plan", line: "Key the cache by host ID and project path." },
+    { icon: "claude", model: "Fable 5.2", role: "Plan review", line: "What if the old host responds after the switch?" },
+    { icon: "openai-dark", model: "GPT-6.3-Astra", role: "Code review", line: "Check that late responses cannot replace newer data." },
+  ],
+  policy: "Policy", policyNote: "First choices only", prefer: "Prefer cross-family",
+  roles: [
+    { role: "Reviewer", icon: "openai-dark", model: "GPT-6.3-Astra", meta: "Codex · high" },
+    { role: "Oracle", icon: "claude", model: "Fable 5.2", meta: "Claude · high" },
+  ],
+  policyFoot: "Selection depends on policy and quota.",
+  footer: "OwlGate routes reviews through Orca. No need to copy plans, diffs or feedback between sessions.",
 };
 
-export function modelRoutingSvg(lang = "en") {
-  const T = (x, y, str, o = {}) => text(x, y, str, { family: fontFor(lang), ...o });
-  const c = COPY[lang], W = 1500, H = 938;
+export function modelRoutingSvg() {
+  const T = (x, y, str, o = {}) => text(x, y, str, { family: FONT, ...o });
+  const c = COPY, W = 1500, H = 938;
   const steps = c.steps.map((s, i) => {
     const y = 406 + i * 152;
     return `
@@ -43,8 +26,8 @@ export function modelRoutingSvg(lang = "en") {
     ${agentIcon(s.icon, 84, y - 30, 40)}
     ${i < 2 ? `<line x1="104" y1="${y + 30}" x2="104" y2="${y + 112}" stroke="${INK.amber}" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="2 8" stroke-linecap="round"/>` : ""}
     ${T(162, y + 4, s.model, { size: 36, weight: 700, fill: INK.title })}
-    <rect x="534" y="${y - 24}" width="${lang === "en" ? 170 : 132}" height="38" rx="19" fill="${INK.amber}" fill-opacity="0.12" stroke="${INK.amber}" stroke-opacity="0.45"/>
-    ${T(534 + (lang === "en" ? 85 : 66), y + 2, s.role, { size: 19, weight: 700, fill: INK.amberSoft, anchor: "middle" })}
+    <rect x="534" y="${y - 24}" width="${170}" height="38" rx="19" fill="${INK.amber}" fill-opacity="0.12" stroke="${INK.amber}" stroke-opacity="0.45"/>
+    ${T(534 + (85), y + 2, s.role, { size: 19, weight: 700, fill: INK.amberSoft, anchor: "middle" })}
     ${T(162, y + 54, s.line, { size: 23 })}`;
   }).join("");
   const px = 858, py = 196, pw = 566, ph = 606;

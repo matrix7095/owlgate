@@ -44,11 +44,24 @@ describe("a question that Oracle asks the owner", () => {
     expect(text).not.toMatch(/owlgate why|请在原对话中查看选项/);
   });
 
-  it("copies one line that names the question and the choice", async () => {
+  it.each([["timeline_owner", "复制答复"], ["timeline_owner_en", "Copy answer"]])(
+    "copies the same English answer for the same choice from %s", async (name, button) => {
+      const panel = await show(name, (step) => [{
+        ...step, caseId: "plan-0a1b2c3d", ownerQuestion: snapOf("timeline_owner_en").pipelines![0]!.steps[0]!.ownerQuestion!,
+      }]);
+      panel.press(buttons(panel.render("before"), button)[1]!);
+      await panel.flush();
+      expect(panel.requestsSent.filter(({ method }) => method === "diagnostics.copy").map(({ payload }) => payload))
+        .toEqual([{ text: "On the question of plan-0a1b2c3d: I choose “The panel and the CLI” (both)." }]);
+    },
+  );
+
+  it("preserves the exact label from an older host in the English handoff", async () => {
     const panel = await show("timeline_owner", (step) => [{ ...step, caseId: "plan-0a1b2c3d" }]);
     panel.press(buttons(panel.render("before"), "复制答复")[1]!);
     await panel.flush();
-    expect(panel.requestsSent.filter(({ method }) => method === "diagnostics.copy").map(({ payload }) => payload)).toEqual([{ text: "plan-0a1b2c3d 的提问，我选「面板和命令行一起改」（both）。" }]);
+    expect(panel.requestsSent.filter(({ method }) => method === "diagnostics.copy").map(({ payload }) => payload))
+      .toEqual([{ text: "On the question of plan-0a1b2c3d: I choose “面板和命令行一起改” (both)." }]);
   });
 
   it("falls back to the pointer when an older host does not send the options", async () => {

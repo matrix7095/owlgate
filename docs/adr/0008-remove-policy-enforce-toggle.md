@@ -6,7 +6,7 @@
 
 ## Context
 
-`policy.schema.json` and `policy-overlay.schema.json` exposed a top-level boolean `enforce` field (default `true`), surfaced as the top-level「未过审禁止推送」switch in the Orca plugin's Settings → Policy tab.
+`policy.schema.json` and `policy-overlay.schema.json` exposed a top-level boolean `enforce` field (default `true`), surfaced as the top-level “Block unreviewed pushes”switch in the Orca plugin's Settings → Policy tab.
 
 In practice:
 
@@ -19,7 +19,7 @@ In practice:
 1. **Breaking Schema & Runtime Removal (`major` changeset)**:
    - Delete `enforce` from `contracts/schemas/policy.schema.json`, `contracts/schemas/policy-overlay.schema.json`, and `policy/default.yaml`, and regenerate `src/contracts/`.
    - Remove the `enforce === false` warn-only branch (`enforce_disabled`) and warning-suppression special cases from `src/apps/shared/review-gate.ts`, and remove the `enforce` relaxation check from `src/kernel/risk.ts#detectPolicyRelaxation`.
-   - Remove `enforce` from CLI `doctor` / `policy test` payloads, policy loader/writer overlays, plugin worker/RPC patches, and the「未过审禁止推送」switch in `src/apps/plugin/panel.tsx`.
+   - Remove `enforce` from CLI `doctor` / `policy test` payloads, policy loader/writer overlays, plugin worker/RPC patches, and the “Block unreviewed pushes”switch in `src/apps/plugin/panel.tsx`.
 2. **Fail-Closed Active Migration & Historical Base-Ref Diff Safety**:
    - Active global or repository policy files still containing `enforce` fail schema validation with an explicit hint instructing the user to manually delete the `enforce` line (neither `owlgate config unset enforce` nor the panel can load an invalid overlay).
    - `evaluateLocalReviewGate` fails closed (`decision: "deny"`, `reason: "policy_config_error"`) on both target-SHA and working-tree paths when a repository `.owlgate/policy.yaml` still contains the retired `enforce` key, preventing repositories that previously declared `enforce: true` from silently failing open. Global policy files containing `enforce` continue to fail closed via `resolvePolicyForHook` (global layer ignored with warning while default + repo policy enforces).

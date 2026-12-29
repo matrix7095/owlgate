@@ -17,7 +17,7 @@ function Option({ t: { locale, actions }, step: { caseId }, question: { recommen
     <Box {...INSET}>
       <SplitRow align="start">
         <Grow><HRow wrap><Text size="sm" weight="medium">{label}</Text>{id === recommendation ? <Chip label={m.timeline_owner_recommended({}, lo)} background="card" /> : null}</HRow></Grow>
-        <NoShrink><Button variant="outline" size="xs" icon="copy" onPress={() => actions.copyAnswer(m.timeline_owner_answer({ caseId, label, id }, lo))}>{m.timeline_owner_copy({}, lo)}</Button></NoShrink>
+        <NoShrink><Button variant="outline" size="xs" icon="copy" onPress={() => actions.copyAnswer(m.timeline_owner_answer({ caseId, label, id }, { locale: "en" }))}>{m.timeline_owner_copy({}, lo)}</Button></NoShrink>
       </SplitRow>
       {tradeoffs ? <Text size="xs" muted>{tradeoffs}</Text> : null}
       {reversible ? null : <Text size="xs" tone="warning">{m.timeline_owner_irreversible({}, lo)}</Text>}

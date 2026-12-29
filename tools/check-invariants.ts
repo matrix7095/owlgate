@@ -19,7 +19,7 @@ export function extractDocInvariantIds(markdown: string): string[] {
   while ((match = rowRe.exec(markdown)) !== null) {
     const id = match[1];
     const rest = match[2] ?? "";
-    if (rest.includes("v1 已废止")) continue;
+    if (rest.includes("Retired in v1")) continue;
     if (id) ids.add(id);
   }
   return [...ids].sort();

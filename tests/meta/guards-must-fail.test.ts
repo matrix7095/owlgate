@@ -29,7 +29,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.2.0" }));
       const line = "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v1.0.0.tar.gz";
       for (const bad of ["# OwlGate", line.replace("1.0.0", "latest"), [line, line].join("\n")]) {
-        writeFileSync(join(dir, "README.zh-CN.md"), bad);
+        writeFileSync(join(dir, "README.md"), bad);
         expect(() => syncVersionFiles(dir, { skipBuild: true })).toThrow("Expected exactly 1 OwlGate install command");
       }
     } finally {
@@ -79,7 +79,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     }
   });
 
-  it("checkInvariantSync fails when an active invariant test file is deleted and skips v1 已废止 rows", () => {
+  it("checkInvariantSync fails when an active invariant test file is deleted and skips Retired in v1 rows", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-inv-"));
     try {
       const docPath = join(dir, "invariants.md");
@@ -87,7 +87,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       mkdirSync(testsDir, { recursive: true });
       writeFileSync(
         docPath,
-        "| `INV-01` | **v1 已废止**：retired |\n| `INV-02` | Rule 2 |\n| `INV-03` | Rule 3 |\n",
+        "| `INV-01` | **Retired in v1** retired |\n| `INV-02` | Rule 2 |\n| `INV-03` | Rule 3 |\n",
         "utf8",
       );
       writeFileSync(join(testsDir, "INV-02.test.ts"), "", "utf8");
@@ -100,7 +100,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     }
   });
 
-  it("checkRulesTable fails when enforcer file is missing or non-Layer-5 uses '无'", () => {
+  it("checkRulesTable fails when enforcer file is missing or non-Layer-5 uses 'none'", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-rules-"));
     try {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }), "utf8");
@@ -109,10 +109,10 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       writeFileSync(
         rulesDoc,
         [
-          "| ID | 层级 | 规则 | 执行者 |",
+          "| ID | Layer | Rule | Enforcer |",
           "|---|---|---|---|",
           "| `R-01` | 3 | Missing file rule | `tools/does-not-exist.ts` |",
-          "| `R-02` | 2 | Bad layer without enforcer | `无` |",
+          "| `R-02` | 2 | Bad layer without enforcer | `none` |",
           "| `R-03` | 2 | Commented out tsconfig flag | `tsconfig:strict` |",
         ].join("\n"),
         "utf8",
@@ -600,18 +600,11 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         "```powershell",
         "owlgate ghost-ps",
         "```",
-      ].join("\n"),
-      readmeZh: [
-        "# OwlGate",
-        "",
-        "`owlgate init`",
-        "",
         "```console",
         "$ owlgate mistyped",
-        "![机器](./docs/media/host-zh.png)",
         "```",
-        "![Wrong language](./docs/media/review.gif)",
       ].join("\n"),
+      legacyLinks: { "docs/guide/usage.zh-CN.md": "[Wrong](./README.md)" },
       manifest: {
         description: "",
         icon: "assets/icon.png",
@@ -625,17 +618,16 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.errors.some((e) => e.includes(stale)), stale).toBe(true);
     }
     expect(res.errors.some((e) => e.includes("README.md does not document CLI command `owlgate review`"))).toBe(true);
-    expect(res.errors.some((e) => e.includes("README.zh-CN.md does not document CLI command `owlgate review`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-cmd`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-ps`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate mistyped`"))).toBe(true);
+    expect(res.errors).toContain("docs/guide/usage.zh-CN.md must link to usage.md.");
     expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
-    expect(res.errors).toContain("README.md needs a localized demo with alt text: docs/media/improve.gif");
-    expect(res.errors).toContain("README.zh-CN.md needs a localized demo with alt text: docs/media/review-zh.gif");
-    expect(res.errors).toContain("README.md needs a localized demo with alt text: docs/media/delegation.gif");
+    expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/improve.gif");
+    expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/review.gif");
+    expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/delegation.gif");
     expect(res.errors).toContain("Missing or untracked demo: docs/media/review.gif");
-    expect(res.errors).toContain("README.md needs a localized demo with alt text: docs/media/host.png");
-    expect(res.errors).toContain("README.zh-CN.md needs a localized demo with alt text: docs/media/host-zh.png");
+    expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/host.png");
     expect(res.errors).toContain("README.md links to a missing example: skills/owlgate/examples/missing.md");
     expect(res.errors.some((e) => e.includes("missing showcase watermark"))).toBe(true);
     expect(res.errors.some((e) => e.includes("1600x1000 PNG"))).toBe(true);
@@ -644,7 +636,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const sizeRes = checkDocsConsistency({
       cliCommands: ["init"],
       readmeEn: "# OwlGate\n\n`owlgate init`\n\n<!-- owlgate:showcase-synced 3.3.0 -->\n",
-      readmeZh: "# OwlGate\n\n`owlgate init`\n",
       manifest: { description: "desc", icon: "assets/icon.png", cover: { path: "assets/cover.png", alt: "alt" } },
       iconPng: fakePng(256, 256),
       coverPng: oversizedCover,

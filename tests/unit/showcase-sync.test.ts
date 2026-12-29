@@ -21,16 +21,16 @@ function makePngHeader(width: number, height: number): Buffer {
 }
 
 describe("tools/showcase-sync", () => {
-  it.each(["README.md", "README.zh-CN.md"])("checks the Quick Start argv against CLI help in %s", async (file) => {
-    const readme = readFileSync(join(process.cwd(), file), "utf8");
+  it("checks Quick Start against CLI help", async () => {
+    const readme = readFileSync(join(process.cwd(), "README.md"), "utf8");
     const { version } = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
     expect(readme.split(/\r?\n/).filter((line) => line.startsWith("npm install -g "))).toEqual([
       "npm install -g owlgate",
       "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
     ]);
     // The README keeps the install lines; the step-by-step commands live in its usage guide.
-    const guide = readFileSync(join(process.cwd(), file === "README.md" ? "docs/guide/usage.md" : "docs/guide/usage.zh-CN.md"), "utf8");
-    const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(guide);
+    const guide = readFileSync(join(process.cwd(), "docs/guide/usage.md"), "utf8");
+    const block = /^## Quick Start\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(guide);
     const examples = block?.[1]?.split(/\r?\n/).filter((line) => line.startsWith("owlgate ")) ?? [];
     expect(examples).toEqual(["owlgate init", "owlgate doctor", "owlgate policy test", "owlgate review", "owlgate why HEAD"]);
     for (const line of examples) {
@@ -125,14 +125,12 @@ describe("tools/showcase-sync", () => {
       guides: {
         architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`, `~/.local/bin/owlgate`, `/usr/local/bin/owlgate`",
         gettingStarted: "`owlgate init` and `owlgate --help`",
-        files: new Set(["src/apps/cli/index.ts", "docs/media/improve.gif", "docs/media/improve-zh.gif", "docs/media/review.gif", "docs/media/delegation.gif",
-          "docs/media/review-zh.gif", "docs/media/delegation-zh.gif", "docs/media/host.png", "docs/media/host-zh.png",
-          "docs/media/model-routing.png", "docs/media/model-routing-zh.png"]),
+        files: new Set(["src/apps/cli/index.ts", "docs/media/improve.gif", "docs/media/review.gif", "docs/media/delegation.gif", "docs/media/host.png",
+          "docs/media/model-routing.png"]),
       },
       readmeEn: [
         "# OwlGate",
         "",
-        "> [中文文档](./README.zh-CN.md)",
         "![Improve](./docs/media/improve.gif)",
         "![Review](./docs/media/review.gif)",
         "![Delegation](./docs/media/delegation.gif)",
@@ -157,17 +155,7 @@ describe("tools/showcase-sync", () => {
         "",
         "<!-- owlgate:showcase-synced 3.1.0 -->",
       ].join("\n"),
-      readmeZh: [
-        "# OwlGate",
-        "",
-        "| `owlgate init` | 初始化 |",
-        "![改进](./docs/media/improve-zh.gif)",
-        "![审查](./docs/media/review-zh.gif)",
-        "![托管](./docs/media/delegation-zh.gif)",
-        "![机器](./docs/media/host-zh.png)",
-        "![模型](./docs/media/model-routing-zh.png)",
-        "| `owlgate version` | 版本 |",
-      ].join("\n"),
+      legacyLinks: { "README.zh-CN.md": "[OwlGate](./README.md)" },
       manifest: {
         description: "Policy layer for Oracle + Reviewer workflows on Orca.",
         icon: "assets/icon.png",

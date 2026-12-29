@@ -1,8 +1,8 @@
 # Delegated decisions
 
-Copy the [options](../examples/options.yaml) outside the worktree. Act on `data.option_id` only for `DECIDE`. For `ESCALATE_HUMAN` follow [owner decisions](owner.md).
+Copy the [options](../examples/options.yaml) outside the worktree. Act only on a final `DECIDE` with a valid `data.option_id`. For `ask_human` or `ESCALATE_HUMAN` follow [owner decisions](owner.md).
 
-Include evidence and rollback in the option descriptions and the union of affected paths, commands and change types in the options file. Never start or extend your own delegation.
+Put the shared outcome and constraints in `context`. Compare at least two reversible choices under the same conditions. Put evidence and rollback in each `options[].description`. Declare the union of affected paths, commands and change types across all options. Never start or extend your own delegation.
 
 Check presence first. The following are individual actions. Only the owner or an authorized caller may change presence. A running coding agent must explicitly ask Oracle for a decision.
 ```bash
