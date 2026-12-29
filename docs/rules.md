@@ -14,7 +14,7 @@ Every project rule carries its fix layer (1 = Architecture, 2 = Types, 3 = Lint/
 | `R-07` | 3 | Runtime dependencies <= 3, exact version pinned, zero install scripts, all deps documented | `tools/check-deps.ts, pnpm:check:deps` |
 | `R-08` | 3 | Inline exceptions require expiry date, GitHub approver, and obey monotonic ratchet | `tools/check-exceptions.ts, pnpm:check:exceptions` |
 | `R-09` | 3 | Breaking JSON Schema changes require a `major` changeset | `tools/check-schema-compat.ts, pnpm:check:schema-compat` |
-| `R-11` | 3 | ADR-triggering PRs include a `docs/adr/*.md` file and user-visible changes include a changeset | `tools/check-pr-governance.ts, pnpm:check:pr-governance` |
+| `R-11` | 3 | ADR-triggering PRs include a `docs/adr/*.md` file and user-visible changes include a changeset | `.github/workflows/pr-governance.yml, tools/check-pr-governance.ts, pnpm:check:pr-governance` |
 | `R-12` | 4 | Every L2 rule in `policy/l2-rules.yaml` has both positive and negative test fixtures | `tests/policy/l2/l2-rules.test.ts` |
 | `R-13` | 4 | Every `ForgePort` adapter passes HTTP status conformance tests | `tests/conformance/forge-replay.test.ts` |
 | `R-15` | 4 | Every new guard ships with a failing negative-sample test proving the guard catches violations | `tests/meta/guards-must-fail.test.ts` |
