@@ -45,7 +45,8 @@ function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext, status: boo
     // A known slug without a verified key blocks even global leases and availability scripts.
     const slug = repoSlugOf(root.repoRoot);
     const state = readLedger(ctx, store => readForwardedDelegation(store, policy, null, slug));
-    return formatStatus({ ...state, reason: `The current branch has no commits. ${state.reason}` });
+    const reason = "The current branch has no commits, so OwlGate cannot verify delegation for this repository.";
+    return formatStatus({ ...state, reason: state.route === "paused" ? `${reason} ${state.reason}` : reason });
   }
   const place = root.ok ? describeRepo(root.repoRoot) : null;
   return { flags, env, ...delegationScope(place?.repoRoot, place?.repo ?? null), policy, globalPolicy, policyError, globalPolicyError };

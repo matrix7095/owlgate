@@ -162,6 +162,13 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         writeFileSync(join(repo, "HEAD"), "untracked");
         expect((await presence(repo, "status", "--json")).output.data).toMatchObject(blocked);
         expect(store.db.prepare("PRAGMA data_version").get()).toEqual(before);
+
+        store.setSetting("paused", "1");
+        const paused = (await presence(repo, "status", "--json")).output.data;
+        expect(paused).toMatchObject({ ...blocked, route: "paused" });
+        expect(paused?.["reason"]).toMatch(/no commits.*cannot verify.*paused/i);
+        expect((await presence(repo)).plainText).toContain(paused?.["reason"]);
+        store.deleteSetting("paused");
       } finally { store.close(); }
       expect((await presence(other, "status", "--json")).output.data?.["activeLease"]).toEqual(scoped);
       runGit(repo, ["commit", "--allow-empty", "-m", "first"]);
