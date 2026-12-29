@@ -9,6 +9,8 @@ export const CARD = { ...AREA, background: "card", border: true } as const;
 export const CARD_FOLD = { ...CARD, paddingY: "xs" } as const;
 /** Content that belongs to the row above it: an option, a detail, a question or a hint. No frame. */
 export const INSET = { ...AREA, background: "muted" } as const;
+/** An inset whose content is a list. The rows bring their own room at the sides, so a title in it takes `paddingX="sm"`. */
+export const LIST_INSET = { direction: "column", gap: "xs", paddingY: "sm", radius: "md", background: "muted" } as const;
 /** The one row that is running now. The frame sets it apart from an opened row. */
 export const LIVE = { direction: "column", gap: "xs", paddingY: "xs", radius: "md", background: "muted", border: true } as const;
 /** A one-line receipt. */

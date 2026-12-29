@@ -31,22 +31,23 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
                       Spinner[label="Running"]
                       Text[tone="neutral" weight="semibold"] "Running"
                 Text[muted truncate] "fix/panel-host-cache"
-              Row
-                Box
-                  Stack
-                    Text[muted] "Time"
-                    Text[weight="medium"] "13m49s"
-                Box
-                  Stack
-                    Text[muted] "Tokens"
-                    Text[weight="medium"] "7.6M tok"
-                Box
-                  Stack
-                    Text[muted] "Issues"
-                    Row
-                      Box
-                        Text[weight="medium"] "2 left ·"
-                      Text[tone="success" weight="medium"] "1 fixed"
+              Box[background="card" border radius="md"]
+                Row
+                  Box
+                    Stack
+                      Text[muted] "Time"
+                      Text[weight="medium"] "13m49s"
+                  Box
+                    Stack
+                      Text[muted] "Tokens"
+                      Text[weight="medium"] "7.6M tok"
+                  Box
+                    Stack
+                      Text[muted] "Issues"
+                      Row
+                        Box
+                          Text[weight="medium"] "2 left ·"
+                        Text[tone="success" weight="medium"] "1 fixed"
               Row
                 Text[muted] "Diff"
                 Text[muted] "Uncommitted · 12 file(s) ·"

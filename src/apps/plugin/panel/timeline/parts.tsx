@@ -8,6 +8,7 @@ import { parseCompensationSummary } from "../policy/compensation.js";
 import { isStopped, unconfirmedActivity } from "../format/status.js";
 import { formatDurationCompact, formatTokensCompact } from "../format/values.js";
 import { Grow, HRow, NoShrink, RelTime, Segmented, SplitRow, StateIndicator } from "../ui/layout.js";
+import { CARD, INSET } from "../ui/surfaces.js";
 import type { TimelineContext } from "./context.js";
 
 export const ScopeHeader = ({ title, subtitle, right }: { readonly title: string; readonly subtitle: string; readonly right: OrcaNode }) => (
@@ -20,7 +21,7 @@ export const ScopeHeader = ({ title, subtitle, right }: { readonly title: string
   </Stack>
 );
 
-interface TotalsProps { readonly totals: PipelineTotals; readonly state?: PipelineGroupState; readonly findings?: readonly FindingView[]; readonly steps?: readonly PipelineStepView[]; readonly locale: SupportedLocale }
+interface TotalsProps { /** Which worktrees the figures count, when not all of them. */ readonly caption?: string; readonly totals: PipelineTotals; readonly state?: PipelineGroupState; readonly findings?: readonly FindingView[]; readonly steps?: readonly PipelineStepView[]; readonly locale: SupportedLocale }
 function IssueCount({ totals, state, findings, steps, locale }: TotalsProps) {
   const lo = { locale }, { open, resolved, blockers, advisories } = resolveBlockerCounts(totals, findings, steps);
   if (open > 0 && resolved > 0) {
@@ -45,13 +46,16 @@ function IssueCount({ totals, state, findings, steps, locale }: TotalsProps) {
 }
 export const Figure = ({ label, value }: { readonly label: string; readonly value: string }) => <Stack gap="none"><Text size="xs" muted>{label}</Text><Text size="sm" weight="medium">{value}</Text></Stack>;
 export const TotalsGrid = (props: TotalsProps) => {
-  const { totals: { durationMs, tokens }, locale } = props, lo = { locale };
+  const { caption, totals: { durationMs, tokens }, locale } = props, lo = { locale };
   return (
-    <Row gap="sm" align="start">
+    <Box {...CARD}>
+      {caption ? <Text size="xs" muted>{caption}</Text> : null}
+      <Row gap="sm" align="start">
       <Box width="27%" shrink={false}><Figure label={m.timeline_totals_time({}, lo)} value={formatDurationCompact(durationMs)} /></Box>
       <Box width="28%" shrink={false}><Figure label={m.timeline_totals_tokens({}, lo)} value={tokens !== null ? `${formatTokensCompact(tokens)} tok` : "—"} /></Box>
       <Grow><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_issues({}, lo)}</Text><IssueCount {...props} /></Stack></Grow>
-    </Row>
+      </Row>
+    </Box>
   );
 };
 
@@ -97,7 +101,6 @@ export function GroupHeader({ t: { locale, isCurrent }, items, title, subtitle }
           return <Text key={key} size="xs" tone={key === "pass" ? "success" : key === "skipped" ? "warning" : "neutral"}>{label}</Text>;
         })}
       </HRow>
-      <Text size="xs" muted>{m.timeline_updated_today({}, { locale })}</Text>
     </Stack>
   );
 }
@@ -175,12 +178,11 @@ export function DecisionReview({ t, decision }: { readonly t: TimelineContext; r
     </>
   );
 }
-export function PendingDecisions({ t, items, hasSeparatorBefore = false }: { readonly t: TimelineContext; readonly items: readonly DelegationDecisionRecord[]; readonly hasSeparatorBefore?: boolean }) {
+export function PendingDecisions({ t, items }: { readonly t: TimelineContext; readonly items: readonly DelegationDecisionRecord[] }) {
   const { locale, localePref } = t, lo = { locale };
   if (items.length === 0) return null;
   return (
-    <Stack gap="xs">
-      {hasSeparatorBefore ? <Separator /> : null}
+    <Box {...INSET}>
       <SplitRow><Text size="sm" weight="semibold">{m.delegation_pending_title({}, lo)}</Text><Badge tone="warning">{m.delegation_pending_count({ count: items.length }, lo)}</Badge></SplitRow>
       {items.map((decision, index) => (
         <Stack key={decision.caseId} gap="xs">
@@ -193,7 +195,6 @@ export function PendingDecisions({ t, items, hasSeparatorBefore = false }: { rea
           <DecisionReview t={t} decision={decision} />
         </Stack>
       ))}
-      <Separator />
-    </Stack>
+    </Box>
   );
 }

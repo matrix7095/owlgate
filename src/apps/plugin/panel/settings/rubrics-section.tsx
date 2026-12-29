@@ -8,6 +8,7 @@ import {
   computeRubricsBudgetSummary, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsBudgetHint, formatRubricsSectionSummary, getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, isRubricNameShared, type RubricEnforcement, rubricStageLabel,
 } from "../policy/rubrics.js";
 import { checkSeedAtom, draftAtom, type RubricsView } from "../state/atoms.js";
+import { SectionCard } from "../ui/cards.js";
 import { CARD, disclosure } from "../ui/surfaces.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, Segmented, SplitRow } from "../ui/layout.js";
 import { isOverridden, type SettingsView } from "../view/settings-view.js";
@@ -138,7 +139,7 @@ export function RubricsSection({ view, canAccent }: { readonly view: SettingsVie
   const { host: { snap, locale }, draft } = view, lo = { locale }, catalog = snap?.rubricsCatalog ?? [], shown = readRubricsView(), { group, expandedId } = shown, groups = groupRubricsCatalog(catalog), { [group]: items, unassigned } = groups, budget = computeRubricsBudgetSummary(catalog, draft.rubrics);
   const tabs = ([["reviewer", "Reviewer"], ["oracle", "Oracle"], ["shared", m.rubrics_shared({}, lo)]] as const).map(([id, label]) => ({ id, label, active: group === id, onPress: () => patchRubricsView({ group: id }) }));
   return (
-    <>
+    <SectionCard fold>
       <Collapsible title={m.rubrics_title({}, lo)} description={formatRubricsSectionSummary(budget.activeCount, draft.confirmPlans, locale)} defaultOpen={Boolean(read(checkSeedAtom)?.rubricOpen)}>
         <Stack gap="xs">
           <Segmented columns={3} items={tabs} />
@@ -150,7 +151,6 @@ export function RubricsSection({ view, canAccent }: { readonly view: SettingsVie
           {catalog.length > 0 ? <NewRubric view={view} shown={shown} canAccent={canAccent} /> : null}
         </Stack>
       </Collapsible>
-      <Separator />
-    </>
+    </SectionCard>
   );
 }
