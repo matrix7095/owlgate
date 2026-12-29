@@ -21,7 +21,7 @@ Refactor `owlgate` to `1.0.0` (breaking major release) as a thin **Orca plugin +
 - **Delegate merge blocking to the forge**: `owlgate` writes commit status `owlgate/review` (`pending` / `success` / `failure`) via GitHub/GitLab/Gitea commit status APIs (not GitHub Check Runs, which require a GitHub App) and configures it as a required status check on the default branch. Pure `generic-git` remotes remain soft-gated via `pre-push`, reported explicitly by `owlgate doctor`.
 - **Post-hoc verification instead of pre-hoc isolation**: Reviewers run inside the author's current worktree with the user's normal agent configuration (no isolated `HOME`, no environment allowlist, no `WorktreePool`). Before and after each review round, `owlgate` checks `HEAD === head_sha` and `git status --porcelain === ""`; any mismatch voids the round (`tampered`, exit code 5).
 - **Auxiliary, never deadlocking**: Every non-zero `owlgate review` exit prints an actionable escape hatch (`owlgate review --skip --reason "<reason>"`), and `enforce: false` in `.owlgate/policy.yaml` downgrades hooks and `check-push` to warn-only.
-- **Security trade-off accepted**: Forge commit statuses can be written by any token with repository write permission, which is weaker in theory than an out-of-band server secret. However, in v0 the HMAC signing key lived on the same developer host, so the practical trust boundary difference is limited. Transparency is preserved by marking `同家族` fallback and `用户跳过` explicitly in `why`, commit status descriptions, the plugin panel, and `owlgate report`.
+- **Security trade-off accepted**: Forge commit statuses can be written by any token with repository write permission, which is weaker in theory than an out-of-band server secret. However, in v0 the HMAC signing key lived on the same developer host, so the practical trust boundary difference is limited. Transparency is preserved by marking `same-family` fallback and `user skip` explicitly in `why`, commit status descriptions, the plugin panel, and `owlgate report`.
 - **Non-goals**: No worker sandboxing or HOME/env isolation; no HMAC signing, attestation tags, or three-tier defense probing; no merge execution; no conversation log storage or rendering; no automated model ranking.
 
 ### 2. Two Roles: Oracle and Reviewer
@@ -56,57 +56,57 @@ Introduce a dedicated `src/ports/` layer containing pure TypeScript interfaces (
 - Store state in `~/.local/state/owlgate/owlgate.v1.sqlite` (SQLite WAL via `node:sqlite`) with four tables: `cases`, `rounds`, `findings`, `settings`. Legacy `ledger.v1.sqlite` is neither read nor migrated (`owlgate doctor` informs users they may delete it).
 - Replace v0 commands with the v1 surface (`init`, `doctor`, `review [--skip]`, `oracle plan|decide|arbitrate`, `dispute`, `policy test`, `why`, `status`, `report`, `presence`, `pause`, `resume`, `check-push`, `config`, `version`). Removed commands exit with an unknown-command error naming their v1 replacement.
 
-## 废止与保留的不变量（`docs/invariants.md`）
+## Disposition of the invariants in `docs/invariants.md`
 
-为保证阶段 1–6 期间既有 `npm run check:invariants` 门禁持续为绿，`docs/invariants.md` 与 `tests/invariants/` 的实际删改将在阶段 7 随旧模块清理同步完成。下表逐条登记 v1 对 `INV-01`–`INV-22` 的最终处置：
+To keep `npm run check:invariants` passing through stages 1–6, the migration scheduled edits and deletions in `docs/invariants.md` and `tests/invariants/` with legacy module removal in stage 7. This table records the original v1 decision for each invariant.
 
-| ID | 阶段 7 处置 | 理由 |
+| ID | Stage 7 decision | Rationale |
 |---|---|---|
-| `INV-01` | **v1 已废止** | v1 取消 HMAC 证明与 `owlgate/attest` 标签签发，改用平台 `owlgate/review` 提交状态（§4、§10.3）。 |
-| `INV-02` | **保留** | 命中 `policy/l2-rules.yaml` 的改动仍由 `kernel/risk.ts` 确定性判定 L2，策略引擎输出 `action: human`，永不自动决策（§2、§7.1）。 |
-| `INV-03` | **保留** | `kernel/risk.ts` 禁止模型输出调低确定性 L2 分级。 |
-| `INV-04` | **v1 已废止** | v1 删除 `WAIVE_AND_MERGE` 与独立 `arbitrator` 角色；Oracle 仲裁改用逐条 `upheld`/`overruled` 裁决（§9.3）。 |
-| `INV-05` | **v1 已废止** | v1 取消四元组结算模型，改用事后核验 `HEAD === head_sha` 且 `git status --porcelain` 为空（§8.1 第 7 步）。 |
-| `INV-06` | **v1 已废止** | v1 删除 `settle.ts` 并发租约结算；防重复派活由重试 UUID（`sha256(case_id + round)`）与 `rounds` 主键保证。 |
-| `INV-07` | **保留（双层防递归）** | 保留 `OWLGATE_ACTIVE=1` 防御检查，并结合 `rounds.terminal_handle`（附超时边界）拦截审查员/Oracle 在其派活终端内再次发起 `review`、`oracle` 派活或 `config set\|unset\|promote` 变更。 |
-| `INV-08` | **v1 已废止** | v1 新建 `owlgate.v1.sqlite`，不读取也不迁移旧 `ledger.v1.sqlite`（§13）。 |
-| `INV-09` | **v1 已废止** | v1 无证明标签与 HMAC-SHA256 `mac` 校验（§4）。 |
-| `INV-10` | **v1 已废止** | v1 不再采用 `events`/`runs` 事件溯源表，直接持久化 `cases`/`rounds`/`findings`/`settings`（§13）。 |
-| `INV-11` | **v1 已废止** | v1 取消 `server`/`receive`/`detect` 三级防线探测（§4）。 |
-| `INV-12` | **v1 已废止** | v1 不接管 PR 合并操作，也取消 `strict-guard` 预设（§4）。 |
-| `INV-13` | **v1 已废止** | v1 取消服务端 `pre-receive` 证明校验钩子，改用平台必需状态检查（§4、§10.3）。 |
-| `INV-14` | **v1 已废止** | v1 不签发证明，且 `reviewer_family: prefer_cross` 在无跨家族模型时允许降级同家族并注明；Reviewer 仍由 Orca 在独立调度会话中运行（§7.2）。 |
-| `INV-15` | **v1 已废止** | v1 删除 `preflight.ts` 与 `WorktreePool` 双副本复现，改由 Reviewer 在自身会话中按 `repro` 执行验证（§14）。 |
-| `INV-16` | **v1 已废止** | v1 无基于 `patch-id --stable` 的证明复用机制（§4）。 |
-| `INV-17` | **v1 已废止** | v1 不执行合并，合入由代码平台完成（§4）。 |
-| `INV-18` | **保留（适配 v1）** | `kernel/risk.ts` 适配 `.owlgate/policy.yaml` 与 `policy/l2-rules.yaml` 变更检测，放宽门禁的配置改动仍判为 L2。 |
-| `INV-19` | **v1 已废止** | v1 不做 `HOME` 隔离与环境变量白名单，也不存在证明签名密钥（§3、§4）。 |
-| `INV-20` | **v1 调整（或废止）** | 取消人工证明签发；其审计约束由 `owlgate review --skip --reason <text>`（必填 `--reason`）承接（§8.1 第 0 步）。 |
-| `INV-21` | **v1 已废止** | v1 取消 `receive`/`detect` 防线与主干证明认定规则（§4）。 |
-| `INV-22` | **v1 已废止** | v1 内核不再向工作树物化 `repro.files`；工作区篡改由事后核验（退出码 5）兜底（§8.1 第 7 步）。 |
+| `INV-01` | **Retired in v1** | Platform `owlgate/review` commit status replaces HMAC attestations and `owlgate/attest` tags. (§4, §10.3) |
+| `INV-02` | **Retained** | `kernel/risk.ts` deterministically rates matches in `policy/l2-rules.yaml` as L2. Policy returns `action: human` and never decides automatically. (§2, §7.1) |
+| `INV-03` | **Retained** | Models cannot lower the deterministic L2 rating from `kernel/risk.ts`. |
+| `INV-04` | **Retired in v1** | Oracle rules `upheld` or `overruled` on each item. This replaces `WAIVE_AND_MERGE` and the separate `arbitrator` role. (§9.3) |
+| `INV-05` | **Retired in v1** | Post-run checks require `HEAD === head_sha` and empty `git status --porcelain` output. They replace four-tuple settlement. (§8.1 step 7) |
+| `INV-06` | **Retired in v1** | The retry UUID (`sha256(case_id + round)`) and `rounds` primary key prevent duplicate dispatch after removal of lease settlement in `settle.ts`. |
+| `INV-07` | **Retained with two recursion guards** | `OWLGATE_ACTIVE=1` and a time-limited check of `rounds.terminal_handle` prevent an assigned Reviewer or Oracle terminal from starting `review` or `oracle` or writing configuration with `config set\|unset\|promote`. |
+| `INV-08` | **Retired in v1** | OwlGate creates `owlgate.v1.sqlite` without reading or migrating `ledger.v1.sqlite`. (§13) |
+| `INV-09` | **Retired in v1** | OwlGate no longer issues attestation tags or checks the HMAC-SHA256 `mac`. (§4) |
+| `INV-10` | **Retired in v1** | OwlGate persists `cases`, `rounds`, `findings` and `settings` directly and retires the event-sourced `events` and `runs` tables. (§13) |
+| `INV-11` | **Retired in v1** | OwlGate removes three-level `server`, `receive` and `detect` probing. (§4) |
+| `INV-12` | **Retired in v1** | The code host owns PR merges. OwlGate drops the `strict-guard` preset. (§4) |
+| `INV-13` | **Retired in v1** | A required platform `owlgate/review` status check replaces the server-side `pre-receive` attestation hook. (§4, §10.3) |
+| `INV-14` | **Retired in v1** | OwlGate issues no attestations. With `reviewer_family: prefer_cross` it identifies a same-family fallback when no other family is available. Orca still dispatches the Reviewer independently. (§7.2) |
+| `INV-15` | **Retired in v1** | The Reviewer runs `repro` in its own session after removal of `preflight.ts` and dual-copy reproduction in `WorktreePool`. (§14) |
+| `INV-16` | **Retired in v1** | There is no attestation reuse based on `patch-id --stable`. (§4) |
+| `INV-17` | **Retired in v1** | The code host performs merges. (§4) |
+| `INV-18` | **Retained and adapted** | `kernel/risk.ts` classifies policy changes that weaken the gate as L2, including edits to `.owlgate/policy.yaml` and `policy/l2-rules.yaml`. They never qualify for automatic decisions. |
+| `INV-19` | **Retired in v1** | OwlGate removes worker `HOME` isolation and the environment allowlist. There is no local signing key. (§3, §4) |
+| `INV-20` | **Adjusted or retired** | Manual attestations are retired. `owlgate review --skip --reason <text>` retains the audit requirement with a mandatory reason. (§8.1 step 0) |
+| `INV-21` | **Retired in v1** | OwlGate removes `receive` and `detect` defenses and mainline attestation recognition. (§4) |
+| `INV-22` | **Retired in v1** | The kernel stops materializing `repro.files` in the worktree. Post-run checks catch tampering (exit 5). (§8.1 step 7) |
 
-## 阶段 0 验证记录
+## Stage 0 verification
 
-2026-12-07 在 Orca 1.4.292 的无头环境中完成首轮验证。保留影响设计的结论，省略机器路径、会话标识和原始回执。
+The first headless run used Orca 1.4.292 on 2026-12-07. These design findings omit machine paths, session identifiers and raw receipts.
 
-| 场景 | 当时的验证结论 |
+| Scenario | Observed behavior |
 | --- | --- |
-| S1、S2、S4 | 通过。可以派发任务、收取结论并在原终端延续会话。关闭终端后仍能读取完成状态。 |
-| S3 | 缺少调用方身份时无法派发。项目后续增加了对 Orca 聊天会话的支持。 |
-| S5、S6 | 终端标识和会话标识用途不同。无头环境无法验证桌面插件的恢复会话与切换焦点操作。 |
-| S7 | 问题通过协调会话传递。协调方可以回复并唤醒等待中的任务。 |
+| S1, S2, S4 | Dispatch, result collection and continuation in the same terminal worked. Completion remained readable after the terminal closed. |
+| S3 | Dispatch failed without caller identity. Support for Orca chat sessions came later. |
+| S5, S6 | Terminal and session identifiers serve different purposes. The headless run could not verify desktop resume or focus. |
+| S7 | Questions reached the coordinator, which could reply and wake the waiting task. |
 
-### 实施阶段关键约束（来自阶段 0 实测）
+### Original implementation constraints from stage 0
 
-1. **Reviewer 复审保活**：`worker-start` 默认在 `worker_done` 后约 2 分钟自动释放终端；阶段 3 `owlgate review` 必须带 `--keep-open` 启动（`BLOCK` 时保留供复审 `--terminal` 复用，`PASS` 时显式执行 `orca terminal close --terminal <handle> --tab`）。复用 `--terminal` 时不传 `--model`、`--effort` 和 `--worktree`。
-2. **`orca agent models` 必须传 `--agent <id>`**：不带 `--agent` 会返回 `invalid_argument: Missing required --agent`。
-3. **S7 问答路由**：轮询 `worker-read`/`worker-show` 时检测 `attention` 含 `"input"`，读取 `orca orchestration inbox --terminal run:<runId> --full --json` 取出 `type:"question"`，自动处理或转人后用 `orca orchestration reply --id <msgId> --body <answer> --run <runId> --from <callerHandle>` 回传。
+1. **Reviewer lifetime.** By default `worker-start` released the terminal about two minutes after `worker_done`. Stage 3 required `owlgate review` to start with `--keep-open`, retain the terminal on `BLOCK` for reuse via `--terminal`, and run `orca terminal close --terminal <handle> --tab` on `PASS`. Reuse omitted `--model`, `--effort` and `--worktree`.
+2. **Model selection.** Omitting `--agent <id>` from `orca agent models` returned `invalid_argument: Missing required --agent`.
+3. **S7 question routing.** When polling `worker-read` or `worker-show`, look for `"input"` in `attention`. Read `orca orchestration inbox --terminal run:<runId> --full --json` for `type:"question"`. After automatic or human handling, send `orca orchestration reply --id <msgId> --body <answer> --run <runId> --from <callerHandle>`.
 
 ## Consequences
 
-- `owlgate` 发布 `1.0.0` 破坏性大版本（单一 `major` changeset），在单一分支 `feat/v1-oracle-reviewer` 上按阶段 1–7 顺序交付。
-- `src/ports/` 成为内核与适配器之间的唯一端口边界，所有 `orca` CLI 调用收口在 `src/adapters/orca-cli/`。
-- S5/S6 中依赖桌面 Orca `PluginService` 的交互能力（`agent.resume`、`terminal.focus`、面板截图）在阶段 6 桌面 Orca 环境完成最终实测验收。
+- Ship `owlgate` 1.0.0 as a breaking release with one `major` changeset, delivering stages 1–7 sequentially on `feat/v1-oracle-reviewer`.
+- Use `src/ports/` as the sole kernel-to-adapter boundary. Route all `orca` CLI calls through `src/adapters/orca-cli/`.
+- Complete S5/S6 acceptance for desktop Orca `PluginService` interactions (`agent.resume`, `terminal.focus` and panel screenshots) on desktop Orca in stage 6.
 
 ### Amendment — reviewer terminal lifetime
 

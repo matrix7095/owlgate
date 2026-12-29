@@ -1,39 +1,24 @@
-import { fontFor, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./owl.mjs";
+import { FONT, backdrop, card, esc, glow, INK, MONO, owlMark, text } from "./owl.mjs";
 
 const COPY = {
-  en: {
-    eyebrow: "PLAN REVIEW", title: "Five answers to a plan",
-    subtitle: "The agent submits a short plan before it writes code.",
-    plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
-    rows: [
-      { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it lists." },
-      { tag: "REVISE", exit: "exit 1", head: "Revise the plan first", body: "Each issue cites its evidence." },
-      { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing", body: "Gives the reason and when to reconsider." },
-      { tag: "ASK_OWNER", exit: "exit 3", head: "Your decision", body: "Numbered options and a recommendation." },
-      { tag: "CONFIRM", exit: "exit 3", head: "Approved, waiting for you", body: "Only if you asked to see plans first." },
-    ],
-    footer: "Approval covers the plan only. The commit gets its own review.",
-  },
-  "zh-CN": {
-    eyebrow: "方案审核", title: "方案审核的五种答复",
-    subtitle: "Agent 写代码之前，先提交一份简短方案。",
-    plan: "方案", planLines: ["缓存键加上", "主机和项目路径"], oracle: "Oracle",
-    rows: [
-      { tag: "APPROVE", exit: "退出码 0", head: "可以实现", body: "实现时留意列出的风险。" },
-      { tag: "REVISE", exit: "退出码 1", head: "先修改方案", body: "每个问题都注明依据。" },
-      { tag: "NO_CHANGE", exit: "退出码 1", head: "不值得做", body: "写明理由，以及重新考虑的条件。" },
-      { tag: "ASK_OWNER", exit: "退出码 3", head: "需要你决定", body: "附编号选项和推荐做法。" },
-      { tag: "CONFIRM", exit: "退出码 3", head: "已通过，等你确认", body: "仅在你要求先看方案时出现。" },
-    ],
-    footer: "批准只针对方案，代码提交后还会单独审查。",
-  },
+  eyebrow: "PLAN REVIEW", title: "Five answers to a plan",
+  subtitle: "The agent submits a short plan before it writes code.",
+  plan: "Plan", planLines: ["Key the cache by host", "and project path"], oracle: "Oracle",
+  rows: [
+    { tag: "APPROVE", exit: "exit 0", head: "Go ahead", body: "Watch the risks it lists." },
+    { tag: "REVISE", exit: "exit 1", head: "Revise the plan first", body: "Each issue cites its evidence." },
+    { tag: "NO_CHANGE", exit: "exit 1", head: "Not worth doing", body: "Gives the reason and when to reconsider." },
+    { tag: "ASK_OWNER", exit: "exit 3", head: "Your decision", body: "Numbered options and a recommendation." },
+    { tag: "CONFIRM", exit: "exit 3", head: "Approved, waiting for you", body: "Only if you asked to see plans first." },
+  ],
+  footer: "Approval covers the plan only. The commit gets its own review.",
 };
 
 const TONES = ["#4ADE80", "#F59E0B", "#94A3B8", "#A78BFA", "#E8A33A"];
 
-export function planResultsSvg(lang = "en") {
-  const T = (x, y, str, o = {}) => text(x, y, str, { family: fontFor(lang), ...o });
-  const c = COPY[lang], W = 1600, H = 900;
+export function planResultsSvg() {
+  const T = (x, y, str, o = {}) => text(x, y, str, { family: FONT, ...o });
+  const c = COPY, W = 1600, H = 900;
   const planX = 96, planY = 368, planW = 300, planH = 176, gateCX = 572, gateCY = 456;
   const rowX = 792, rowW = 712, rowH = 108, rowGap = 16, rowY0 = 206, tagW = 188;
   const rows = c.rows.map((r, i) => {
@@ -51,7 +36,7 @@ export function planResultsSvg(lang = "en") {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   ${backdrop(W, H, 0.36, 0.48)}
-  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: lang === "en" ? 3 : 2 })}
+  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: 3 })}
   ${T(94, 160, c.title, { size: 56, weight: 800, fill: INK.title })}
   ${T(97, 204, c.subtitle, { size: 23 })}
 

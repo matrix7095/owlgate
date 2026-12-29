@@ -1,7 +1,5 @@
 # Using OwlGate
 
-[简体中文](./usage.zh-CN.md)
-
 The [README](../../README.md) is the overview. This guide has the details: installation and setup, requesting an improvement, daily use and the full CLI reference. If you are an agent, read [How agents work with OwlGate](./agent-workflow.md) instead.
 
 ## Quick Start
@@ -191,7 +189,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
-| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or pipe from `policy test --json`) |
+| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or use `owlgate policy test --json \| owlgate why`) |
 | `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |

@@ -35,7 +35,7 @@ OwlGate ships four static prompt templates (`prompts/reviewer.md`, `prompts/orac
 
 4. **Observability & Bilingual Plugin UI**:
    - SQLite `findings` gains an additive `rubric_id TEXT` column (`ensureColumn`), surfaced in `owlgate report` as per-rubric `overruled` effective false-positive rates.
-   - Orca plugin panel renders a single `Rubrics / 准则` collapsible section (`messages/en.json` + `messages/zh-CN.json`, `R-19`) grouped by `Reviewer`, `Oracle`, and `Custom`, with local-only degradation for file/template operations on paired remote hosts and `INV-07` guards on template writes.
+   - Orca plugin panel renders a single `Rubrics` collapsible section (`messages/en.json` + `messages/zh-CN.json`, `R-19`) grouped by `Reviewer`, `Oracle`, and `Custom`, with local-only degradation for file/template operations on paired remote hosts and `INV-07` guards on template writes.
 
 ## Consequences
 

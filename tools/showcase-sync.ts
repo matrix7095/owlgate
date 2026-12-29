@@ -9,7 +9,6 @@ const ROOT = resolve(import.meta.dirname, "..");
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const WATERMARK_RE = /<!--\s*owlgate:showcase-synced\s+([^\s]+)\s*-->/;
 const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
-const ALLOWED_EN_CJK_LINE = "> [中文文档](./README.zh-CN.md)";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const EXPECTED_COVER_WIDTH = 1600;
 const EXPECTED_COVER_HEIGHT = 1000;
@@ -62,10 +61,10 @@ export interface DocsConsistencyInput {
   >;
   readonly getCommandKnownFlags?: (command: string, subcommand?: string) => readonly string[];
   readonly readmeEn: string;
-  readonly readmeZh: string;
-  /** docs/guide/usage(.zh-CN).md: the README is a short landing page and links here for the rest. */
+  /** docs/guide/usage.md: the README is a short landing page and links here for the rest. */
   readonly usageEn?: string;
-  readonly usageZh?: string;
+  readonly workflow?: string;
+  readonly legacyLinks?: Readonly<Record<string, string>>;
   readonly skillDoc?: string;
   readonly skillTopics?: Readonly<Record<string, string>>;
   readonly manifest: {
@@ -281,31 +280,25 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     errors.push("CLI_COMMANDS registry is empty.");
   }
 
-  // Each README and its usage guide together must document every command.
-  for (const [label, content] of [
-    [input.usageEn === undefined ? "README.md" : "README.md + docs/guide/usage.md", input.readmeEn + "\n" + (input.usageEn ?? "")],
-    [input.usageZh === undefined ? "README.zh-CN.md" : "README.zh-CN.md + docs/guide/usage.zh-CN.md", input.readmeZh + "\n" + (input.usageZh ?? "")],
-  ] as const) {
-    for (const cmd of input.cliCommands) {
-      const documentedRe = new RegExp("`owlgate\\s+" + escapeRegExp(cmd) + "(?:\\s|`)", "m");
-      if (!documentedRe.test(content)) {
-        errors.push(`${label} does not document CLI command \`owlgate ${cmd}\`.`);
-      }
+  const label = input.usageEn === undefined ? "README.md" : "README.md + docs/guide/usage.md";
+  const content = input.readmeEn + "\n" + (input.usageEn ?? "");
+  for (const cmd of input.cliCommands) {
+    const documentedRe = new RegExp("`owlgate\\s+" + escapeRegExp(cmd) + "(?:\\s|`)", "m");
+    if (!documentedRe.test(content)) {
+      errors.push(`${label} does not document CLI command \`owlgate ${cmd}\`.`);
     }
+  }
 
-    for (const invoked of extractInvokedCliCommands(content)) {
-      if (!commandSet.has(invoked)) {
-        errors.push(`${label} code block invokes unknown command \`owlgate ${invoked}\`.`);
-      }
+  for (const invoked of extractInvokedCliCommands(content)) {
+    if (!commandSet.has(invoked)) {
+      errors.push(`${label} code block invokes unknown command \`owlgate ${invoked}\`.`);
     }
   }
 
   if (input.getCommandKnownFlags) {
     const flagDocs: Array<readonly [string, string, boolean]> = [
       ["README.md", input.readmeEn, false],
-      ["README.zh-CN.md", input.readmeZh, false],
       ...(input.usageEn !== undefined ? [["docs/guide/usage.md", input.usageEn, false] as const] : []),
-      ...(input.usageZh !== undefined ? [["docs/guide/usage.zh-CN.md", input.usageZh, false] as const] : []),
       ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
       ...Object.entries(input.skillTopics ?? {}).map(([name, text]) => [`skills/owlgate/references/${name}`, text, true] as const),
     ];
@@ -337,28 +330,24 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     // The README shows one real improvement round; the other walkthroughs and views may live in the usage guide.
     // Guide links (../media/, ../../skills/) are read as repository paths.
     const fromGuide = (text: string) => text.replaceAll("](../media/", "](./docs/media/").replaceAll("](../../", "](./");
-    for (const [name, text, guide, suffix] of [
-      ["README.md", input.readmeEn, input.usageEn, ""],
-      ["README.zh-CN.md", input.readmeZh, input.usageZh, "-zh"],
-    ] as const) {
-      const proseOf = (t: string) => t.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm, "");
-      const imagesIn = (t: string) => new Set(Array.from(proseOf(t).matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
-        .filter((match) => match[1]?.trim()).map((match) => match[2]));
-      const readmeImages = imagesIn(text);
-      const anyImages = new Set([...readmeImages, ...(guide !== undefined ? imagesIn(fromGuide(guide)) : [])]);
-      const either = guide === undefined ? name : `${name} or its usage guide`;
-      const demos = [[`improve${suffix}.gif`, readmeImages, name],
-        ...[`review${suffix}.gif`, `delegation${suffix}.gif`, `host${suffix}.png`, `model-routing${suffix}.png`]
-          .map((demo) => [demo, anyImages, either] as const)] as const;
-      for (const [demo, images, where] of demos) {
-        const path = `docs/media/${demo}`;
-        if (!images.has(path)) errors.push(`${where} needs a localized demo with alt text: ${path}`);
-        if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
-      }
-      for (const [label, t] of [[name, text], ...(guide !== undefined ? [[name.replace("README", "usage guide of README"), fromGuide(guide)]] : [])] as const) {
-        for (const match of proseOf(t).matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
-          if (!input.guides.files.has(match[1]!)) errors.push(`${label} links to a missing example: ${match[1]}`);
-        }
+    const name = "README.md", text = input.readmeEn, guide = input.usageEn;
+    const proseOf = (t: string) => t.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm, "");
+    const imagesIn = (t: string) => new Set(Array.from(proseOf(t).matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
+      .filter((match) => match[1]?.trim()).map((match) => match[2]));
+    const readmeImages = imagesIn(text);
+    const anyImages = new Set([...readmeImages, ...(guide !== undefined ? imagesIn(fromGuide(guide)) : [])]);
+    const either = guide === undefined ? name : `${name} or its usage guide`;
+    const demos = [["improve.gif", readmeImages, name],
+      ...["review.gif", "delegation.gif", "host.png", "model-routing.png"]
+        .map((demo) => [demo, anyImages, either] as const)] as const;
+    for (const [demo, images, where] of demos) {
+      const path = `docs/media/${demo}`;
+      if (!images.has(path)) errors.push(`${where} needs a demo with alt text: ${path}`);
+      if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
+    }
+    for (const [label, t] of [[name, text], ...(guide !== undefined ? [[name.replace("README", "usage guide of README"), fromGuide(guide)]] : [])] as const) {
+      for (const match of proseOf(t).matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
+        if (!input.guides.files.has(match[1]!)) errors.push(`${label} links to a missing example: ${match[1]}`);
       }
     }
     for (const [label, content] of [
@@ -393,11 +382,22 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     errors.push(`README.md showcase watermark "${syncedVersion}" is not valid SemVer.`);
   }
 
-  for (const [index, rawLine] of input.readmeEn.split(/\r?\n/).entries()) {
-    if (rawLine.trim() === ALLOWED_EN_CJK_LINE) continue;
-    if (CJK_RE.test(rawLine)) {
-      errors.push(`README.md:${index + 1} contains unexpected CJK text outside the Chinese README link.`);
+  const documents = {
+    "README.md": input.readmeEn,
+    "docs/guide/usage.md": input.usageEn,
+    "docs/guide/agent-workflow.md": input.workflow,
+    "skills/owlgate/SKILL.md": input.skillDoc,
+    ...input.skillTopics, ...input.legacyLinks,
+  };
+  for (const [name, text] of Object.entries(documents)) {
+    if (text === undefined) continue;
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      if (CJK_RE.test(line)) errors.push(`${name}:${index + 1} contains unexpected CJK text.`);
     }
+  }
+  for (const [name, text] of Object.entries(input.legacyLinks ?? {})) {
+    const target = name.split("/").at(-1)!.replace(".zh-CN.md", ".md");
+    if (!text.includes(`](./${target})`)) errors.push(`${name} must link to ${target}.`);
   }
 
   if (typeof input.manifest.description !== "string" || input.manifest.description.trim().length === 0) {
@@ -495,10 +495,8 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
   const specMod = await loadCliCommandSpecModule(repoDir);
   const cliCommands = Object.keys(specMod.CLI_COMMAND_SPECS);
   const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
-  const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
   const usagePath = (name: string) => join(repoDir, "docs/guide", name);
   const usageEn = existsSync(usagePath("usage.md")) ? readFileSync(usagePath("usage.md"), "utf8") : undefined;
-  const usageZh = existsSync(usagePath("usage.zh-CN.md")) ? readFileSync(usagePath("usage.zh-CN.md"), "utf8") : undefined;
   const topics = join(repoDir, "skills/owlgate/references");
   const skillPath = join(repoDir, "skills/owlgate/SKILL.md");
   const skillDoc = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
@@ -521,9 +519,12 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
     cliCommands,
     commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags,
     readmeEn,
-    readmeZh,
+    ...(existsSync(usagePath("agent-workflow.md")) ? { workflow: readFileSync(usagePath("agent-workflow.md"), "utf8") } : {}),
+    legacyLinks: Object.fromEntries(["README.zh-CN.md", "docs/guide/usage.zh-CN.md", "docs/guide/agent-workflow.zh-CN.md"].map((name) => {
+      const path = join(repoDir, name);
+      return [name, existsSync(path) ? readFileSync(path, "utf8") : ""];
+    })),
     ...(usageEn !== undefined ? { usageEn } : {}),
-    ...(usageZh !== undefined ? { usageZh } : {}),
     ...(skillDoc !== undefined ? { skillDoc } : {}),
     skillTopics: Object.fromEntries((existsSync(topics) ? readdirSync(topics) : []).filter((name) => name.endsWith(".md")).map((name) => [name, readFileSync(join(topics, name), "utf8")])),
     manifest,

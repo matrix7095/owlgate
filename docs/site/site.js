@@ -1,9 +1,8 @@
 const root = document.documentElement;
-const zh = root.lang === 'zh-CN';
 const theme = document.querySelector('#theme');
 function setTheme(dark) {
   root.dataset.theme = dark ? 'dark' : 'light';
-  theme.textContent = dark ? (zh ? '浅色' : 'Light') : (zh ? '深色' : 'Dark');
+  theme.textContent = dark ? 'Light' : 'Dark';
 }
 let preference;
 try { preference = localStorage.getItem('theme'); } catch {}
@@ -14,14 +13,14 @@ theme.onclick = () => {
 };
 for (const code of document.querySelectorAll('pre > code')) {
   const button = document.createElement('button');
-  const label = zh ? '复制' : 'Copy';
+  const label = 'Copy';
   button.textContent = label;
   button.onclick = async () => {
     try {
       await navigator.clipboard.writeText(code.textContent);
-      button.textContent = zh ? '已复制' : 'Copied';
+      button.textContent = 'Copied';
     } catch {
-      button.textContent = zh ? '请手动复制' : 'Select and copy manually';
+      button.textContent = 'Select and copy manually';
     }
     setTimeout(() => button.textContent = label, 2500);
   };

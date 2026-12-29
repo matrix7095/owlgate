@@ -1,30 +1,17 @@
-import { fontFor, backdrop, card, INK, MONO, owlMark, text } from "./owl.mjs";
+import { FONT, backdrop, card, INK, MONO, owlMark, text } from "./owl.mjs";
 
 // One branch, four runs of `owlgate review`. Bars are files: lit ones are read, dim ones are not.
 // `kind` is the value of data.scope.kind in the JSON result.
 const COPY = {
-  en: {
-    eyebrow: "CODE REVIEW", title: "Each review reads only what it needs",
-    subtitle: "OwlGate picks the range from the last result on the branch.",
-    steps: [
-      { kind: "full", head: "First review", body: ["Every change since", "the base commit."], verdict: "BLOCK" },
-      { kind: "re_review", head: "After the fix", body: ["The old blockers and", "the commits that fix them."], verdict: "PASS" },
-      { kind: "incremental", head: "New work after PASS", body: ["Only what changed", "since that PASS."], verdict: "PASS" },
-      { kind: "already_passed", head: "Same commit again", body: ["Nothing left to read.", "No new review starts."], verdict: "PASS" },
-    ],
-    read: "read", skipped: "not read again", blocker: "blocker",
-  },
-  "zh-CN": {
-    eyebrow: "代码审查", title: "每次审查，只看该看的部分",
-    subtitle: "看多少，由这个分支上一次的审查结果决定。",
-    steps: [
-      { kind: "full", head: "第一次审查", body: ["从基线算起的", "全部改动。"], verdict: "BLOCK" },
-      { kind: "re_review", head: "修完再审", body: ["之前的阻塞项，", "和修复它们的提交。"], verdict: "PASS" },
-      { kind: "incremental", head: "通过后又有新改动", body: ["只看上次通过之后", "新增的部分。"], verdict: "PASS" },
-      { kind: "already_passed", head: "同一笔提交再运行", body: ["没有要看的内容，", "不会开新的审查。"], verdict: "PASS" },
-    ],
-    read: "这次要看", skipped: "不用再看", blocker: "阻塞项",
-  },
+  eyebrow: "CODE REVIEW", title: "Each review reads only what it needs",
+  subtitle: "OwlGate picks the range from the last result on the branch.",
+  steps: [
+    { kind: "full", head: "First review", body: ["Every change since", "the base commit."], verdict: "BLOCK" },
+    { kind: "re_review", head: "After the fix", body: ["The old blockers and", "the commits that fix them."], verdict: "PASS" },
+    { kind: "incremental", head: "New work after PASS", body: ["Only what changed", "since that PASS."], verdict: "PASS" },
+    { kind: "already_passed", head: "Same commit again", body: ["Nothing left to read.", "No new review starts."], verdict: "PASS" },
+  ],
+  read: "read", skipped: "not read again", blocker: "blocker",
 };
 
 const GREEN = "#4ADE80", RED = "#F87171", DIM = "#2C3545";
@@ -46,9 +33,9 @@ function files(x, y, w, rows) {
     ${rows.trim().replaceAll(".", "") ? "" : check(x + w / 2, y + 99, 38)}`;
 }
 
-export function reviewScopeSvg(lang = "en") {
-  const T = (x, y, str, o = {}) => text(x, y, str, { family: fontFor(lang), ...o });
-  const c = COPY[lang], W = 1600, H = 900;
+export function reviewScopeSvg() {
+  const T = (x, y, str, o = {}) => text(x, y, str, { family: FONT, ...o });
+  const c = COPY, W = 1600, H = 900;
   const x0 = 96, cardW = 334, gap = 24, cardY = 300, cardH = 448, lineY = 262;
   const center = (i) => x0 + i * (cardW + gap) + cardW / 2;
   const tone = (verdict) => (verdict === "BLOCK" ? RED : GREEN);
@@ -72,7 +59,7 @@ export function reviewScopeSvg(lang = "en") {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   ${backdrop(W, H, 0.5, 0.5)}
-  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: lang === "en" ? 3 : 2 })}
+  ${T(96, 98, c.eyebrow, { size: 21, weight: 700, fill: INK.amber, spacing: 3 })}
   ${T(94, 160, c.title, { size: 54, weight: 800, fill: INK.title })}
   ${T(97, 204, c.subtitle, { size: 23 })}
   ${owlMark(1392, 66, 112)}

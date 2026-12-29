@@ -42,12 +42,12 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     flags: [FROM, TIMEOUT, REPO_ROOT],
     subcommands: [
       {
-        name: "plan", summary: "Run bounded assistive Oracle review on a design plan before coding",
+        name: "plan", summary: "Review a plan before coding. State the requested outcome, what must keep working, and the smallest check that verifies the outcome.",
         usage: "owlgate oracle plan <file> [--note <rationale>] [--force] [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", examples: ["owlgate oracle plan /tmp/plan.md", 'owlgate oracle plan /tmp/plan.md --note "Accepted sync read"'],
         flags: [option("note", "<rationale>", "Explain accepted trade-offs when re-running after REVISE"), FORCE],
       },
       {
-        name: "decide", summary: "Delegate a reversible L1 architectural choice while presence is resting",
+        name: "decide", summary: "Delegate a reversible L1 choice only if you have authorization and the effective presence is resting. Compare options against the same outcome. Include evidence and rollback steps for each.",
         usage: "owlgate oracle decide <options-file> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", examples: ["owlgate oracle decide /tmp/options.yaml"],
       },
       {

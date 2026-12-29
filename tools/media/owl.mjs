@@ -6,13 +6,7 @@ import { fileURLToPath } from "node:url";
 // Palette follows assets/icon.svg: charcoal #12161E and amber #E8A33A.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-export const CJK_FAMILIES = ["Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC"];
-// run.mjs swaps this list for the first family that is installed: resvg reads only the first name of a list.
-export const CJK = CJK_FAMILIES.map((name) => `'${name}'`).join(", ");
-export const FONT = `Inter, ${CJK}, sans-serif`;
-// Chinese images lead with the CJK family so its bold face is chosen for headings.
-export const FONT_ZH = `${CJK}, Inter, sans-serif`;
-export const fontFor = (lang) => (lang === "en" ? FONT : FONT_ZH);
+export const FONT = "Inter, sans-serif";
 export const MONO = "'DejaVu Sans Mono', monospace";
 export const INK = { title: "#F6F7FA", body: "#B4BDCB", muted: "#7F8A9C", amber: "#E8A33A", amberSoft: "#F8CF84" };
 

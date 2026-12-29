@@ -41,7 +41,7 @@ Merge rules: `version` stays `1`; `enforce` and `review.*` (`arbitrate_after`, `
 - `review.reviewer_family` remains a read alias for `cross_family.reviewer` (`cross_family.reviewer` wins + warning in `config show` if both set). CLI writes normalize to `cross_family.reviewer` and delete `review.reviewer_family`.
 - `RoleCandidate.enabled?: boolean` (default `true`): `pickModel` skips `enabled: false`, including when pinned by `then.model` (returning `no_model` naming the disabled pin).
 - **Options-based Oracle API**: `pickModel` supports `string | readonly string[] | null` family exclusions; `pickOracleModel(policy, available, options?)` and `decideArbitration(policy, available, reason, options?)` take `{ authorFamily?, avoidFamily?, overrideEffort? }` (eliminating positional string confusion).
-- **Author/reviewer family sources (no SQLite schema change)**: Shared `resolveAuthor(ctx)` exported from `src/apps/cli/commands/review-helpers.ts` for `oracle plan|decide` and standalone `arbitrate`; in-loop arbitration passes `authorFamily` from `review-cmd.ts`; `avoidFamily` reads the latest review round's `family` from `owlgate.v1.sqlite`. Oracle outputs include `crossFamily` and mark `已用同家族` on same-family fallback.
+- **Author/reviewer family sources (no SQLite schema change)**: Shared `resolveAuthor(ctx)` exported from `src/apps/cli/commands/review-helpers.ts` for `oracle plan|decide` and standalone `arbitrate`; in-loop arbitration passes `authorFamily` from `review-cmd.ts`; `avoidFamily` reads the latest review round's `family` from `owlgate.v1.sqlite`. Oracle outputs include `crossFamily` and identify same-family fallback.
 
 ### 4. Shared Safe Writer, CLI Surface & Plugin Write Path
 

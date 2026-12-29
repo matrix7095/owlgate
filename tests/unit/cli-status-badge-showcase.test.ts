@@ -153,7 +153,7 @@ describe("badge-cmd fail-fast validation", () => {
 });
 
 describe("tools/showcase-sync spec-driven flag validation", () => {
-  it("validates real README.md, README.zh-CN.md, and skills/owlgate/SKILL.md against CLI_COMMAND_SPECS", () => {
+  it("validates real README.md, the usage guide, and skills/owlgate/SKILL.md against CLI_COMMAND_SPECS", () => {
     const root = process.cwd();
     const manifest = JSON.parse(readFileSync(join(root, "orca-plugin.json"), "utf8")) as {
       description?: unknown; icon?: unknown; cover?: { path?: unknown; alt?: unknown };
@@ -163,9 +163,7 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       commandSpecs: CLI_COMMAND_SPECS,
       getCommandKnownFlags,
       readmeEn: readFileSync(join(root, "README.md"), "utf8"),
-      readmeZh: readFileSync(join(root, "README.zh-CN.md"), "utf8"),
       usageEn: readFileSync(join(root, "docs/guide/usage.md"), "utf8"),
-      usageZh: readFileSync(join(root, "docs/guide/usage.zh-CN.md"), "utf8"),
       skillDoc: readFileSync(join(root, "skills/owlgate/SKILL.md"), "utf8"),
       manifest,
       iconPng: readFileSync(join(root, String(manifest.icon))),
@@ -204,7 +202,6 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
         "```",
         "<!-- owlgate:showcase-synced 4.1.0 -->",
       ].join("\n"),
-      readmeZh: "`owlgate report` `owlgate oracle` `owlgate presence`",
       skillDoc: [
         "```bash",
         "owlgate oracle decide opts.yaml --note wrong-sub",
@@ -244,6 +241,7 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       expect(chk.status).toBe(1);
       const chkJson = JSON.parse(chk.stdout) as { ok: boolean; errors: string[] };
       expect(chkJson.ok).toBe(false);
+      expect(chkJson.errors).toContain("README.zh-CN.md must link to README.md.");
       expect(chkJson.errors.some((e) => e.includes("owlgate extra-cmd"))).toBe(true);
       expect(chkJson.errors.some((e) => e.includes("target-only"))).toBe(false);
       const brief = spawnSync(process.execPath, [script, "--brief", "--repo", tmp], { encoding: "utf8" });

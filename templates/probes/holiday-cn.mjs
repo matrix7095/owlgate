@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * OwlGate example availability script: China statutory holidays & 调休 makeup workdays.
+ * OwlGate example availability script: China statutory holidays & makeup workdays.
  * Data source: https://github.com/NateScarlet/holiday-cn (cached annually in ~/.local/state/owlgate/cache/).
  *
  * Output protocol:
  * - Statutory off-day or weekend -> {"state":"resting","reason":"..."}
- * - Makeup workday (调休补班) or regular weekday -> {"state":"default","reason":"..."} (defers to OwlGate quiet_window)
+ * - Makeup workday or regular weekday -> {"state":"default","reason":"..."} (defers to OwlGate quiet_window)
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,12 +58,12 @@ try {
 
 if (entry) {
   if (entry.isOffDay === true) {
-    console.log(JSON.stringify({ state: "resting", reason: `法定放假：${entry.name || dateStr}` }));
+    console.log(JSON.stringify({ state: "resting", reason: `Statutory holiday on ${dateStr}.` }));
   } else {
-    console.log(JSON.stringify({ state: "default", reason: `调休补班：${entry.name || dateStr}（按默认托管时段）` }));
+    console.log(JSON.stringify({ state: "default", reason: `Makeup workday on ${dateStr}. Use the default schedule.` }));
   }
 } else if (isWeekend) {
-  console.log(JSON.stringify({ state: "resting", reason: `周末休息（${dateStr}）` }));
+  console.log(JSON.stringify({ state: "resting", reason: `Weekend on ${dateStr}. Delegation follows the weekend rule.` }));
 } else {
-  console.log(JSON.stringify({ state: "default", reason: `常规工作日（${dateStr}，按默认托管时段）` }));
+  console.log(JSON.stringify({ state: "default", reason: `Regular workday on ${dateStr}. Use the default schedule.` }));
 }

@@ -4,6 +4,8 @@ Read this when a change touches the panel, needs a changeset or has just merged.
 
 ## After a panel or UI change
 
+Check localized controls in both locales. For the same input, copied agent replies and probe code must remain in English and retain the original identifiers and option text.
+
 For desktop validation, pass `--host user@desktop`, set `OWLGATE_WIN_HOST` or store the target once with `git config --local owlgate.winHost user@desktop`. The script checks those sources in that order. Keep host addresses and credentials out of tracked files.
 
 Every panel view and component must follow `docs/design/panel-design-system.md`; check its acceptance list before you call the change done. Verify changes using the 3-tier UI pyramid so routine UI PRs stay fast while catching real pixel regressions:

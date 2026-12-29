@@ -11,7 +11,7 @@ Describe the task in terms of the input, the decision, the authorized next actio
 | CLI or shared results | Structured output, exit codes, help examples and a recovery action where available. Never require a caller to parse localized prose. | `pnpm run test:contract` and the affected command tests |
 | A policy or decision | Keep model judgment inside deterministic policy limits. Cover both an eligible choice and a refusal. | `pnpm run test:policy` and the relevant invariant |
 | Plugin behavior | Show the same outcome as the CLI. Make state changes explicit. Keep both locales aligned. | `pnpm run test:plugin` and the desktop checks in AGENTS.md |
-| Public examples or assets | Match the [identity guide](docs/design/identity.md) and the shipped behavior. Update both READMEs and the operator skill where applicable. | Stage referenced media and run `pnpm run docs:check` |
+| Public examples or assets | Match the [identity guide](docs/design/identity.md) and the shipped behavior. Update the English README, usage guide and the operator skill where applicable. | Stage referenced media and run `pnpm run docs:check` |
 
 Keep settings, databases and Git fixtures isolated in tests. Include evidence for the success path and the most consequential failure in the PR. Use the existing suites and run full verification before publishing.
 
@@ -64,7 +64,7 @@ pnpm run media                   # re-render the images in place (README images 
 pnpm run media:check             # render into .media-check/, compare with the committed images and screenshot the docs site
 ```
 
-Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Chinese text needs a CJK font with a bold face. The script uses the first one it finds of Noto Sans SC, PingFang SC, Microsoft YaHei, Noto Sans CJK SC and Source Han Sans SC, and stops when there is none. Add font folders with `OWLGATE_FONT_DIRS`.
+Open `.media-check/index.html`. Each image and site page shows before, after and a difference view where black means unchanged. Site screenshots are taken headless at 2x in light and dark themes from a local build, with the live Pages site as the baseline (`--site-baseline <url>` to change it, `--no-site` to skip). Add font folders with `OWLGATE_FONT_DIRS`.
 
 ## Panel shots
 

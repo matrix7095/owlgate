@@ -5,10 +5,10 @@ description: Operate OwlGate in Orca for setup, scope changes, plan or commit re
 
 # OwlGate
 
-Follow the project's instructions. For an operation, read only the relevant topic below. Check [operating principles](./principles.md) before dispatch.
+Follow the project's instructions. Write agent handoffs in English. Keep quoted evidence and owner answers verbatim. For an operation, read only the relevant topic below. Check [operating principles](./principles.md) before dispatch.
 
-- [Setup and scope](./references/setup.md) · [Guide](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#set-up-a-project) · [中文](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.zh-CN.md#接入一个项目)
-- [Plan review](./references/plan.md) · [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) · [中文](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.zh-CN.md#改进一个项目)
+- [Setup and scope](./references/setup.md) · [Guide](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#set-up-a-project)
+- [Plan review](./references/plan.md) · [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project)
 - [Commit review and disputes](./references/review.md)
 - [Delegated decisions](./references/delegation.md)
 - [Policy preview, diagnostics and exit codes](./references/troubleshooting.md)

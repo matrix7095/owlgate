@@ -177,7 +177,7 @@
 ### Minor Changes
 
 - 4d5769c: When Oracle needs your decision, the panel now shows the question itself: what to decide, why it is yours, every option with its trade-offs, which one Oracle recommends and what happens without an answer. "Copy answer" puts your choice on the clipboard, ready to paste into the original conversation. `owlgate why <case>` prints the same question. A paired host with an older CLI keeps the short pointer until it is updated.
-- 274ed3e: The panel uses one word for one thing. "Active" in the header is now "Ready", because it only means that the host answers. "Online" is now "Not delegated". Granting and revoking a "lease" is now starting and ending the delegation, and the drawer says how many small decisions the agents may settle, from your own setting. "Pause dispatch" is now "Pause reviews". In Chinese, 「机器」 and 「主机」 are both 「主机」.
+- 274ed3e: The panel uses one word for one thing. "Active" in the header is now "Ready", because it only means that the host answers. "Online" is now "Not delegated". Granting and revoking a "lease" is now starting and ending the delegation, and the drawer says how many small decisions the agents may settle, from your own setting. "Pause dispatch" is now "Pause reviews". In Chinese, the two terms for a machine now use one term for a host.
   
   Clearing the overrides of a repository can be undone from the receipt, and the button says first when something cannot come back. A save that fails keeps your edits, so you can save again.
 - db82df7: The three scopes and the two settings pages are real tabs now, so the arrow keys and screen readers know them, and your theme color stays for what you can do. The gear is neutral too.
@@ -593,7 +593,7 @@
 - 5669bc0: Fix 7 bounded delegation defects across lease isolation, online override, PEP guards, and panel UI:
   
   - **Repo lease isolation & global lease protection**: Stop `getActiveDelegationLease(nowIso, null)` from leaking unrelated repo-scoped leases into global or other-repo snapshots (`status --all`, forwarded status, and local panel snapshots); restrict `--repo` lease grant/revoke to `scope_type = 'repo' AND repo = ?` so global leases are preserved; reject `--repo` outside a Git repository with exit `2`. Global grant (`--global`) and global `presence online`/`revoke` continue revoking all active host leases.
-  - **Time-bounded online override**: `owlgate presence online [--repo] [--for | --until]` and panel 「切回在线」 / 「撤销租约」 now set a time-bounded online override (stored in `settings` with zero schema migration) when inside `quiet_window` or `script_resting`, reflected in the status bar and guarded atomically in `settleDelegatedDecisionTx`. `owlgate presence revoke` revokes active leases only and truthfully reports resulting effective presence/route.
+  - **Time-bounded online override**: `owlgate presence online [--repo] [--for | --until]` and panel “Return online” / “Revoke lease” now set a time-bounded online override (stored in `settings` with zero schema migration) when inside `quiet_window` or `script_resting`, reflected in the status bar and guarded atomically in `settleDelegatedDecisionTx`. `owlgate presence revoke` revokes active leases only and truthfully reports resulting effective presence/route.
   - **Fail-closed PEP & pause priority**: Deny empty `affected_paths` when `delegation.allowed_paths` is configured (exit `3`); block granting leases when effective policy has `delegation.enabled: false` (exit `2`) and reflect disabled state in the panel lease drawer/footer; check `paused` before PEP in `owlgate oracle decide` (exit `2`, zero ledger writes).
   - **Decision round fidelity & panel polish**: Write `effective_result: "ESCALATE_HUMAN"` and `escalated_reason` into `rounds.result` on forced escalation or failed settlement; add live minute-aligned header pill countdown for both leases and `quiet_window`; refresh remote `snap.delegation` on paired `delegation.*` config saves; keep `compensationJson` valid JSON during persistence pruning; align default script timezone to `Asia/Shanghai` with `--timezone` support in `presence test-script`; clear stale script probe status when editing the script path; surface scoped pending decisions in `worktree`/`project` timeline scopes and reviewed (`accepted`/`rolled_back`) states in step details.
 - 90f5078: Keep cached worktree results visible during refresh without false offline warnings, isolate failed forwarding scopes, and copy recent, privacy-filtered sync diagnostics from the panel.
@@ -626,13 +626,13 @@
 ### Patch Changes
 
 - 553bbd8: Split and prune persisted multi-host plugin snapshot caches per host, log storage write failures to diagnostics, calibrate cached plugin versions on panel restore, and mark aged or display-only pruned caches as stale with Worker cache fallback.
-- 5a00084: Restore diff line-count success/danger colors, fix full-row proportional `TotalsGrid` layout, unify `托管中` header pill tone with active state, align `skipped` worktree and scope states to `warning`, and fix WinNAS visual audit findings across timeline and error views.
+- 5a00084: Restore diff line-count success/danger colors, fix full-row proportional `TotalsGrid` layout, unify `Delegating` header pill tone with active state, align `skipped` worktree and scope states to `warning`, and fix WinNAS visual audit findings across timeline and error views.
 
 ## 4.3.0
 
 ### Minor Changes
 
-- 40ac1b5: Add an opt-out default "Auto-update CLI" toggle in the Orca plugin System tab (`版本` card) with assisted plugin upgrade:
+- 40ac1b5: Add an opt-out default "Auto-update CLI" toggle in the Orca plugin System tab (`Version` card) with assisted plugin upgrade:
   
   - Automatically update managed local CLI shims and paired remote server CLIs from the plugin's bundled payload when hosts are idle (default on, persisted in `orca.storage`, overridable via `OWLGATE_AUTO_UPDATE_CLI=0`), with strict no-downgrade protection, unmanaged-shim preservation, Singleflight deduplication, atomic local shim replacement, and per-`(host, version)` failure circuit breaking.
   - Detect when the Desktop Orca plugin itself is behind the latest release (via throttled read-only tag checks or newer server CLI versions) and surface an explicit user-triggered "Update plugin" action using `orca plugin update <key> --json`, preserving Orca's approval boundary (`--approve` copyable command on exit code `3`) and guarding dev installs.
@@ -790,7 +790,7 @@
 
 ### Minor Changes
 
-- 515c833: Add composable role-scoped Rubrics (`rubrics` / 准则) across built-in (`owlgate/*`), global (`user/*`), and repo (`repo/*`) tiers with deterministic new-comment diff precheck, trusted base-ref loading and `INV-18` L2 guards, advisory severity capping, SQLite `findings.rubric_id` false-positive tracking in `owlgate report`, and bilingual Orca plugin panel management.
+- 515c833: Add composable role-scoped Rubrics (`rubrics`) across built-in (`owlgate/*`), global (`user/*`), and repo (`repo/*`) tiers with deterministic new-comment diff precheck, trusted base-ref loading and `INV-18` L2 guards, advisory severity capping, SQLite `findings.rubric_id` false-positive tracking in `owlgate report`, and bilingual Orca plugin panel management.
 
 ### Patch Changes
 
@@ -820,7 +820,7 @@
 
 ### Minor Changes
 
-- e763420: Add bounded Oracle delegation with TTL/quota leases, global quiet window and custom availability script probes, deterministic PEP enforcement, structured compensation and safe `decide-review` handover, and Orca panel UI (`托管` collapsible between `Oracle` and `额度保底`, inline lease drawer, and handover controls).
+- e763420: Add bounded Oracle delegation with TTL/quota leases, global quiet window and custom availability script probes, deterministic PEP enforcement, structured compensation and safe `decide-review` handover, and Orca panel UI (`Delegation` collapsible between `Oracle` and `Quota reserve`, inline lease drawer, and handover controls).
 
   Upgrade note: running mixed OwlGate CLI versions concurrently against the same host `owlgate.v1.sqlite` is unsupported; upgrade remote hosts before syncing delegation leases across paired environments (older remote CLIs without `delegation.supported` are safely skipped with a visible warning rather than receiving bare `presence resting`).
 
@@ -840,28 +840,28 @@
 
 ### Minor Changes
 
-- 53b928f: Add per-agent dual-window (5-hour session and weekly) quota-aware model fallback powered by `orca account list --json`, add the `owlgate quotas` CLI command, add the collapsible `额度保底` settings UI with live per-agent remaining windows (including Antigravity dual-pool support), and replace the candidate row `⋯` menu with direct inline reorder/delete icon buttons.
+- 53b928f: Add per-agent dual-window (5-hour session and weekly) quota-aware model fallback powered by `orca account list --json`, add the `owlgate quotas` CLI command, add the collapsible `Quota reserve` settings UI with live per-agent remaining windows (including Antigravity dual-pool support), and replace the candidate row `⋯` menu with direct inline reorder/delete icon buttons.
 
 ### Patch Changes
 
 - 5895c2e: Adopt shipped Orca Host API 1.10 / Manifest v2 capabilities in the OwlGate plugin without requiring new manifest permissions or raising `engines.orca`:
 
-  - **Live status bar state**: keep the `owlgate` status bar item synchronized via guarded, deduplicated `statusBar.update` calls using design-system semantic tones (`未连接`/`需人工` danger, `已离线`/`已暂停` warning, `进行中`/`托管中`/idle neutral).
+  - **Live status bar state**: keep the `owlgate` status bar item synchronized via guarded, deduplicated `statusBar.update` calls using design-system semantic tones (`Disconnected`/`Human` danger, `Offline`/`Paused` warning, `Running`/`Delegating`/idle neutral).
   - **Clickable finding file links**: add `v1.openFile` backed by guarded `editor.open({ workspaceId, path })` (strict 2-field payload, worktree traversal validation, optional `workspace.open` when unfocused) and render finding `file:line` labels in the Timeline detail view as clickable ghost accent buttons.
   - **Structured event subscriptions**: subscribe to `workspace.created` and `workspace.removed` to invalidate Host API workspace caches and coalesce workspace index refreshes; parse structured `agent.status.changed` payloads to filter cross-host noise, forward metadata on paired hosts, and maintain a host-scoped `liveTerminalBySessionId` fallback for `v1.jump`.
   - **Host API 1.10 typing & guards**: sync `src/apps/plugin/orca-types.d.ts` with Host API 1.10 / Declarative UI Catalog 4, unify `hasHostMethod` checks, and gate `agents.list({ workspaceId })` on Host API `>= 1.10`.
 
-- 990ceff: Fix slow session resume and invalid session ID errors when clicking "恢复会话 · 会重启 agent" on paired remote hosts:
+- 990ceff: Fix slow session resume and invalid session ID errors when clicking "Resume session · Restarts agent" on paired remote hosts:
 
   - **Provider-native session ID resolution**: stop persisting Orca's internal `orcaSessionId` into `rounds.session_id`, resolve the real provider session ID (Claude JSONL, Codex rollout, Antigravity transcript) via dispatch-needle-verified transcript matching on round completion and in `owlgate status`, and inherit session IDs across reused terminals without double-counting tokens.
   - **Fast paired-host jump path**: reuse cached paired-host entries and active `workspaceId` hints in `v1.jump` instead of spawning `orca host list` / `orca environment list` CLI subprocesses on every click (while preserving cold-cache `ssh:` vs `runtime:` host isolation), skip dead-handle `terminal switch` on explicit closed-session CLI fallback, and support `antigravity` / `opencode` resume commands.
-  - **Immediate UI feedback & duplicate-click guard**: show a disabled `正在恢复…` / `正在打开…` state with a `Spinner` while `v1.jump` is in flight to prevent accidental repeated clicks.
+  - **Immediate UI feedback & duplicate-click guard**: show a disabled `Resuming…` / `Opening…` state with a `Spinner` while `v1.jump` is in flight to prevent accidental repeated clicks.
 
 ## 3.0.0
 
 ### Major Changes
 
-- f936bcf: Remove the policy `enforce` toggle, warn-only local gate mode (`enforce_disabled`), and the「未过审禁止推送」switch in the Orca plugin panel (ADR-0008).
+- f936bcf: Remove the policy `enforce` toggle, warn-only local gate mode (`enforce_disabled`), and the “Block unreviewed pushes” switch in the Orca plugin panel (ADR-0008).
 
   **Breaking change & migration:**
   - `enforce` is removed from `policy.schema.json`, `policy-overlay.schema.json`, `policy/default.yaml`, CLI `doctor`/`policy test` payloads, and plugin policy RPCs.
@@ -872,8 +872,8 @@
 
 - d431c93: Improve OwlGate panel findings summary to separate blockers from advisory notes and remove the sibling worktrees block from the `worktree` tab:
 
-  - **Blocker-first KPI & summaries**: add optional `blockers`, `blockersResolved`, `blockersOpen`, and `advisories` counts to `PipelineTotals` (with automatic fallback for older remote CLIs) and treat soft-landed `APPROVE` plan items as advisory rather than open blockers. Display 4 clear states in the `问题` KPI cell (`剩 N` / `剩 N · 修 M`, `修 M`, `无阻断 · K 建议`, and `无` / `—`), tag open advisory notes on approved/passed steps as `参考`, and align Project/Host inline summaries to blocker counts.
-  - **Cleaner `worktree` tab**: remove the redundant `同项目其他 worktree` section from the `worktree` scope (available in the `项目` tab).
+  - **Blocker-first KPI & summaries**: add optional `blockers`, `blockersResolved`, `blockersOpen`, and `advisories` counts to `PipelineTotals` (with automatic fallback for older remote CLIs) and treat soft-landed `APPROVE` plan items as advisory rather than open blockers. Display 4 clear states in the `Findings` KPI cell (`N left` / `N left · M fixed`, `M fixed`, `No blockers · K suggestions`, and `None` / `—`), tag open advisory notes on approved/passed steps as `Advisory`, and align Project/Host inline summaries to blocker counts.
+  - **Cleaner `worktree` tab**: remove the redundant `Other worktrees in this project` section from the `worktree` scope (available in the `Project` tab).
 
 - b4482fa: Fix OwlGate sidebar panel not showing running Oracle/Reviewer records promptly on paired remote hosts:
 
@@ -897,7 +897,7 @@
 
   - **Remote sync resilience**: add `owlgate status --compact` to trim redundant rows and bound historical pipeline payloads while preserving active/urgent worktrees and totals; switch paired terminal transport to gzip-compressed Base64 (`@@OG-BEGIN-GZB64`) with automatic paged temp-file reads (`@@OG-CHUNKED`) when outputs exceed safe terminal scrollback bounds; drain `process.stdout` before `process.exit()` to prevent pipe truncation; add per-call nonce and scrollback eviction tracking on `orca_subprocess`.
   - **CLI self-upgrade**: add `owlgate upgrade [--version <x.y.z>] [--check] [--force] [--source auto|github|npm]` with SHA-256 verification, version self-check, downgrade protection, `.install.lock`, atomic swap/rollback, and embedded asset syncing; update remote plugin upgrades to invoke `owlgate upgrade --version <pluginVersion>` first with automatic fallback to offline bundled push for first-time/legacy/offline hosts.
-  - **Version & connection UI fixes**: recompute `cliUpdateAvailable` strictly from semver comparison in worker hydration/decoration and panel rendering so `vX → vX` and stale `版本过旧` badges never appear; surface `CLI 较新` when remote CLI is ahead of the plugin; align stale sync timestamp labels (`最后同步`) and channel telemetry (`最近通信`).
+  - **Version & connection UI fixes**: recompute `cliUpdateAvailable` strictly from semver comparison in worker hydration/decoration and panel rendering so `vX → vX` and stale `Outdated` badges never appear; surface `Newer CLI` when remote CLI is ahead of the plugin; align stale sync timestamp labels (`Last sync`) and channel telemetry (`Last contact`).
 
 ## 1.11.0
 
@@ -905,7 +905,7 @@
 
 - 845b775: Redesign the Orca plugin panel into a worktree-centric gate pipeline timeline and fix paired remote host session jumping:
 
-  - **Worktree pipeline timeline**: Replace the separate Reviewer and Oracle tabs with a unified reverse-chronological gate timeline (`worktree | 项目 | 机器`), inline single-step expansion, finding lifecycle tracking, and a worktree Git diff summary line (`+added -deleted`).
+  - **Worktree pipeline timeline**: Replace the separate Reviewer and Oracle tabs with a unified reverse-chronological gate timeline (`worktree | Project | Host`), inline single-step expansion, finding lifecycle tracking, and a worktree Git diff summary line (`+added -deleted`).
   - **Legacy remote CLI fallback & token deduplication**: Emit `pipelines` and `worktreeDiff` in local snapshots and `owlgate status --all` while keeping `reviewers` and `oracles` for compatibility; automatically fall back to simplified pipelines on older remote CLIs. Deduplicate per-transcript-file token counts across rounds in `resolveCaseRoundTokens` so shared-session rounds are not double-counted.
   - **Compact Settings behind top-bar gear (`⚙`)**: Move Policy and Host/System settings under the header gear button with neutral active segments, compact system cards, repo-vs-global scope toggle, and automatic migration of persisted tab/scope atoms.
   - **Paired remote host jump fix**: Fall back to `orca terminal switch` / `create` / `worktree activate --environment <envName>` when desktop `workspace.list` lacks a remote worktree ID, skipping `[owlgate ...]` sync terminals.
@@ -952,12 +952,12 @@
 
 ### Minor Changes
 
-- e3eb093: Improve paired remote host responsiveness and add an opt-in "跟随左侧工作区" (Follow Left Workspace) setting in Settings -> System:
+- e3eb093: Improve paired remote host responsiveness and add an opt-in "Follow Left Workspace" setting in Settings -> System:
 
-  - **Follow Left Workspace (`followWorkspace`, default off)**: When enabled, clicking a workspace in Orca's sidebar automatically switches to its owning host (`local` or `env:<name>`) and filters Reviewer/Oracle lists to the active worktree (cross-OS normalized), with a one-click `查看全部（N）` / `仅看当前` context bar, an empty-worktree `查看该主机全部（N）` action, Settings repo-scope sync with dirty-draft protection, and non-locking manual host dropdown switching.
+  - **Follow Left Workspace (`followWorkspace`, default off)**: When enabled, clicking a workspace in Orca's sidebar automatically switches to its owning host (`local` or `env:<name>`) and filters Reviewer/Oracle lists to the active worktree (cross-OS normalized), with a one-click `View all (N)` / `Current only` context bar, an empty-worktree `View all on this host (N)` action, Settings repo-scope sync with dirty-draft protection, and non-locking manual host dropdown switching.
   - **Persistent `worktreeHostIndex:v1` lookup (`< 5 ms`)**: Indexes paired worktrees by `worktreeId`, globally unique `repoId` UUID (distinguishing colliding local vs remote paths and recognizing brand-new worktrees immediately), and unique normalized path, while guarding `local` snapshots against non-existent remote paths and removing cache-wiping `invalidatePairedEnvRepos()` on `workspace.changed`.
   - **Async SWR + 600 ms auto-follow debounce + 45 s freshness TTL + visible keep-alive**: Switches hosts instantaneously from cache without flashing empty, coalesces rapid sidebar clicks to the final host, skips redundant `status` calls on same-host worktree switches or within 45 s TTL, and pauses 60 s background keep-alive when the panel is hidden.
-  - **Coalescing write queues & `written.hash` chaining**: Merges concurrent policy saves per `(host, scope, repo)` and chains `written.hash` to eliminate self-inflicted `POLICY_CONFLICT` errors, updates cached snapshots in-place from mutation responses (avoiding serial `status --all` refetches), adds optimistic updates with rollback and coalescing for `presence`/`pause` toggles, and offers a `用我的修改覆盖` recovery action on genuine external conflicts.
+  - **Coalescing write queues & `written.hash` chaining**: Merges concurrent policy saves per `(host, scope, repo)` and chains `written.hash` to eliminate self-inflicted `POLICY_CONFLICT` errors, updates cached snapshots in-place from mutation responses (avoiding serial `status --all` refetches), adds optimistic updates with rollback and coalescing for `presence`/`pause` toggles, and offers a `Overwrite with my changes` recovery action on genuine external conflicts.
   - **Underlying `orca_subprocess` fixes**: Replaces `mtimeMs:size` with a stable `environmentsConfigFingerprint()` (ignoring `lastUsedAt`/`updatedAt`), sends raw `\r` instead of `--enter` on reused terminals, and short-circuits repeated Host API `workspace.list` probes when Orca returns zero paired host workspaces.
 
 ## 1.9.2
@@ -1031,8 +1031,8 @@
 ### Minor Changes
 
 - 0943fe9: Ship the combined Orca plugin upgrade:
-  - **System tab observability**: 20-sample per-host connection timing ring buffer, `v1.ping` latency test, `连接` / `版本` / `策略来源` / `模型目录` cards with `RelativeTime`, `Skeleton`, `版本过旧` badge + copyable manual upgrade command, and `~`-abbreviated policy layer paths.
-  - **Settings panel refactor**: `作用范围` grouped selector (`全局默认` vs `（有覆盖）` repos) with dirty-switch guard, `Toolbar` segmented navigation (`审查` / `规则` / `系统`), numbered `#1`/`#2` candidate fallback cards with enable toggles, availability status, and last-run attribution, independent Reviewer/Oracle `cross_family` controls, `Field` inheritance labels with `恢复继承` / `设为全局默认` actions, changed-only patches, optimistic `--expect-hash` conflict reload, and direct delegation to `policy-writer.ts`.
+  - **System tab observability**: 20-sample per-host connection timing ring buffer, `v1.ping` latency test, `Connection` / `Version` / `Policy source` / `Model catalog` cards with `RelativeTime`, `Skeleton`, `Outdated` badge + copyable manual upgrade command, and `~`-abbreviated policy layer paths.
+  - **Settings panel refactor**: `Scope` grouped selector (`Global default` vs `(overrides)` repos) with dirty-switch guard, `Toolbar` segmented navigation (`Review` / `Rules` / `System`), numbered `#1`/`#2` candidate fallback cards with enable toggles, availability status, and last-run attribution, independent Reviewer/Oracle `cross_family` controls, `Field` inheritance labels with `Restore inheritance` / `Set as global default` actions, changed-only patches, optimistic `--expect-hash` conflict reload, and direct delegation to `policy-writer.ts`.
   - **Host API in-process paired transport**: add `terminal:send` and `terminal:read` capabilities, use `orca.host.call` (`workspace.list` + fresh per-command `terminal.create`/`read`/`close` with unique nonce markers, 2000-line truncation guard, per-call timeouts, and Windows `powershell.exe -EncodedCommand` wrapping) as primary remote transport, with write-replay-safe automatic fallback to the `orca` CLI subprocess path with 2000ms Happy Eyeballs `NODE_OPTIONS` timeout and smart model-catalog cache TTLs.
 
 ## 1.5.0
@@ -1148,7 +1148,7 @@
   - Resolve primary repository names instead of linked worktree folder names when `origin` is absent, and surface decision outcome, blocking count, repository, and branch in execution record titles.
   - Bundle MIT-licensed official provider/agent SVG icons (`assets/icons/`), left-align candidate model rows with their brand icon, and replace generic robot icons in the model picker list.
   - Make in-progress runs in Overview always clickable to open their live detail view, with a jump-to-session button when bound to a workspace or terminal.
-  - Rename overnight autopilot in the UI to Scheduled Autopilot (`定时托管`), add an `overnightWindow.enabled` toggle and explicit IANA `timezone` selector (with one-click local timezone sync) persisted in user settings and evaluated consistently across remote hosts.
+  - Rename overnight autopilot in the UI to Scheduled Autopilot, add an `overnightWindow.enabled` toggle and explicit IANA `timezone` selector (with one-click local timezone sync) persisted in user settings and evaluated consistently across remote hosts.
 
 ### Patch Changes
 
@@ -1169,7 +1169,7 @@
 
   - Replace the wrapping 7-day metric strip with a 2-column muted grid and add a clean empty state when idle.
   - Upgrade model candidate rows to a two-tier hierarchy with official brand icons on both candidate rows and agent filter pills.
-  - Rename the settings tab to `托管与防线` with a live status badge and compact footer schedule label at 360px.
+  - Rename the settings tab to `Delegation and safeguards` with a live status badge and compact footer schedule label at 360px.
   - Expand `panel.check.ts` to 5 deterministic scenarios, upgrade `tools/panel-shots.ps1` for all 5 views + scenario mode, and add automated Orca visual contract tests.
 
 ## 0.3.0 (2026-12-07)
@@ -1183,7 +1183,7 @@
 - 9137eef: Fix Oracle and arbitration visibility, model role fallback, and extended round enforcement:
 
   - Emit `run_created` (and failure events on errors) for `decision` and `plan-review` runs, and project `escalated` and top-level `events.decision` into the `runs` table so Oracle decisions, plan reviews, and arbitration verdicts appear accurately in `owlgate status` and the Orca panel.
-  - Persist `decision` in arbitration settlement payloads and display `EXTEND` (`延长复审`), `Arbitrator` / `Planner` active roles, and `ARBITRATION` escalation tiers in the cockpit snapshot.
+  - Persist `decision` in arbitration settlement payloads and display `EXTEND` (`Extend review`), `Arbitrator` / `Planner` active roles, and `ARBITRATION` escalation tiers in the cockpit snapshot.
   - Fall back `arbitrator` to the configured `oracle` role and `planner` / `ketchup` to `oracle` -> `reviewer` in detailed model mode.
   - Require a ledger arbitration `EXTEND` verdict for the current round before `owlgate submit --extended` unlocks an extended QA round beyond `maxQaRounds`.
 
@@ -1216,7 +1216,7 @@
 
   Run records now show status, branch, model, review token usage, duration and blocking findings. Review workers record agent, model, tokens and duration on every `settled` event, and `config show` returns them per run. From Orca (`agents.list`, `agent.listSessions`, new `history:read` capability) the panel shows the coding agent behind active runs (with a working jump to its terminal) and the coding sessions' token usage per run. "Open in editor" now only appears when the selected workspace is the run's repo, and no longer refuses when several worktrees of the same repo are open.
 
-- Model settings pick step by step: agent, then that agent's models (versioned first, then "latest" aliases, then routing groups), then effort with a new "default" option that leaves effort to the agent CLI. `effort` is now optional in config and model selection (older configs still load). Run records show the short repo name, wrap long evidence paths, and label safety facts as "证据 n/5". The overview uses a one-line stats summary and lists five recent runs. The plugin gets an owl icon, sidebar glyph and a cover image for Orca's plugin page.
+- Model settings pick step by step: agent, then that agent's models (versioned first, then "latest" aliases, then routing groups), then effort with a new "default" option that leaves effort to the agent CLI. `effort` is now optional in config and model selection (older configs still load). Run records show the short repo name, wrap long evidence paths, and label safety facts as "Evidence n/5". The overview uses a one-line stats summary and lists five recent runs. The plugin gets an owl icon, sidebar glyph and a cover image for Orca's plugin page.
 
 ## 0.1.0 (2026-12-06)
 
@@ -1227,4 +1227,4 @@ Initial public release of **OwlGate** (`matrix7095/owlgate`) with unified reposi
 - **Stability Skeleton & Verification Guards**: Single-source JSON Schemas (`contracts/schemas/*.schema.json`) compiled to TypeScript types and standalone zero-import Ajv validators, AST architecture layering checker, 22 tracked invariants (`INV-01`..`INV-22`), rules-enforcer verifier, inline exception ratchet (`owlgate-allow`), schema breaking-change detector, dependency policy (`<= 3` runtime deps, zero install scripts), TLA+ models with negative variants, and meta-tests.
 - **Kernel, Gates, Oracle Arbiter & Attestation**: Deterministic L2 guardrails (`policy/l2-rules.yaml`), empirical base-vs-head repro verification in a 2-slot isolated worktree pool (`.owlgate/pool/{a,b}`), delta convergence review loop with isolated worker `HOME`, RFC 8785 HMAC-SHA256 signed annotated Git tags (`refs/tags/owlgate/attest/<head_sha>`), SQLite WAL expand-contract ledger (`~/.local/state/owlgate/ledger.v1.sqlite`), user-wide ordered model chains (`~/.config/owlgate/settings.json`), and built-in `github`, `gitlab`, `gitea`, and `generic-git` forge adapters.
 - **Overnight Autopilot & Morning `ketchup`**: Reversible L1 Oracle decision delegation with mandatory `rollback_plan`, deterministic L2 pause, `ketchup` morning briefings, TSV `trail`, and P13 fix-hierarchy `insights`.
-- **Orca Trusted-Worker Plugin (`matrix7095.owlgate`)**: Compact right-sidebar cockpit (`总览`, `记录`, `设置`), Orca native host switcher and model catalog integration, zero-SSH remote terminal `--frame` transport, one-click bundled/remote CLI installation, `agent.tool.before` early guard, secret-redacted diagnostics export, and `.owlgate` isolated verdict editor.
+- **Orca Trusted-Worker Plugin (`matrix7095.owlgate`)**: Compact right-sidebar cockpit (`Overview`, `History`, `Settings`), Orca native host switcher and model catalog integration, zero-SSH remote terminal `--frame` transport, one-click bundled/remote CLI installation, `agent.tool.before` early guard, secret-redacted diagnostics export, and `.owlgate` isolated verdict editor.
