@@ -1,16 +1,17 @@
 import { read, set } from "orca";
 import { canonicalizeScopeKey, GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
-import { activeWorktreeAtom, CLOSED_PICKER, conflictAtom, customTimezoneAtom, draftAtom, followWorkspaceAtom, noticeAtom, pendingHostAtom, pendingScopeAtom, pickerAtom, settingsScopeAtom, settingsTabAtom, tabAtom } from "../state/atoms.js";
+import { activeWorktreeAtom, CLOSED_PICKER, conflictAtom, customTimezoneAtom, draftAtom, followStateAtom, followWorkspaceAtom, noticeAtom, pendingHostAtom, pendingScopeAtom, pickerAtom, settingsScopeAtom, settingsTabAtom, tabAtom } from "../state/atoms.js";
 import { curHost, curScope, hostSnapshot, isSnapshotOld } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
 import { visibility } from "../state/timers.js";
 import { dropDraft, hasChanges, readEditedPolicy } from "./draft.js";
 import { syncEmptyPreview } from "./empty-preview.js";
 import { syncKeepAlive } from "./keep-alive.js";
+import { tellActiveHost } from "./refresh.js";
 import { closeReviewDrawer } from "./review-drawer.js";
 import { showKnownPolicy } from "./scoped-policy.js";
 import { loadSettingsData } from "./settings-data.js";
-import { followWorkspaceNow, switchHost } from "./switch-host.js";
+import { followWorkspaceNow, resumeFollowing, switchHost } from "./switch-host.js";
 
 /** Moves between the parts of the panel. Changes that are not saved are never lost without a question. */
 
@@ -60,6 +61,7 @@ export function openScope(scopeKey: string): void {
   set(pickerAtom, CLOSED_PICKER);
   set(customTimezoneAtom, false);
   showKnownPolicy(curHost(), scopeKey, isSnapshotOld() ? null : snap);
+  resumeFollowing();
 }
 export function chooseScope(scopeKey: string): void {
   const { scopeKey: shown, isDirty } = readEditedPolicy();
@@ -71,7 +73,8 @@ export function chooseScope(scopeKey: string): void {
 export function pinHost(hostId: string): void {
   set(pendingHostAtom, null);
   set(followWorkspaceAtom, false);
-  if (hostId === curHost()) sequences.workspace.next();
+  set(followStateAtom, "ready");
+  if (hostId === curHost()) { sequences.workspace.next(); tellActiveHost(hostId, null, false); }
   else void switchHost({ hostId, isAuto: false });
 }
 export function chooseHost(hostId: string): void {
@@ -85,5 +88,6 @@ export function chooseHost(hostId: string): void {
 export function followWorkspace(): void {
   set(pendingHostAtom, null);
   set(followWorkspaceAtom, true);
+  tellActiveHost(curHost(), null, true);
   void followWorkspaceNow();
 }

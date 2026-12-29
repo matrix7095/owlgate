@@ -40,6 +40,8 @@ export const staleSnapshotAtom = atom(false);
 export const liveSnapshotAtom = atom(false);
 export const fetchErrorAtom = atom<string | null>(null);
 export const selectedRepoAtom = atom("");
+/** The editor can remain on its old target while the status bar follows Orca. */
+export const followStateAtom = atom<"ready" | "paused" | "unresolved">("ready");
 export const knownHostsAtom = atom<readonly HostOptionView[]>([{ hostId: "local", label: "Local", kind: "local", reachable: true, stale: false }]);
 /** Changes when the time that is left has to be drawn again. */
 export const clockAtom = atom(0);

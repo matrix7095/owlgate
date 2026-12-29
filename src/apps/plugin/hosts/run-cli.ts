@@ -23,6 +23,8 @@ const STEP_MS = 20_000, MAX_TOTAL_MS = 45_000, LOOKUP_MS = 10_000, MIN_LOOKUP_MS
 
 export interface RemoteCliOptions extends HostApiRemoteContext {
   readonly orcaBin?: string; readonly runJson?: RunOrcaJson; readonly timeoutMs?: number; readonly createTimeoutMs?: number; readonly pollIntervalMs?: number; readonly sweepOrphans?: boolean;
+  /** Panel status reads share a command only within the same visit to a workspace. */
+  readonly statusVisit?: number;
   readonly priority?: EnvCommandPriority; readonly watch?: ForwardTarget["watch"];
   readonly onExecDiag?: (diag: RemoteExecDiag) => void; readonly onDiag?: (level: "info" | "warn" | "error", detail: string) => void;
 }
@@ -42,7 +44,7 @@ export function runCliOnPairedEnv(envName: string, args: readonly string[], opti
   if (isTransportOff()) return Promise.resolve(cancelled(` remote command on ${envName}`));
   const host = pairedHost(envName), call = new RemoteCall(host, args, options), run = () => host.enqueue(() => call.run(), priority, call.isReadOnly);
   if (!call.isReadOnly) return run();
-  const key = JSON.stringify([call.startEpoch, call.identity, objectId(hostApi), orcaBin, objectId(runJson), priority, timeoutMs, createTimeoutMs, pollIntervalMs, sweepOrphans, args]), known = host.reads.get(key);
+  const key = JSON.stringify([call.startEpoch, call.identity, objectId(hostApi), orcaBin, objectId(runJson), priority, timeoutMs, createTimeoutMs, pollIntervalMs, sweepOrphans, args, isPanelStatus(args) ? options.statusVisit : null]), known = host.reads.get(key);
   if (known) {
     if (onExecDiag && !known.listeners.includes(onExecDiag)) known.listeners.push(onExecDiag);
     return known.promise;

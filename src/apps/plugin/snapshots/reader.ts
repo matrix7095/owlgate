@@ -25,6 +25,8 @@ const POLICY_TTL_MS = 600_000;
 export interface SnapshotRequest {
   readonly hostId?: string | undefined; readonly repoRoot?: string | null | undefined;
   /** Asks the host, whatever is known. */ readonly force?: boolean | undefined; /** A known answer of this age is good enough. */ readonly maxAgeMs?: number | undefined;
+  /** Delegation depends on the repository, so a policy overlay is not enough. */
+  readonly exactRepo?: boolean | undefined;
   readonly bypassScriptCache?: boolean | undefined;
   /** The workspace that has the focus, and the focus change for which this is. After another change the request fails. */
   readonly focus?: V1WorkspaceHostResponse | undefined; readonly focusSeq?: number | undefined;
@@ -41,7 +43,7 @@ interface Parts {
   readonly isPolicyWriting: (hostId: string, repoRoot: string, repos?: readonly RepoOptionView[]) => boolean;
 }
 /** One request, with what was true when it began. */
-interface Task { readonly request: SnapshotRequest; readonly hostId: string; /** Null for this machine. */ readonly envName: string | null; localSeq: number }
+interface Task { readonly request: SnapshotRequest; readonly hostId: string; /** Null for this machine. */ readonly envName: string | null; readonly visit: number; localSeq: number }
 interface Fetch extends Task { readonly isNewest: () => boolean; readonly seq: number; readonly startedAt: number; readonly repoRoot: string | null; readonly active: string | null; readonly hosts: readonly OrcaCliHostEntry[]; readonly readyAt: number }
 
 const isSameRepo = (a: string | null | undefined, b: string | null | undefined): boolean => normRepoPathKey(a ?? "") === normRepoPathKey(b ?? "");
@@ -69,8 +71,7 @@ export class SnapshotReader {
   async read(request: SnapshotRequest = {}): Promise<V1PanelSnapshot> {
     const { session, whenRead } = this.parts, hostId = session.hostOf(request.hostId), host = parseHostKey(hostId);
     this.checkFocus(request);
-    const task: Task = { request, hostId, envName: host.kind === "paired" ? host.envName : null, localSeq: session.localFocusSeq };
-    if (request.repoRoot && !request.isProbe) session.chooseRepo(hostId, request.repoRoot);
+    const task: Task = { request, hostId, envName: host.kind === "paired" ? host.envName : null, visit: session.focusSeq, localSeq: session.localFocusSeq };
     if (request.force) for (const listener of this.forced) listener(hostId);
     if (!task.envName && (request.force || request.bypassScriptCache)) clearDelegationProbeCache();
     await whenRead();
@@ -83,9 +84,13 @@ export class SnapshotReader {
   async known(hostId: string, repoRoot: string | null | undefined): Promise<V1PanelSnapshot | null> {
     const { snapshots, board, whenRead } = this.parts;
     await whenRead();
-    const base = snapshots.good(hostId)?.snap ?? snapshots.last(hostId), exact = repoRoot ? snapshots.goodRepo(hostId, repoRoot)?.snap : undefined;
-    const known = exact ?? (base && repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base);
-    return known ? board.withIssue(known) : null;
+    const last = snapshots.last(hostId);
+    if (last && (last.dataStale || last.cliMissing || last.hostError || last.hosts.find((host) => host.hostId === hostId)?.stale)) return board.describe(last);
+    const exact = repoRoot ? snapshots.goodRepo(hostId, repoRoot) : undefined, entry = exact ?? snapshots.good(hostId), base = entry?.snap ?? last;
+    if (!base) return null;
+    // Recovering on a sibling repository does not restore this entry's freshness.
+    const known = repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base;
+    return board.describe(entry?.liveAt === undefined && !known.persistPruned ? { ...known, dataStale: true } : known);
   }
 
   /** On this machine the focus can move to another repository while the request waits. */
@@ -96,9 +101,11 @@ export class SnapshotReader {
     if (focus?.hostId === hostId && focus.repoRoot) return focus.repoRoot;
     return chosen ?? (envName ? null : session.focusedRepo(hostId));
   }
-  private isOver({ request, envName, localSeq }: Task): boolean {
+  private isOver({ request, hostId, envName, localSeq }: Task): boolean {
     const { session } = this.parts;
-    return session.isOutdated(request.focusSeq) || (!envName && session.localFocusSeq !== localSeq);
+    const chosen = session.chosenRepo(hostId);
+    return session.isOutdated(request.focusSeq) || (!envName && session.localFocusSeq !== localSeq) ||
+      Boolean((request.exactRepo || request.force) && request.repoRoot && chosen && !isSameRepo(request.repoRoot, chosen));
   }
 
   private async fromCache(task: Task): Promise<V1PanelSnapshot | null> {
@@ -109,7 +116,7 @@ export class SnapshotReader {
     };
     if (force || maxAgeMs <= 0) return null;
     const host = usable(snapshots.good(hostId)), exact = repoRoot ? usable(snapshots.goodRepo(hostId, repoRoot)) ?? (host?.repoRoot === repoRoot ? host : undefined) : host;
-    if (exact || !host || !repoRoot) return exact ? this.adopt(task, exact) : null;
+    if (exact || !host || !repoRoot || request.exactRepo) return exact ? this.adopt(task, exact) : null;
     const policy = policies.fresh(hostId, repoRoot, maxAgeMs)?.policy ?? await this.readPolicy(hostId, repoRoot);
     this.checkFocus(request);
     return policy ? this.adopt(task, withRepo(host, repoRoot, policy)) : null;
@@ -125,7 +132,7 @@ export class SnapshotReader {
   private adopt(task: Task, snap: V1PanelSnapshot): V1PanelSnapshot {
     const { session, snapshots, board } = this.parts, { hostId, envName } = task, shown = session.shownRepo(hostId);
     const isAdopted = !envName && !this.isOver(task) && (!shown || isSameRepo(snap.repoRoot, shown)) && snapshots.last(hostId) !== snap;
-    return isAdopted ? board.commit(snap) : board.withIssue(snap);
+    return isAdopted ? board.commit(snap) : board.describe(snap);
   }
 
   private async readPaired(task: Task, envName: string): Promise<V1PanelSnapshot> {
@@ -136,10 +143,16 @@ export class SnapshotReader {
     }
     const waiting = this.whileWaiting(hostId, repoRoot);
     if (waiting) return waiting;
+    // A return to the same target needs a new observation, even with an older read still running.
+    if (request.focusSeq !== undefined) {
+      this.checkFocus(request);
+      return this.start(task, hostId, true);
+    }
     if (!running) return this.start(task, hostId, false);
     log.add({ level: "info", event: "snapshot.cache", hostId, detail: "source=inflight" });
     const base = await running;
     if (!repoRoot || base.repoRoot === repoRoot) return base;
+    if (request.exactRepo) return this.start(task, `${hostId}\0${repoRoot}`, false);
     const policy = policies.get(hostId, repoRoot)?.policy ?? await this.readPolicy(hostId, repoRoot);
     return policy ? withRepo(base, repoRoot, policy) : this.start(task, `${hostId}\0${repoRoot}`, false);
   }
@@ -185,7 +198,7 @@ export class SnapshotReader {
     const focus = request.focus ?? await locator.locate({ hosts }), focused = focus.hostId === hostId && !this.isOver(task) ? focus.repoRoot : null, asked = request.repoRoot ?? null;
     if (focused) session.focusRepo(hostId, focused);
     else if (envName && asked && !session.focusedRepo(hostId)) session.focusRepo(hostId, asked);
-    const active = focused ?? session.focusedRepo(hostId) ?? (this.isOver(task) ? null : asked) ?? session.chosenRepo(hostId), fetch = { ...task, isNewest: () => this.newest.get(hostId) === seq, seq, startedAt, repoRoot: asked ?? active, active, hosts, readyAt: now() };
+    const active = focused ?? session.focusedRepo(hostId) ?? (this.isOver(task) ? null : asked) ?? session.chosenRepo(hostId), fetch = { ...task, isNewest: () => this.newest.get(hostId) === seq, seq, startedAt, repoRoot: asked ?? (session.isFollowing ? active : session.chosenRepo(hostId) ?? active), active, hosts, readyAt: now() };
     return envName ? this.fetchPaired(fetch, envName, `discoverMs=${listedAt - startedAt} workspaceMs=${fetch.readyAt - listedAt}`) : this.fetchLocal(fetch);
   }
 
@@ -205,17 +218,19 @@ export class SnapshotReader {
   private async fetchPaired(task: Fetch, envName: string, timing: string): Promise<V1PanelSnapshot> {
     const { session, policies, board, log, now, isPolicyWriting, remoteOps } = this.parts, { request, hostId, repoRoot, active, seq, isNewest } = task;
     const known = active && !isPolicyWriting(hostId, active) ? policies.fresh(hostId, active, POLICY_TTL_MS)?.policy ?? null : null;
-    const raw = await readPairedSnapshot(new PairedAccess(envName, remoteOps()), {
+    this.checkFocus(request);
+    const raw = await readPairedSnapshot(new PairedAccess(envName, { ...remoteOps(), statusVisit: task.visit }), {
       hostId, hosts: hostOptions(task.hosts, session.activeHost, session.locale), repoRoot, activeWorkspaceRepo: active, cachedActiveWorkspacePolicy: known,
       onActiveWorkspacePolicy: (repo, policy) => { if (!isPolicyWriting(hostId, repo)) policies.put(hostId, repo, policy); },
       ...(request.previewId !== undefined && request.repoRoot ? { onPreview: (preview: V1PanelSnapshot) => this.preview(task, request.previewId!, preview) } : {}),
     });
-    const isNow = isNewest(), { shown, isFailed, isReachable } = this.judge(task, raw, isNow);
+    const isNow = isNewest() && !this.isOver(task), { shown, isFailed, isReachable } = this.judge(task, raw, isNow);
     const snap = isNow ? board.commit(shown) : board.describe(shown);
     log.add({
       level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId, durationMs: now() - task.startedAt,
       detail: `seq=${seq} source=live ${timing} statusMs=${now() - task.readyAt} pipelines=${snap.pipelines.length} stale=${isFailed} ${snap.hostError ?? ""}`,
     });
+    if (!isNow && request.focusSeq !== undefined) throw new Error("OBSOLETE_WORKSPACE_REQ");
     if (isNow && !request.skipUpdate) this.announce({ snap, isReachable });
     return snap;
   }

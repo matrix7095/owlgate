@@ -3,7 +3,7 @@ import { STATUSBAR_SCRIPT_POLL_MS } from "../../status-bar/tick.js";
 import { type LocalePreference, m, resolveLocale } from "../../i18n/index.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { GLOBAL_SCOPE } from "../policy/draft.js";
-import { fetchErrorAtom, liveSnapshotAtom, loadingAtom, previewAtom, refreshingAtom, selectedRepoAtom, staleSnapshotAtom } from "../state/atoms.js";
+import { fetchErrorAtom, followStateAtom, liveSnapshotAtom, loadingAtom, previewAtom, refreshingAtom, selectedRepoAtom, staleSnapshotAtom } from "../state/atoms.js";
 import { curHost, curLocale, curScope, curSettingsTab, hostSnapshot, isInSettings, messageOf, shownSnapshot } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
 import { timers, visibility } from "../state/timers.js";
@@ -13,7 +13,7 @@ import { sinceReceivedMs } from "./countdown.js";
 import { syncEmptyPreview } from "./empty-preview.js";
 import { asksScript, hasRunningReview, whenDue } from "./keep-alive.js";
 import { loadPolicy } from "./scoped-policy.js";
-import { loadQuotas } from "./settings-data.js";
+import { loadQuotas, retryModels } from "./settings-data.js";
 
 /** Asks the selected host for a new snapshot. */
 const LOADING_DELAY_MS = 150, EVENT_DELAY_MS = 1_500, EVENT_INTERVAL_MS = 6_000;
@@ -58,7 +58,7 @@ export function showLoadingSoon(id: number, hostId: string): void {
   timers.loading.start(() => { if (sequences.snapshot.isNewest(id) && curHost() === hostId && !hostSnapshot()) set(loadingAtom, true); }, LOADING_DELAY_MS);
 }
 /** Tells the worker which host the panel shows. Its status bar follows. */
-export const tellActiveHost = (hostId: string, repoRoot: string | null): void => { void plugin.request("v1.activeHost.set", { hostId, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 }).catch(() => {}); };
+export const tellActiveHost = (hostId: string, repoRoot: string | null, followWorkspace?: boolean): void => { void plugin.request("v1.activeHost.set", { hostId, ...(followWorkspace === undefined ? {} : { followWorkspace }), ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 }).catch(() => {}); };
 
 export const tellLocale = (preference: LocalePreference): Promise<unknown> => plugin.request("v1.setLocale", { preference, locale: resolveLocale(preference, env?.locale) }, { timeoutMs: 3_000 }).catch(() => {});
 
@@ -74,7 +74,7 @@ async function refreshSettings(snap: V1PanelSnapshot): Promise<void> {
   syncEmptyPreview({ force: true });
   if (!isInSettings()) return;
   if (scopeKey !== GLOBAL_SCOPE || !snap.globalPolicy) await loadPolicy(scopeKey, { keepsChanges: true, skipsCache: true });
-  if (curSettingsTab() === "review") void loadQuotas(true);
+  if (curSettingsTab() === "review") { retryModels(); void loadQuotas(true); }
 }
 
 export interface RefreshOptions { /** The owner pressed the button. */ readonly isForced?: boolean; /** The panel shows something already. */ readonly isSilent?: boolean; readonly maxAgeMs?: number }
@@ -92,7 +92,7 @@ export async function refreshSnapshot(repo?: string | null, { isForced = false, 
     const repoRoot = repo !== undefined ? repo : read(selectedRepoAtom) || null;
     traceSwitch(hostId, `read #${id} repo=${alias(hostId, repoRoot)} mode=${isForced ? "manual" : isSilent ? "background" : "live"}`);
     const snap = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", {
-      hostId, ...(repoRoot ? { repoRoot } : {}), ...(isForced ? { force: true } : {}), ...(isRemote && repoRoot && !hostSnapshot() ? { previewId: id } : {}), ...(!isForced && maxAgeMs ? { maxAgeMs } : {}),
+      hostId, ...(read(followStateAtom) !== "ready" ? { isProbe: true } : {}), ...(repoRoot ? { repoRoot, exactRepo: true } : {}), ...(isForced ? { force: true } : {}), ...(isRemote && repoRoot && !hostSnapshot() ? { previewId: id } : {}), ...(!isForced && maxAgeMs ? { maxAgeMs } : {}),
     }, { timeoutMs: 60_000 });
     traceSwitch(hostId, `reply #${id} ${Date.now() - startedAt}ms result=${resultOf(hostId, snap, isObsolete())}`);
     if (isObsolete()) return null;

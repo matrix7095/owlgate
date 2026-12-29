@@ -81,8 +81,9 @@ export async function loadGuidance(force = false): Promise<void> {
   showGuidance({ hostId, loading: true, status: shown.hostId === hostId ? shown.status : (cached?.status ?? null), error: null });
   const reply = await plugin.request<V1GuidanceStatusResponse>("v1.guidance.status", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: TIMEOUT_MS }).catch((err: unknown) => ({ ok: false, status: undefined, error: messageOf(err, failed()) }));
   const status = reply?.ok ? reply.status : undefined;
+  if (!sequences.guidance.isNewest(id)) return;
   if (status) guidanceCache.set(hostId, { status, fetchedAtMs: Date.now() });
-  if (sequences.guidance.isNewest(id) && curHost() === hostId) showGuidance({ hostId, loading: false, status: status ?? null, error: status ? null : (reply?.error ?? failed()) });
+  if (curHost() === hostId) showGuidance({ hostId, loading: false, status: status ?? null, error: status ? null : (reply?.error ?? failed()) });
 }
 
 export async function loadModels(force = false): Promise<void> {
@@ -96,7 +97,7 @@ export async function loadModels(force = false): Promise<void> {
     set(modelsAtom, { hostId, loading: false, ...catalog });
   } catch (err) {
     const error = messageOf(err, m.notice_models_failed({}, { locale: curLocale() }));
-    if (isWanted()) set(modelsAtom, { hostId, loading: false, models: read(modelsAtom).models, fetchedAt: Date.now(), warnings: [error], error });
+    if (isWanted()) set(modelsAtom, { hostId, loading: false, models: read(modelsAtom).models, fetchedAt: shown.hostId === hostId ? shown.fetchedAt : null, warnings: [error], error });
   }
 }
 export function showCachedCatalog(hostId: string, reply: V1ModelsListResponse | null): void {
@@ -138,9 +139,13 @@ export async function loadQuotas(force = false): Promise<void> {
   }
 }
 
+export function retryModels(): void {
+  const { error, loading } = read(modelsAtom);
+  if (error && !loading) void loadModels(true);
+}
 function needsModels(hostId: string): boolean {
-  const { hostId: shownHost, loading, fetchedAt } = read(modelsAtom);
-  return shownHost !== hostId || (!loading && (fetchedAt === null || Date.now() - fetchedAt >= MODELS_TTL_MS));
+  const { hostId: shownHost, loading, fetchedAt, error } = read(modelsAtom);
+  return shownHost !== hostId || (!loading && (Boolean(error) || fetchedAt === null || Date.now() - fetchedAt >= MODELS_TTL_MS));
 }
 /** Reads what a tab of the settings shows. */
 export function loadSettingsData(tab = curSettingsTab()): void {

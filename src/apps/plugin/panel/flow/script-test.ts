@@ -1,5 +1,5 @@
 import { files, plugin, read, set } from "orca";
-import { DEFAULT_DELEGATION_TIMEZONE } from "../../../../kernel/delegation.js";
+import { DEFAULT_DELEGATION_TIMEZONE, isValidIanaTimezone } from "../../../../kernel/delegation.js";
 import { m } from "../../i18n/index.js";
 import type { V1DelegationTestScriptResponse } from "../../views/replies.js";
 import type { DelegationScriptDemo } from "../delegation-demos.js";
@@ -19,12 +19,14 @@ export function patchDelegation(patch: Partial<DelegationDraftState>): void {
 }
 export async function testScript(): Promise<void> {
   const locale = curLocale(), hostId = curHost(), started = read(draftAtom).delegation, script = started.script.trim(), window = parseQuietWindowText(started.quietWindowText, started.timezone, locale), failed = m.delegation_script_test_failed({}, { locale });
-  if (!script) return;
-  set(scriptTestAtom, { testing: true, script, ok: null });
-  const request = { hostId, script, timezone: started.timezone.trim() || DEFAULT_DELEGATION_TIMEZONE, ...(window.ok ? { quietWindow: window.value } : {}), locale };
+  const timezone = started.timezone.trim() || DEFAULT_DELEGATION_TIMEZONE;
+  if (!script || !window.ok || !isValidIanaTimezone(timezone)) return;
+  const pending = { testing: true, script, ok: null };
+  set(scriptTestAtom, pending);
+  const request = { hostId, script, timezone, quietWindow: window.value, locale };
   const reply = await plugin.request<V1DelegationTestScriptResponse | null>("v1.delegation.testScript", request, { timeoutMs: 10_000 }).catch((err: unknown): V1DelegationTestScriptResponse => ({ ok: false, error: messageOf(err, failed) }));
   const now = read(draftAtom).delegation;
-  if (curHost() !== hostId || now.script.trim() !== script || now.quietWindowText !== started.quietWindowText || now.timezone !== started.timezone) return;
+  if (read(scriptTestAtom) !== pending || curHost() !== hostId || now.script.trim() !== script || now.quietWindowText !== started.quietWindowText || now.timezone !== started.timezone) return;
   const { ok, state, reason, error } = reply ?? { ok: false };
   set(scriptTestAtom, ok ? { testing: false, script, ok: true, ...(state ? { state } : {}), ...(reason !== undefined ? { reason } : {}) } : { testing: false, script, ok: false, error: error ?? failed });
 }

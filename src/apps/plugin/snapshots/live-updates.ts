@@ -23,7 +23,7 @@ export class LiveUpdates {
     else this.refreshPaired(hostId);
   }
 
-  async pushLocal(options: Pick<SnapshotRequest, "focus" | "focusSeq" | "maxAgeMs" | "bypassScriptCache"> = {}): Promise<void> {
+  async pushLocal(options: Pick<SnapshotRequest, "focus" | "focusSeq" | "skipUpdate" | "maxAgeMs" | "bypassScriptCache"> = {}): Promise<void> {
     const { session, board, reader } = this.parts, localSeq = session.localFocusSeq, isShown = () => !session.isDisposed && session.activeHost === "local" && !session.isOutdated(options.focusSeq);
     if (!isShown()) return;
     // This read already covers the events that are waiting.
