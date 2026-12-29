@@ -34,6 +34,7 @@ export function reviewDecision(request: DecisionReviewRequest): DecisionReview {
   try {
     const decision = store.getDelegationDecision(caseId), record = store.getCase(caseId);
     if (!decision || !record) return failure("DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report");
+    if (decision.reviewStatus === "rolled_back") return done({ caseId, reviewStatus: decision.reviewStatus, executed: false, alreadyRolledBack: true, decision });
     return request.accept ? accept(store, decision) : rollBack(store, decision, record, Boolean(request.confirmManual));
   } finally { store.close(); }
 }
@@ -47,7 +48,6 @@ function accept(store: SqliteV1Store, decision: DelegationDecisionRecord): Decis
 
 function rollBack(store: SqliteV1Store, decision: DelegationDecisionRecord, record: CaseRecord, isDoneByHand: boolean): DecisionReview {
   const { caseId, reviewStatus } = decision;
-  if (reviewStatus === "rolled_back") return done({ caseId, reviewStatus, executed: false, alreadyRolledBack: true, decision });
   const undo = parseCompensation(decision.compensationJson);
   if (!undo) return failure("NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
   const baseSha = record.baseSha?.trim() || undo.base_sha?.trim(), mayRevert = !isDoneByHand && undo.kind === "git_revert";
