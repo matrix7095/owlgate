@@ -1,6 +1,6 @@
 import type { CaseFilter, CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../fs/path.js";
-import { ownerAgent } from "./round-owner.js";
+import { runningSlot } from "./round-owner.js";
 import type { Row, Sql } from "./sql.js";
 import { CASES, FINDINGS, readByCase, ROUNDS, selectRecent } from "./tables.js";
 
@@ -52,17 +52,26 @@ export function findByCommit(sql: Sql, ref: string, repo?: string): { readonly c
   return row ? { caseId: String(row["case_id"]), round: row["round"] as number | null } : null;
 }
 
-/** How many recent rounds each agent runs. A round without a worker yet counts for the agent that its owner chose. */
-export function countRunningAgents(sql: Sql, freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> {
-  const rows = sql.all(
-    "SELECT c.case_id, r.agent AS round_agent, s.value AS owner_json " +
-    "FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round " +
-    "LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id) " +
-    "WHERE c.status = 'running' AND julianday(c.updated_at) >= julianday(?)", freshCutoffIso);
+/** Both limits use the same running rounds. Look up owners even when the case predates the legacy cutoff. */
+export function runningSlots(sql: Sql, freshCutoffIso: string, excludeCaseId?: string, worktree?: CaseRecord) {
+  const now = Date.now(), path = worktree && normalizeWorktreePath(worktree.worktreePath);
+  const rows = sql.all(`
+    SELECT c.*, r.agent AS round_agent, s.value AS owner_json, julianday(c.updated_at) >= julianday(?) AS recent
+    FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+    LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id)
+    WHERE c.status = 'running' AND c.case_id IN (
+      SELECT case_id FROM cases WHERE status = 'running' AND julianday(updated_at) >= julianday(?)
+      UNION ALL
+      SELECT substr(key, length('round-owner:') + 1) FROM settings WHERE key GLOB 'round-owner:*'
+    ) ORDER BY julianday(c.updated_at) DESC, c.rowid DESC`, freshCutoffIso, freshCutoffIso);
   const counts = new Map<string, number>();
+  let busyCaseId: string | undefined;
   for (const row of rows) {
-    const agent = String(row["round_agent"] ?? "").trim().toLowerCase() || ownerAgent(row["owner_json"] as string | null);
-    if (agent && row["case_id"] !== excludeCaseId) counts.set(agent, (counts.get(agent) ?? 0) + 1);
+    const c = CASES.read(row), slot = runningSlot(c, row["owner_json"] as string | null, row["recent"] === 1, now);
+    if (!slot.active) continue;
+    if (worktree && c.kind === worktree.kind && c.repo === worktree.repo && c.branch === worktree.branch && c.worktreePath === path) busyCaseId ??= c.caseId;
+    const agent = String(row["round_agent"] ?? "").trim().toLowerCase() || slot.agent;
+    if (agent && c.caseId !== excludeCaseId) counts.set(agent, (counts.get(agent) ?? 0) + 1);
   }
-  return counts;
+  return { counts, busyCaseId };
 }

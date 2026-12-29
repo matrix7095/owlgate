@@ -28,7 +28,7 @@ interface Slot { readonly activeCount: number; readonly limit: number }
 
 const PROGRESS_EVERY_MS = 15_000;
 export const isUnsettled = (f: FindingRecord): boolean => f.status === "open" || f.status === "upheld";
-/** Rounds that started before this time no longer count as running. */
+/** Age cutoff for tab labels and older reservations without a recorded deadline. */
 export const freshSince = ({ timeoutMinutes }: ReviewBasis): string => new Date(Date.now() - timeoutMinutes * 60_000 - DEFAULT_WORKER_LIVENESS_MARGIN_MS).toISOString();
 
 export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: CaseRecord | null, request: ReviewRequest): Promise<ReviewClaim | ReviewRefusal> {
@@ -47,7 +47,7 @@ export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: Ca
     if (full && Date.now() >= deadlineMs) return refuseReview("REVIEW_TIMEOUT", `Timed out waiting for ${agent} concurrency slot (${full.activeCount}/${full.limit} active across worktrees).`, 10, { caseId, agent });
     const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }), step = stepReviewLoop(state, { type: "start_round", headSha, reviewerAlive: isReviewerAlive, totalTokens: null, selectedAgent: agent, selectedModel: model }, loop);
     const record = recordOf(desk, basis, caseId, step.nextState.round, plan);
-    const slot = store.tryBeginRunningCaseWithSlot(record, { agent, maxConcurrentPerAgent: config.max_concurrent_per_agent, freshCutoffIso: freshSince(basis), observed });
+    const slot = store.tryBeginRunningCaseWithSlot(record, { agent, maxConcurrentPerAgent: config.max_concurrent_per_agent, freshCutoffIso: freshSince(basis), deadlineMs, observed });
     if (slot.acquired) {
       timing.enter();
       return { sequence, record, step, loop, choice, authorFamily: pool.authorFamily, lastRound, priorFindings, timing, deadlineMs, hasWaited: full !== null };

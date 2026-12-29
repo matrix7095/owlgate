@@ -1,7 +1,7 @@
 import { encodeRoundResult, INTERRUPTED_SUFFIX } from "../../kernel/round-outcome.js";
 import type { CaseFilter, CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, DelegationReviewStatus, FindingRecord, FindingStatus, RoundRecord, StorePort } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../fs/path.js";
-import { type CaseHistory, countRunningAgents, findByCommit, listCases, readReviewerCasesHistory, readStatusWindow } from "./case-queries.js";
+import { type CaseHistory, findByCommit, listCases, readReviewerCasesHistory, readStatusWindow, runningSlots } from "./case-queries.js";
 import { activeLease, type DecisionSettled, type DecisionSettlement, revokeLeases, settleDecision } from "./delegation-ledger.js";
 import { defaultV1DbPath } from "./paths.js";
 import * as reports from "./report-queries.js";
@@ -43,10 +43,10 @@ export class SqliteV1Store implements StorePort {
   get db(): Sql["db"] { return this.sql.db; }
 
 
-  recordWorkerCheck(caseId: string, round: number, at: number): void { this.owners.recordCheck(caseId, round, at); }
+  recordWorkerCheck(caseId: string, round: number, at: number, deadlineMs?: number): void { this.owners.recordCheck(caseId, round, at, deadlineMs); }
   unconfirmedSince(c: CaseRecord, now = Date.now()): string | undefined { return this.owners.unconfirmedSince(c, now); }
   recoverInterruptedCases(): readonly RecoveredInterruptedRound[] { return this.owners.recover(); }
-  countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> { return countRunningAgents(this.sql, freshCutoffIso, excludeCaseId); }
+  countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> { return runningSlots(this.sql, freshCutoffIso, excludeCaseId).counts; }
 
   /** Returns the case that is in the way. With `observed`, that is also this case once another run has changed it. */
   beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null; readonly observed?: CaseRecord | null }): string | undefined {
@@ -61,19 +61,19 @@ export class SqliteV1Store implements StorePort {
 
   tryBeginRunningCaseWithSlot(
     record: CaseRecord,
-    opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string; readonly observed?: CaseRecord | null },
+    opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string; readonly deadlineMs?: number; readonly observed?: CaseRecord | null },
   ): { readonly acquired: true } | SlotRefusal {
     const agent = opts.agent.trim().toLowerCase(), limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), { kind, repo, branch, worktreePath } = record;
     return this.owners.claim<SlotRefusal>(record, agent, () => {
-      const activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, record.caseId).get(agent) ?? 0, full = { acquired: false, activeCount, limit } as const;
+      const { counts, busyCaseId } = runningSlots(this.sql, opts.freshCutoffIso, record.caseId, record);
+      const activeCount = counts.get(agent) ?? 0, full = { acquired: false, activeCount, limit } as const;
       if (kind === "review" && repo && branch && worktreePath) {
-        const same = { kind, repo, branch, worktreePath }, busy = this.findLatestCase({ ...same, status: "running", sinceIso: opts.freshCutoffIso });
-        if (busy) return { ...full, busyCaseId: busy.caseId };
-        const latest = opts.observed === undefined ? null : this.findLatestCase(same);
+        if (busyCaseId) return { ...full, busyCaseId };
+        const latest = opts.observed === undefined ? null : this.findLatestCase({ kind, repo, branch, worktreePath });
         if (latest && !sameVersion(latest, opts.observed)) return { ...full, changedCaseId: latest.caseId };
       }
       return activeCount >= limit ? full : null;
-    }) ?? { acquired: true };
+    }, opts.deadlineMs) ?? { acquired: true };
   }
 
 

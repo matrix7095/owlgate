@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { DEFAULT_WORKER_LIVENESS_MARGIN_MS } from "../../kernel/review-loop.js";
 import { isPlainObject } from "../../kernel/utils.js";
 import { INTERRUPTED_SUFFIX } from "../../kernel/round-outcome.js";
 import type { CaseRecord } from "../../ports/store.js";
@@ -15,7 +16,7 @@ export interface RecoveredInterruptedRound {
 /** Stored as a setting for as long as a round runs. Other OwlGate versions read it too. */
 interface Owner {
   readonly caseId: string; readonly round: number; readonly updatedAt: string; readonly host: string; readonly pid: number;
-  readonly agent?: string; readonly previous: CaseRecord | null; readonly confirmedAt?: number;
+  readonly agent?: string; readonly previous: CaseRecord | null; readonly confirmedAt?: number; readonly deadlineMs?: number;
 }
 
 const PREFIX = "round-owner:", CHECK_INTERVAL_MS = 60_000, UNCONFIRMED_AFTER_MS = 180_000;
@@ -28,11 +29,24 @@ function parseOwner(value: string | null): Partial<Owner> | null {
   } catch { return null; }
 }
 
-/** The agent of a round that has no worker yet. */
-export const ownerAgent = (value: string | null): string | null => {
-  const agent = parseOwner(value)?.agent;
-  return typeof agent === "string" && agent.trim() ? agent.trim().toLowerCase() : null;
-};
+function matchingOwner(c: CaseRecord, value: string | null): Partial<Owner> | null {
+  const owner = parseOwner(value);
+  return owner?.caseId === c.caseId && owner.round === c.round && owner.updatedAt === c.updatedAt ? owner : null;
+}
+
+function lastCheck(owner: Partial<Owner> | null, now: number): number | undefined {
+  const at = owner?.confirmedAt;
+  return typeof at === "number" && Number.isFinite(at) && at <= now ? at : undefined;
+}
+
+/** A later caller's time limit only applies to legacy rows without a deadline or recent worker contact. */
+export function runningSlot(c: CaseRecord, value: string | null, recent: boolean, now: number) {
+  const owner = matchingOwner(c, value), deadline = owner?.deadlineMs, checked = lastCheck(owner, now);
+  const active = typeof deadline === "number" && Number.isSafeInteger(deadline) && deadline >= Date.parse(c.updatedAt)
+    ? now <= deadline + DEFAULT_WORKER_LIVENESS_MARGIN_MS
+    : recent || (checked !== undefined && now - checked < UNCONFIRMED_AFTER_MS);
+  return { active, agent: typeof owner?.agent === "string" ? owner.agent.trim().toLowerCase() : null };
+}
 
 function isGone(pid: number): boolean {
   try { process.kill(pid, 0); return false; } catch (err) { return (err as NodeJS.ErrnoException).code === "ESRCH"; }
@@ -56,14 +70,17 @@ export class RoundOwners {
   }
 
   /** Opens a round: marks the case running with this process as its owner, unless `refuse` finds a reason not to. */
-  claim<T>(record: CaseRecord, agent: string | null, refuse: () => T | null): T | null {
+  claim<T>(record: CaseRecord, agent: string | null, refuse: () => T | null, deadlineMs?: number): T | null {
     const { caseId, round, updatedAt } = record, key = keyOf(caseId);
     let value = "";
     const refused = this.sql.transaction(() => {
       const reason = refuse();
       if (reason) return reason;
       const row = round > 1 ? this.sql.get("SELECT * FROM cases WHERE case_id = ?", caseId) : undefined;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agent ? { agent } : {}), previous: row ? CASES.read(row) : null } satisfies Owner);
+      value = JSON.stringify({
+        caseId, round, updatedAt, host: hostname(), pid: process.pid, previous: row ? CASES.read(row) : null,
+        ...(agent ? { agent } : {}), ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+      } satisfies Owner);
       writeCase(this.sql, record);
       this.sql.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
       return null;
@@ -103,18 +120,19 @@ export class RoundOwners {
   }
 
   /** Notes that the worker of an own round was seen alive, at most once a minute. */
-  recordCheck(caseId: string, round: number, at: number): void {
+  recordCheck(caseId: string, round: number, at: number, deadlineMs?: number): void {
     const key = keyOf(caseId), stored = this.owned.get(key), owner = parseOwner(stored ?? null);
     if (!stored || !owner || owner.round !== round || at - (owner.confirmedAt ?? 0) < CHECK_INTERVAL_MS) return;
-    const value = JSON.stringify({ ...owner, confirmedAt: at });
+    // A round that did not queue starts its worker budget after setup.
+    const value = JSON.stringify({ ...owner, confirmedAt: at, ...(deadlineMs !== undefined ? { deadlineMs } : {}) });
     if (this.sql.run("UPDATE settings SET value=? WHERE key=? AND value=?", value, key, stored) > 0) this.owned.set(key, value);
   }
 
   /** Since when nothing has confirmed that a running case still runs. Undefined while it is recent. */
   unconfirmedSince(c: CaseRecord, now: number): string | undefined {
     if (c.status !== "running") return undefined;
-    const owner = parseOwner(this.read(keyOf(c.caseId))), isOwn = owner?.caseId === c.caseId && owner.round === c.round && owner.updatedAt === c.updatedAt;
-    const checked = isOwn && Number.isFinite(owner.confirmedAt) && owner.confirmedAt! <= now ? owner.confirmedAt! : 0, last = Math.max(Date.parse(c.updatedAt), checked);
+    const owner = matchingOwner(c, this.read(keyOf(c.caseId)));
+    const last = Math.max(Date.parse(c.updatedAt), lastCheck(owner, now) ?? 0);
     return now - last >= UNCONFIRMED_AFTER_MS ? new Date(last).toISOString() : undefined;
   }
 

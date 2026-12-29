@@ -178,7 +178,7 @@ async function wait(job: WorkerJob<unknown>, t: Thread, { base, rendered }: Atte
     return await pollWorkerUntilDone({
       orca: job.orca, dispatchId, runId, repoRoot: job.repoRoot, headSha: headSha ?? "", checkTamper: job.checkTamper,
       timeoutMs, deadlineMs: job.deadlineMs, pollIntervalMs: job.pollIntervalMs,
-      onConfirmed: (at) => job.store.recordWorkerCheck(caseId, round, at), ...(job.progress ? { onWait: waitingProgress(job.progress, job.label) } : {}),
+      onConfirmed: (at) => job.store.recordWorkerCheck(caseId, round, at, job.deadlineMs), ...(job.progress ? { onWait: waitingProgress(job.progress, job.label) } : {}),
     });
   } finally {
     process.off("exit", onExit);

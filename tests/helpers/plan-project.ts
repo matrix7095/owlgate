@@ -57,7 +57,7 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
     },
     workerRead: async (req) => state.worker === "succeeded"
       ? { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] }
-      : { ok: true, dispatchId: req.dispatchId, workerState: state.worker, dispatchState: "failed", attention: [] },
+      : { ok: true, dispatchId: req.dispatchId, workerState: state.worker, dispatchState: state.worker === "running" ? "pending" : "failed", attention: [] },
   };
   const ctx = { cwd: root, stateDir: box, v1DbPath, env: { OWLGATE_GLOBAL_POLICY_PATH: join(box, "global.yaml") }, forge, orca, pollIntervalMs: 5 };
   const run = async (args: string[], cwd = root) => {
