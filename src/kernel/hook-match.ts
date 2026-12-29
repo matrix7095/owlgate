@@ -65,12 +65,14 @@ function closingParen(input: string, open: number): number {
   return -1;
 }
 
-type ShellPart = { readonly kind: "command"; readonly text: string; readonly child: boolean } | { readonly kind: "script"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" };
+type ShellPart = { readonly kind: "command"; readonly text: string; readonly child: boolean } | { readonly kind: "script"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" } | { readonly kind: "background" } | { readonly kind: "boundary" };
 
 interface Splitter { readonly input: string; readonly out: ShellPart[]; cur: string; quote: string; unclosed: boolean; piped: boolean; lineStart: number; tags: string[] }
 
 function endCommand(s: Splitter, separator = ""): void {
   if (s.cur.trim()) s.out.push({ kind: "command", text: s.cur, child: s.piped || separator === "|" || separator === "&" });
+  if (separator === "&") s.out.push({ kind: "background" });
+  else if (separator === ";") s.out.push({ kind: "boundary" });
   s.piped = separator === "|";
   s.cur = "";
 }
@@ -89,7 +91,7 @@ function takeSubstitution(s: Splitter, at: number): number {
 
 /** Ends the line at `at` and takes the heredocs that it opened. Returns the last index. */
 function endLine(s: Splitter, at: number): number {
-  endCommand(s);
+  if (s.cur.trim() || s.out.at(-1)?.kind === "close") endCommand(s, ";");
   const run = s.tags.length > 0 && HEREDOC_SHELL_RE.test(s.input.slice(s.lineStart, at));
   let end = at;
   for (const tag of s.tags) {
@@ -117,7 +119,7 @@ function shellParts(input: string): ShellPart[] {
     else if (heredoc) { s.tags.push(heredoc.tag); s.cur += heredoc.text; i += heredoc.text.length - 1; }
     else if (ch === "\n") i = endLine(s, i);
     else if (ch === "(" || ch === ")") { endCommand(s); s.out.push({ kind: ch === "(" ? "open" : "close" }); }
-    else if (isSeparator(input, i)) { endCommand(s, ch === next ? "" : ch); if (ch === next) i += 1; }
+    else if (isSeparator(input, i)) { endCommand(s, ch === next && ch !== ";" ? "" : ch); if (ch === next) i += 1; }
     else s.cur += ch;
   }
   endCommand(s);
@@ -164,11 +166,18 @@ function stripPrefixes(tokens: readonly string[]): readonly string[] {
 
 /** Lists the simple commands of a script with the directory changes in effect for each. Child shells keep theirs to themselves. */
 function simpleCommands(script: string, inherited: readonly string[] = []): SimpleCommand[] {
-  const out: SimpleCommand[] = [], outer: Array<{ readonly dirs: readonly string[]; readonly previous: readonly string[] }> = [];
+  type Location = { dirs: readonly string[]; previous: readonly string[] };
+  const out: SimpleCommand[] = [], outer: Array<Location & { start: Location }> = [];
   let dirs = inherited, previous = inherited;
+  // A trailing & backgrounds the entire AND/OR list, including earlier directory changes.
+  let start: Location = { dirs, previous };
   for (const part of shellParts(script)) {
-    if (part.kind === "open") outer.push({ dirs, previous });
-    else if (part.kind === "close") ({ dirs, previous } = outer.pop() ?? { dirs, previous });
+    if (part.kind === "open") {
+      outer.push({ dirs, previous, start });
+      start = { dirs, previous };
+    } else if (part.kind === "close") ({ dirs, previous, start } = outer.pop() ?? { dirs, previous, start });
+    else if (part.kind === "boundary") start = { dirs, previous };
+    else if (part.kind === "background") ({ dirs, previous } = start);
     else if (part.kind === "script") out.push(...simpleCommands(part.text, dirs));
     else {
       const tokens = stripPrefixes(tokenize(part.text));
@@ -215,13 +224,15 @@ export function matchGatedShellCommands(command: string): HookCommandMatch[] {
 function commandDirs(tokens: readonly string[], cwd: readonly string[]): readonly string[] {
   if (!/^git(?:\.exe)?$/.test(basenameOf(tokens[0]!))) return cwd;
   const at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, true), dirs = [...cwd];
+  let gitDir: string | undefined;
   for (let i = 1; i < at; i += 1) {
     const tok = tokens[i]!;
-    if (tok === "-C" || tok === "--git-dir") dirs.push(tokens[i += 1]!);
-    else if (tok.startsWith("--git-dir=")) dirs.push(tok.slice("--git-dir=".length));
+    if (tok === "-C") dirs.push(tokens[i += 1]!);
+    else if (tok === "--git-dir") gitDir = tokens[i += 1];
+    else if (tok.startsWith("--git-dir=")) gitDir = tok.slice("--git-dir=".length);
     else if (GIT_VALUE_FLAGS.has(tok)) i += 1;
   }
-  return dirs;
+  return gitDir ? [...dirs, gitDir] : dirs;
 }
 
 /** `current` means the push targets the branch checked out in `dirs`, applied in order to the caller's directory. */

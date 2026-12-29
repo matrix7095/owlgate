@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
 import { expandLeadingTilde, normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { resolveCurrentBranch, resolveRepoRoot } from "../../adapters/git/index.js";
@@ -17,7 +17,9 @@ const FORCE_PUSH_DENY =
 function targetFolder(dirs: readonly string[], cwd: string | null): string | null {
   const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
   const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
-  return target && existsSync(target) ? target : null;
+  if (!target || !existsSync(target)) return null;
+  // A linked checkout has a .git file, while the primary checkout has a directory.
+  return basename(target) === ".git" ? dirname(target) : target;
 }
 
 /** The checkout that a command pushes, or the caller's own when the command does not lead to another one. */

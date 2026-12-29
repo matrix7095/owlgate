@@ -81,6 +81,9 @@ describe("force-push red line across checkouts", () => {
       expectDenied(feature, `git -C ../primary ${push}`, true);
       expectDenied(feature, `git -C .. -C primary ${push}`, true);
       expectDenied(feature, `git --git-dir=../primary/.git ${push}`, true);
+      expectDenied(primary, `cd ../feature && git status & git ${push}`, true);
+      expectDenied(feature, `git --git-dir=.git -C ../primary ${push}`, true);
+      expectDenied(primary, `git -C ../feature --git-dir=.git ${push}`, false);
       expectDenied(feature, `cd ../primary && git ${push}`, true);
       expectDenied(primary, `git -C ../feature ${push}`, false);
       expectDenied(primary, `git -C "${feature}" ${push}`, false);
