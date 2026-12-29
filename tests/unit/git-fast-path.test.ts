@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
@@ -131,6 +131,62 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       else process.env["GITHUB_TOKEN"] = prevToken;
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it("reads presence before the first commit without adopting a lease or writing the ledger", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-unborn-presence-")), v1DbPath = join(home, "ledger.sqlite");
+    const env = { ...process.env, HOME: home, OWLGATE_GLOBAL_POLICY_PATH: join(home, "policy.yaml"), OWLGATE_V1_DB_PATH: v1DbPath };
+    const presence = (cwd: string, ...args: string[]) => runCli(["presence", ...args], { cwd, v1DbPath, env });
+    try {
+      const repo = cloneGitRepoTemplate(emptyRepoTpl, join(home, "new/app"));
+      const other = cloneGitRepoTemplate(committedRepoTpl, join(home, "old/app"));
+      const blocked = { presence: "online", route: "pep_blocked", allowOracleDecide: false, activeLease: null };
+      const status = await presence(repo, "status", "--json");
+      expect(status).toMatchObject({ exitCode: 0, output: { ok: true, data: blocked } });
+      expect(status.output.data?.["reason"]).toContain("no commits");
+      expect(existsSync(v1DbPath)).toBe(false);
+      expect((await presence(home, "status", "--json")).output.data?.["route"]).toBe("default_online");
+      const global = (await presence(other, "delegate", "--global", "--json")).output.data?.["lease"];
+      const scoped = (await presence(other, "delegate", "--repo", "--json")).output.data?.["lease"];
+      expect(global).toMatchObject({ scopeType: "global" });
+      expect(scoped).toMatchObject({ scopeType: "repo" });
+
+      const store = new SqliteV1Store(v1DbPath);
+      try {
+        const before = store.db.prepare("PRAGMA data_version").get();
+        expect((await presence(repo)).plainText).toContain("no commits");
+        expect((await presence(other, "show", "--repo-root", repo, "--json")).output.data).toMatchObject(blocked);
+        for (const action of ["delegate", "revoke", "online"]) {
+          expect((await presence(repo, action, "--repo", "--json")).exitCode).toBe(1);
+        }
+        writeFileSync(join(repo, "HEAD"), "untracked");
+        expect((await presence(repo, "status", "--json")).output.data).toMatchObject(blocked);
+        expect(store.db.prepare("PRAGMA data_version").get()).toEqual(before);
+
+        store.setSetting("paused", "1");
+        const paused = (await presence(repo, "status", "--json")).output.data;
+        expect(paused).toMatchObject({ ...blocked, route: "paused" });
+        expect(paused?.["reason"]).toMatch(/no commits.*cannot verify.*paused/i);
+        expect((await presence(repo)).plainText).toContain(paused?.["reason"]);
+        store.deleteSetting("paused");
+      } finally { store.close(); }
+      expect((await presence(other, "status", "--json")).output.data?.["activeLease"]).toEqual(scoped);
+      runGit(repo, ["commit", "--allow-empty", "-m", "first"]);
+      expect((await presence(repo, "status", "--json")).output.data?.["activeLease"]).toEqual(global);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it("keeps a broken branch ref distinct from an unborn branch in presence status", async () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-broken-head-"));
+    try {
+      const cwd = cloneGitRepoTemplate(emptyRepoTpl, join(home, "app"));
+      writeFileSync(join(cwd, ".git/refs/heads/main"), "broken\n");
+      const status = () => runCli(["presence", "status", "--json"], { cwd, v1DbPath: join(home, "ledger.sqlite"), env: { HOME: home } });
+      const failure = { exitCode: 1, output: { ok: false, error: { code: "COMMAND_ERROR" } } };
+      expect(await status()).toMatchObject(failure);
+      writeFileSync(join(cwd, "HEAD"), "untracked");
+      expect(await status()).toMatchObject(failure);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it("matches git rev-parse/show-ref for loose refs, detached HEAD, unborn branch, tag collision, packed-refs, linked worktrees, and GIT_DIR override", () => {
