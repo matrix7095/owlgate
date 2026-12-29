@@ -14,6 +14,7 @@ export function handleDecideReview({ positionals, flags }: ParsedArgs, ctx: CliR
 
 export function describeDecisionReview({ caseId, decision, alreadyAccepted, alreadyRolledBack, revertedCommits, reason, compensation, nextCommand }: DecisionReviewData): string {
   if (alreadyAccepted) return `Decision ${caseId} is already accepted; no action needed.\n`;
+  if (alreadyRolledBack && revertedCommits) return `Recorded the earlier Git rollback for ${caseId} without reverting any more commits.\n`;
   if (alreadyRolledBack) return `Decision ${caseId} is already rolled back; no action taken.\n`;
   if (!compensation) return `Accepted decision ${caseId} (${decision?.optionId ?? "-"}).\n`;
   if (revertedCommits) return `Executed compensation rollback for ${caseId} (reverted attributed commit(s): ${revertedCommits.map((sha) => sha.slice(0, 7)).join(", ")}).\n`;
