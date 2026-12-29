@@ -9,7 +9,7 @@ import { stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
 import { sanitizeTerminalLine } from "../text-format.js";
-import { confirmNextHint } from "./plan-confirmation-hint.js";
+import { confirmNextHint, recordedPlanRoot } from "./plan-confirmation-hint.js";
 import { describeRisk, describeRiskIn, previewData, readEvent, showPreviewProblem, summarizeDecision } from "./policy-output.js";
 
 /** `owlgate why`: the reason for a decision, from the output of `policy test`, from the ledger, or from a preview of the change here. */
@@ -122,11 +122,12 @@ function describeRequest(outcome: RoundOutcome | null): readonly string[] {
 
 const NEXT: Readonly<Record<string, string>> = { error: "Next: Check the worker in Orca and run `owlgate doctor` before retrying.", tampered: "Next: Run `git status` and verify HEAD before retrying." };
 
-function describeState({ record, round, status, isById, awaitsOwner, openBlockers }: RecordedCase, history: string | null): readonly string[] {
+function describeState({ record, round, outcome, status, isById, awaitsOwner, openBlockers }: RecordedCase, history: string | null): readonly string[] {
   const next = isById ? NEXT[status] : undefined;
+  const root = awaitsOwner ? recordedPlanRoot(record.worktreePath, outcome?.projectSource?.common_dir) : record.worktreePath;
   return [
-    ...(isById ? [`Worktree: ${record.worktreePath} · round ${record.round} · updated ${record.updatedAt}`] : []), ...(history ? ["Read worker output if available (original Orca host, read-only):", history] : []),
-    ...(isById && !round ? ["No round details recorded."] : []), ...(next ? [next] : []), ...(awaitsOwner && round && record.planPath ? confirmNextHint(record.caseId, round.round, record.planPath, record.worktreePath).split("\n") : []),
+    ...(isById ? [`Worktree: ${root ?? "original path unverified"} · round ${record.round} · updated ${record.updatedAt}`] : []), ...(history ? ["Read worker output if available (original Orca host, read-only):", history] : []),
+    ...(isById && !round ? ["No round details recorded."] : []), ...(next ? [next] : []), ...(awaitsOwner && round && record.planPath ? confirmNextHint(record.caseId, round.round, record.planPath, root).split("\n") : []),
     ...(openBlockers.length > 0 ? [`Open blockers (${openBlockers.length})`, ...openBlockers.map((f) => `  ${f.findingId}  ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""}  ` : ""}${f.claim}`)] : []),
   ];
 }

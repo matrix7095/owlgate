@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
+import { isSameFsPath } from "../../src/adapters/git/index.js";
 import { confirmNextHint } from "../../src/apps/cli/commands/plan-confirmation-hint.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { copyDirectoryRecursiveSync } from "../helpers/git-template.js";
@@ -30,29 +31,49 @@ function argumentsOf(command: string): string[] {
 
 describe("plan confirmation retry", () => {
   const quoted = process.platform === "win32" ? "feature owner's ‘$plan’.md" : "feature owner's \"$plan\".md";
-  it.each([
-    ["simple.md", false], ["simple.md", true], ["feature plan.md", true], [quoted, true],
-  ] as const)("keeps %s and its project from a different cwd (explicit root %s)", async (file, explicit) => {
-    const p = project(), repo = explicit ? join(p.box, "owner's repo") : p.root;
-    if (explicit) copyDirectoryRecursiveSync(p.root, repo);
+  const cases: [string, string][] = [["simple.md", ""], ["simple.md", "repo"], ["feature plan.md", "owner's repo"], [quoted, "owner's repo"]];
+  if (process.platform !== "win32") cases.push(["feature plan.md", "team\\repo"]);
+  it.each(cases)("keeps %s and its project from a different cwd (root '%s')", async (file, name) => {
+    const p = project(), repo = name ? join(p.box, name) : p.root;
+    if (name) copyDirectoryRecursiveSync(p.root, repo);
+    if (name.includes("\\")) copyDirectoryRecursiveSync(p.root, join(p.box, "team", "repo"));
     const path = join(p.root, file), elsewhere = { ...p.ctx, cwd: p.box, reviewProgress: () => {} };
     writeFileSync(path, plan);
     writeFileSync(join(p.root, "feature"), "# Other plan\n");
-    const first = await runCli(["oracle", "plan", file, ...(explicit ? ["--repo-root", repo] : [])], p.ctx);
+    const first = await runCli(["oracle", "plan", file, ...(name ? ["--repo-root", repo] : [])], p.ctx);
     expect(first.output.data).toMatchObject({ result: "CONFIRM", planPath: path });
     const id = String(first.output.data?.["caseId"]), command = commandOf(first.plainText);
     const why = await runCli(["why", id], elsewhere);
-    expect(commandOf(why.plainText)).toBe(command);
-    const words = argumentsOf(command);
-    expect(words).toEqual(["owlgate", "oracle", "plan", path, "--repo-root", normalizeWorktreePath(repo)]);
-    const pending = await runCli(words.slice(1), elsewhere);
+    const initial = argumentsOf(command), later = argumentsOf(commandOf(why.plainText));
+    for (const words of [initial, later]) {
+      expect(words.slice(0, -1)).toEqual(["owlgate", "oracle", "plan", path, "--repo-root"]);
+      expect(isSameFsPath(words.at(-1)!, repo)).toBe(true);
+    }
+    const pending = await runCli(initial.slice(1), elsewhere);
     expect(pending.output.data).toMatchObject({ result: "CONFIRM", caseId: id, round: 1 });
     expect(commandOf(pending.plainText)).toBe(command);
     writeFileSync(path, `${plan}\n## Owner decision\n${first.output.data?.["confirmLine"]}\n> Go ahead.\n`);
-    const confirmed = await p.run(words.slice(1), elsewhere.cwd);
+    const confirmed = await p.run(later.slice(1), elsewhere.cwd);
     expect(confirmed).toMatchObject({ exit: 0, result: "APPROVE", caseId: id, data: { planPath: path, confirmed: true, confirmedFrom: `${id}/r1` } });
     expect(p.store(s => s.listCases())).toMatchObject([{ caseId: id, status: "approve", worktreePath: normalizeWorktreePath(repo) }]);
     expect(p.starts).toHaveLength(1);
+  });
+
+  const linked = process.platform === "win32" ? ["linked repo"] : ["linked repo", "team\\linked"];
+  it.each(linked)("only suggests a verified linked worktree in why (%s)", async name => {
+    const p = project(), repo = join(p.box, name);
+    p.git("worktree", "add", "-q", "-b", "side", repo);
+    writeFileSync(p.plan, plan);
+    const first = await runCli(["oracle", "plan", p.plan, "--repo-root", repo], p.ctx);
+    expect(isSameFsPath(argumentsOf(commandOf(first.plainText)).at(-1)!, repo)).toBe(true);
+    const why = await runCli(["why", String(first.output.data?.["caseId"])], { ...p.ctx, reviewProgress: () => {} });
+    expect(why.plainText).toContain(String(first.output.data?.["confirmLine"]));
+    if (name.includes("\\")) {
+      expect(why.plainText).not.toContain("owlgate oracle plan ");
+      expect(why.plainText).toContain("original --repo-root");
+    } else {
+      expect(isSameFsPath(argumentsOf(commandOf(why.plainText)).at(-1)!, repo)).toBe(true);
+    }
   });
 
   it("rejects split targets before dispatch even when the prefix is a plan", async () => {
