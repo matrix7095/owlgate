@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.4.15
+
+### Patch Changes
+
+- 4636d06: Use English for CLI guidance, worker instructions, copied answers and documentation in either panel language. Check for applicable owner answers before asking again and compare reversible choices against the requested outcome. Existing confirmation and delegation rules still apply.
+
 ## 5.4.14
 
 ### Patch Changes
