@@ -22,7 +22,7 @@ async function openCard(agents: readonly unknown[], enabled = true, actionError?
   h.setup();
   await h.flush();
   const button = (label: string): VNode[] => findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === label);
-  const toggle = () => h.press(findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("Agent 接入"))[0]!);
+  const toggle = () => h.press(findNodes(h.Panel(), (n) => n.type === "IconButton" && (n.props["label"] === "展开 Agent 名单" || n.props["label"] === "收起 Agent 名单"))[0]!);
   const refresh = async (next: readonly unknown[] | null = status.agents) => {
     failRefresh = next === null;
     if (next) status.agents = next;

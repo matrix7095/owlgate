@@ -1,4 +1,5 @@
 import { read } from "orca";
+import { m } from "../../i18n/index.js";
 import { normalizeWorktreePath } from "../../worktree-path.js";
 import { type EditedPolicy, readEditedPolicy } from "../flow/draft.js";
 import { worktreeName } from "../flow/worktree.js";
@@ -34,6 +35,11 @@ export function readSettingsView(host: HostView): SettingsView {
   };
 }
 /** The draft differs from the policy and is good, so it can be saved. */
+/** Why the draft cannot be saved, for the save bar. A field that shows its own error is only pointed to, so the same words do not stand twice. */
+export function whyNotSaved({ host: { locale }, check }: SettingsView): string | null {
+  if (check.ok) return null;
+  return Object.values(check.fieldErrors).includes(check.reason) ? m.settings_save_blocked_fields({}, { locale }) : check.reason;
+}
 export const canSaveDraft = ({ host, edited: { isDirty, policy }, check }: SettingsView): boolean => Boolean(isDirty && policy && check.ok && check.hasChanges && !host.isLocked);
 /** Says where the values of a project come from. */
 export const isOverridden = ({ edited: { isGlobal, policy } }: SettingsView, key: string): boolean => !isGlobal && policy?.fieldSources?.[key] === "repo";

@@ -66,6 +66,14 @@ function question(s: Sample): Scenario {
   });
 }
 
+/** A paired host whose CLI is older than the plugin while the automatic update is on, with the versions open. */
+function systemOutdated(s: Sample): Scenario {
+  const syncedAt = new Date(s.nowMs - 28_000).toISOString();
+  return scenario(s, { ...SYSTEM_SETTINGS, activeHost: "env:Gcp", "panel.checkSeed": { versionOpen: true } }, {
+    ...s.snap, hostId: "env:Gcp", lastSuccessAt: syncedAt, timelineSyncedAt: syncedAt, refreshedAt: syncedAt, connection: s.text("配对环境 Gcp", "Paired Gcp"),
+    cliVersion: "1.10.2", cliUpdateAvailable: true, cliAutoUpdate: { enabled: true, status: "idle" },
+  });
+}
 const orcaCliMissing = (s: Sample) => scenario(s, { panelTab: "timeline", activeHost: "local" }, { ...s.snap, hosts: SAMPLE_HOSTS.slice(0, 1), hostDiscoveryIssue: "orca_cli_missing" });
 const cliMissing = (s: Sample) => scenario(s, { panelTab: "timeline", activeHost: "env:BuildPC" }, {
   ...s.snap, hostId: "env:BuildPC", cliVersion: null, cliMissing: true, localCliPath: null, connection: s.text("配对环境 BuildPC", "Paired BuildPC"),
@@ -127,6 +135,7 @@ const VIEWS = {
   settings_system_ready: (s: Sample) => scenario(s, SYSTEM_SETTINGS, s.snap, {
     "v1.guidance.status": { ok: true, hostId: s.snap.hostId, status: { enabled: true, agents: READY_AGENTS } },
   }),
+  settings_system_outdated: systemOutdated,
   orca_cli_missing: orcaCliMissing,
   cli_missing: cliMissing,
   timeline_confirm: (s: Sample) => planWaits(s, waitForConfirmation(s)),

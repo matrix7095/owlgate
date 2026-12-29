@@ -1,11 +1,12 @@
-import { Collapsible, read, Row, set, Spinner, Stack, Switch, Text } from "orca";
+import { Collapsible, read, Row, set, Spinner, Stack, Text } from "orca";
 import { m } from "../../i18n/index.js";
 import type { PluginUpdateView } from "../../views/snapshot.js";
 import { checkUpdate, installCli, updatePlugin } from "../flow/host-actions.js";
 import { copyText } from "../flow/navigation.js";
 import { setAutoUpdate } from "../flow/switches.js";
-import { checkingUpdateAtom, openTipAtom } from "../state/atoms.js";
-import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow, StatusPill } from "../ui/layout.js";
+import { checkingUpdateAtom, checkSeedAtom, openTipAtom } from "../state/atoms.js";
+import { SectionCard, SwitchRow } from "../ui/cards.js";
+import { Btn, GhostIcon, Grow, HRow, Muted, SplitRow } from "../ui/layout.js";
 import type { HostView } from "../view/host-view.js";
 import { readVersionView, type VersionView } from "../view/version-view.js";
 
@@ -17,28 +18,21 @@ function PluginCommand({ update: { approvalCommand, command, isDevInstall }, vie
   if (approvalCommand) return <Stack gap="none"><Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text><Muted>{approvalCommand}</Muted></Stack>;
   return isDevInstall ? <Muted>{m.system_plugin_dev_hint({}, lo)}</Muted> : <Command command={command} label={m.system_plugin_cmd_copy_aria({}, lo)} copied={m.system_plugin_cmd_copied({}, lo)} />;
 }
-function AutoUpdateState({ auto, view: { locale } }: { readonly auto: VersionView["auto"]; readonly view: HostView }) {
+function AutoUpdateState({ auto, view: { locale, cli, pending } }: { readonly auto: VersionView["auto"]; readonly view: HostView }) {
   const lo = { locale }, syncing = m.system_cli_auto_update_syncing({}, lo);
   if (auto?.envDisabled) return <Muted>{m.system_cli_auto_update_env_disabled({}, lo)}</Muted>;
   if (auto?.status === "syncing") return <HRow><Spinner label={syncing} labelHidden /><Muted>{syncing}</Muted></HRow>;
   if (auto?.status === "deferred_busy") return <Muted>{m.system_cli_auto_update_deferred({}, lo)}</Muted>;
   if (auto?.status === "skipped_unmanaged") return <Text size="xs" tone="warning">{m.system_cli_auto_update_unmanaged({}, lo)}</Text>;
-  return auto?.status === "tripped" ? <Text size="xs" tone="warning">{m.system_cli_auto_update_tripped({ detail: auto.detail ?? "error" }, lo)}</Text> : null;
+  if (auto?.status === "tripped") return <Text size="xs" tone="warning">{m.system_cli_auto_update_tripped({ detail: auto.detail ?? "error" }, lo)}</Text>;
+  // On, with an old CLI and nothing going on: without a word the switch and the version would contradict each other.
+  return (auto?.enabled ?? true) && cli.isOld && cli.wanted !== null && pending !== "install-cli" ? <Muted>{m.system_cli_auto_update_waiting({ version: cli.wanted }, lo)}</Muted> : null;
 }
 function AutoUpdate({ versions: { auto, update }, view }: { readonly versions: VersionView; readonly view: HostView }) {
   const lo = { locale: view.locale }, isOn = auto?.enabled ?? true, tip = read(openTipAtom), about = update ? m.system_cli_auto_update_hint_plugin({ version: update.latestVersion }, lo) : m.system_cli_auto_update_hint({}, lo);
   return (
     <>
-      <SplitRow>
-        <Grow>
-          <HRow>
-            <Text size="sm" weight="medium" truncate>{m.system_cli_auto_update_label({}, lo)}</Text>
-            <GhostIcon icon="info" label={m.system_cli_auto_update_info_label({}, lo)} tooltip={about} onPress={() => set(openTipAtom, { ...tip, autoUpdate: !tip.autoUpdate })} />
-          </HRow>
-        </Grow>
-        <NoShrink><Switch label={isOn ? m.common_on({}, lo) : m.common_off({}, lo)} checked={isOn} disabled={Boolean(auto?.envDisabled)} onChange={setAutoUpdate} /></NoShrink>
-      </SplitRow>
-      {tip.autoUpdate ? <Muted>{about}</Muted> : null}
+      <SwitchRow label={m.system_cli_auto_update_label({}, lo)} checked={isOn} disabled={Boolean(auto?.envDisabled)} onChange={setAutoUpdate} info={{ label: m.system_cli_auto_update_info_label({}, lo), about, isOpen: Boolean(tip.autoUpdate), onToggle: () => set(openTipAtom, { ...tip, autoUpdate: !tip.autoUpdate }) }} />
       <AutoUpdateState auto={auto} view={view} />
     </>
   );
@@ -63,15 +57,16 @@ function Buttons({ versions: { update, auto }, view: { snap, cli, locale, isBusy
 export function VersionCard({ view, canAccent }: { readonly view: HostView; readonly canAccent: boolean }) {
   const versions = readVersionView(view), { text, badge, update, command, needsAttention } = versions, lo = { locale: view.locale };
   return (
-    // The key opens the card again when a problem comes up.
-    <Collapsible key={`version:${view.hostId}:${needsAttention ? "attn" : "ok"}`} title={m.system_version_title({}, lo)} description={badge ? `${text} · ${badge.label}` : text} defaultOpen={needsAttention}>
+    <SectionCard>
+    {/* The key opens the card again when a problem comes up. The line under the title stays when it is open, so the body does not say the versions again. */}
+    <Collapsible key={`version:${view.hostId}:${needsAttention ? "attn" : "ok"}`} title={m.system_version_title({}, lo)} description={badge ? `${text} · ${badge.label}` : text} defaultOpen={needsAttention || Boolean(read(checkSeedAtom)?.versionOpen)}>
       <Stack gap="xs">
-        <SplitRow><Grow><Text size="xs" truncate>{text}</Text></Grow>{badge ? <NoShrink><StatusPill {...badge} /></NoShrink> : null}</SplitRow>
         {update ? <PluginCommand update={update} view={view} /> : null}
         {command ? <Command command={command} label={m.system_upgrade_cmd_copy_aria({}, lo)} copied={m.system_upgrade_cmd_copied({}, lo)} /> : null}
         <AutoUpdate versions={versions} view={view} />
         <Buttons versions={versions} view={view} canAccent={canAccent} />
       </Stack>
     </Collapsible>
+    </SectionCard>
   );
 }
