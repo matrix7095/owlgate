@@ -13759,7 +13759,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.17", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.18", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13768,6 +13768,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var STORAGE = {
   activeHost: "activeHost",
+  followWorkspace: "followWorkspace",
   locale: "locale:v1",
   diagLogs: "diagnosticLogs",
   snapshot: "snapshotCache:v1",
@@ -16913,7 +16914,7 @@ function runCliOnPairedEnv(envName, args, options = {}) {
   if (isTransportOff()) return Promise.resolve(cancelled(` remote command on ${envName}`));
   let host = pairedHost(envName), call = new RemoteCall(host, args, options), run2 = () => host.enqueue(() => call.run(), priority, call.isReadOnly);
   if (!call.isReadOnly) return run2();
-  let key = JSON.stringify([call.startEpoch, call.identity, objectId(hostApi), orcaBin, objectId(runJson), priority, timeoutMs, createTimeoutMs, pollIntervalMs, sweepOrphans, args]), known2 = host.reads.get(key);
+  let key = JSON.stringify([call.startEpoch, call.identity, objectId(hostApi), orcaBin, objectId(runJson), priority, timeoutMs, createTimeoutMs, pollIntervalMs, sweepOrphans, args, isPanelStatus(args) ? options.statusVisit : null]), known2 = host.reads.get(key);
   if (known2)
     return onExecDiag && !known2.listeners.includes(onExecDiag) && known2.listeners.push(onExecDiag), known2.promise;
   let reading = { promise: run2(), listeners: call.listeners };
@@ -17049,8 +17050,8 @@ var NO_PROJECTS2 = { repos: [], hiddenPaths: [], ambiguousNames: [], fromWorkspa
   ops;
   locale;
   run(args) {
-    let { runRemote, watch } = this.ops;
-    return runRemote ? runRemote(this.name, args) : runCliOnPairedEnv(this.name, args, { ...this.options(), ...compact({ watch }) });
+    let { runRemote, watch, statusVisit } = this.ops;
+    return runRemote ? runRemote(this.name, args) : runCliOnPairedEnv(this.name, args, { ...this.options(), ...compact({ watch, statusVisit }) });
   }
   installCli() {
     let { installCli: installCli2, locale, orcaBin } = this.ops;
@@ -17674,8 +17675,8 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
   async read(request3 = {}) {
     let { session, whenRead } = this.parts, hostId = session.hostOf(request3.hostId), host = parseHostKey(hostId);
     this.checkFocus(request3);
-    let task = { request: request3, hostId, envName: host.kind === "paired" ? host.envName : null, localSeq: session.localFocusSeq };
-    if (request3.repoRoot && !request3.isProbe && session.chooseRepo(hostId, request3.repoRoot), request3.force) for (let listener of this.forced) listener(hostId);
+    let task = { request: request3, hostId, envName: host.kind === "paired" ? host.envName : null, visit: session.focusSeq, localSeq: session.localFocusSeq };
+    if (request3.force) for (let listener of this.forced) listener(hostId);
     return !task.envName && (request3.force || request3.bypassScriptCache) && clearDelegationProbeCache(), await whenRead(), this.checkFocus(request3), await this.fromCache(task) ?? (task.envName ? this.readPaired(task, task.envName) : this.readLocal(task));
   }
   checkFocus({ focusSeq }) {
@@ -17685,17 +17686,21 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
   async known(hostId, repoRoot) {
     let { snapshots, board, whenRead } = this.parts;
     await whenRead();
-    let base = snapshots.good(hostId)?.snap ?? snapshots.last(hostId), known2 = (repoRoot ? snapshots.goodRepo(hostId, repoRoot)?.snap : void 0) ?? (base && repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base);
-    return known2 ? board.withIssue(known2) : null;
+    let last = snapshots.last(hostId);
+    if (last && (last.dataStale || last.cliMissing || last.hostError || last.hosts.find((host) => host.hostId === hostId)?.stale)) return board.describe(last);
+    let exact = repoRoot ? snapshots.goodRepo(hostId, repoRoot) : void 0, entry = exact ?? snapshots.good(hostId), base = entry?.snap ?? last;
+    if (!base) return null;
+    let known2 = repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base;
+    return board.describe(entry?.liveAt === void 0 && !known2.persistPruned ? { ...known2, dataStale: !0 } : known2);
   }
   /** On this machine the focus can move to another repository while the request waits. */
   repoOf({ request: request3, hostId, envName, localSeq }) {
     let { session } = this.parts, { repoRoot, focus: focus2, focusSeq } = request3, chosen = session.chosenRepo(hostId);
     return repoRoot || (!envName && focusSeq === void 0 && session.localFocusSeq !== localSeq ? session.shownRepo(hostId) : focus2?.hostId === hostId && focus2.repoRoot ? focus2.repoRoot : chosen ?? (envName ? null : session.focusedRepo(hostId)));
   }
-  isOver({ request: request3, envName, localSeq }) {
-    let { session } = this.parts;
-    return session.isOutdated(request3.focusSeq) || !envName && session.localFocusSeq !== localSeq;
+  isOver({ request: request3, hostId, envName, localSeq }) {
+    let { session } = this.parts, chosen = session.chosenRepo(hostId);
+    return session.isOutdated(request3.focusSeq) || !envName && session.localFocusSeq !== localSeq || !!((request3.exactRepo || request3.force) && request3.repoRoot && chosen && !isSameRepo(request3.repoRoot, chosen));
   }
   async fromCache(task) {
     let { snapshots, policies, now } = this.parts, { request: request3, hostId } = task, { force, maxAgeMs = 0 } = request3, repoRoot = this.repoOf(task), usable = (entry) => {
@@ -17704,7 +17709,7 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
     };
     if (force || maxAgeMs <= 0) return null;
     let host = usable(snapshots.good(hostId)), exact = repoRoot ? usable(snapshots.goodRepo(hostId, repoRoot)) ?? (host?.repoRoot === repoRoot ? host : void 0) : host;
-    if (exact || !host || !repoRoot) return exact ? this.adopt(task, exact) : null;
+    if (exact || !host || !repoRoot || request3.exactRepo) return exact ? this.adopt(task, exact) : null;
     let policy = policies.fresh(hostId, repoRoot, maxAgeMs)?.policy ?? await this.readPolicy(hostId, repoRoot);
     return this.checkFocus(request3), policy ? this.adopt(task, withRepo(host, repoRoot, policy)) : null;
   }
@@ -17716,7 +17721,7 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
   /** A known snapshot of this machine becomes the newest one again when it shows the repository in use. */
   adopt(task, snap) {
     let { session, snapshots, board } = this.parts, { hostId, envName } = task, shown = session.shownRepo(hostId);
-    return !envName && !this.isOver(task) && (!shown || isSameRepo(snap.repoRoot, shown)) && snapshots.last(hostId) !== snap ? board.commit(snap) : board.withIssue(snap);
+    return !envName && !this.isOver(task) && (!shown || isSameRepo(snap.repoRoot, shown)) && snapshots.last(hostId) !== snap ? board.commit(snap) : board.describe(snap);
   }
   async readPaired(task, envName) {
     let { policies, log } = this.parts, { hostId, request: request3 } = task, repoRoot = this.repoOf(task), running2 = this.reads.get(hostId);
@@ -17724,10 +17729,13 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
       return invalidatePairedEnvRepos(envName), this.start(task, hostId, !0);
     let waiting = this.whileWaiting(hostId, repoRoot);
     if (waiting) return waiting;
+    if (request3.focusSeq !== void 0)
+      return this.checkFocus(request3), this.start(task, hostId, !0);
     if (!running2) return this.start(task, hostId, !1);
     log.add({ level: "info", event: "snapshot.cache", hostId, detail: "source=inflight" });
     let base = await running2;
     if (!repoRoot || base.repoRoot === repoRoot) return base;
+    if (request3.exactRepo) return this.start(task, `${hostId}\0${repoRoot}`, !1);
     let policy = policies.get(hostId, repoRoot)?.policy ?? await this.readPolicy(hostId, repoRoot);
     return policy ? withRepo(base, repoRoot, policy) : this.start(task, `${hostId}\0${repoRoot}`, !1);
   }
@@ -17765,7 +17773,7 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
     directory.issue && log.add({ level: "warn", event: "hosts.discover", hostId: "local", detail: directory.issue });
     let focus2 = request3.focus ?? await locator.locate({ hosts: hosts2 }), focused = focus2.hostId === hostId && !this.isOver(task) ? focus2.repoRoot : null, asked = request3.repoRoot ?? null;
     focused ? session.focusRepo(hostId, focused) : envName && asked && !session.focusedRepo(hostId) && session.focusRepo(hostId, asked);
-    let active2 = focused ?? session.focusedRepo(hostId) ?? (this.isOver(task) ? null : asked) ?? session.chosenRepo(hostId), fetch2 = { ...task, isNewest: () => this.newest.get(hostId) === seq, seq, startedAt, repoRoot: asked ?? active2, active: active2, hosts: hosts2, readyAt: now() };
+    let active2 = focused ?? session.focusedRepo(hostId) ?? (this.isOver(task) ? null : asked) ?? session.chosenRepo(hostId), fetch2 = { ...task, isNewest: () => this.newest.get(hostId) === seq, seq, startedAt, repoRoot: asked ?? (session.isFollowing ? active2 : session.chosenRepo(hostId) ?? active2), active: active2, hosts: hosts2, readyAt: now() };
     return envName ? this.fetchPaired(fetch2, envName, `discoverMs=${listedAt - startedAt} workspaceMs=${fetch2.readyAt - listedAt}`) : this.fetchLocal(fetch2);
   }
   async fetchLocal(task) {
@@ -17781,7 +17789,9 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
     return log.add({ level: error ? "warn" : "info", event: "v1.snapshot", hostId, durationMs: now() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${error ? ` policyErr=${error}` : ""}` }), isKept && !request3.skipUpdate && this.announce({ snap, isReachable: !0 }), snap;
   }
   async fetchPaired(task, envName, timing) {
-    let { session, policies, board, log, now, isPolicyWriting, remoteOps } = this.parts, { request: request3, hostId, repoRoot, active: active2, seq, isNewest } = task, known2 = active2 && !isPolicyWriting(hostId, active2) ? policies.fresh(hostId, active2, POLICY_TTL_MS)?.policy ?? null : null, raw = await readPairedSnapshot(new PairedAccess(envName, remoteOps()), {
+    let { session, policies, board, log, now, isPolicyWriting, remoteOps } = this.parts, { request: request3, hostId, repoRoot, active: active2, seq, isNewest } = task, known2 = active2 && !isPolicyWriting(hostId, active2) ? policies.fresh(hostId, active2, POLICY_TTL_MS)?.policy ?? null : null;
+    this.checkFocus(request3);
+    let raw = await readPairedSnapshot(new PairedAccess(envName, { ...remoteOps(), statusVisit: task.visit }), {
       hostId,
       hosts: hostOptions(task.hosts, session.activeHost, session.locale),
       repoRoot,
@@ -17791,14 +17801,15 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
         isPolicyWriting(hostId, repo) || policies.put(hostId, repo, policy);
       },
       ...request3.previewId !== void 0 && request3.repoRoot ? { onPreview: (preview) => this.preview(task, request3.previewId, preview) } : {}
-    }), isNow = isNewest(), { shown, isFailed, isReachable } = this.judge(task, raw, isNow), snap = isNow ? board.commit(shown) : board.describe(shown);
-    return log.add({
+    }), isNow = isNewest() && !this.isOver(task), { shown, isFailed, isReachable } = this.judge(task, raw, isNow), snap = isNow ? board.commit(shown) : board.describe(shown);
+    if (log.add({
       level: snap.hostError || snap.cliMissing ? "warn" : "info",
       event: "v1.snapshot",
       hostId,
       durationMs: now() - task.startedAt,
       detail: `seq=${seq} source=live ${timing} statusMs=${now() - task.readyAt} pipelines=${snap.pipelines.length} stale=${isFailed} ${snap.hostError ?? ""}`
-    }), isNow && !request3.skipUpdate && this.announce({ snap, isReachable }), snap;
+    }), !isNow && request3.focusSeq !== void 0) throw new Error("OBSOLETE_WORKSPACE_REQ");
+    return isNow && !request3.skipUpdate && this.announce({ snap, isReachable }), snap;
   }
   /** A failure keeps the last good state on the screen, and makes the next question wait. */
   judge({ hostId, repoRoot }, raw, isNow) {
@@ -17904,6 +17915,7 @@ function syncBadge(locale, host, error, refreshing) {
 var show = ({ text: text4, tone, tip }) => ({ id: "owlgate", icon: "gauge", text: text4, tone, tooltip: tip });
 function describeStatusBar(snap, locale = DEFAULT_LOCALE, nowMs, isSyncing = !1) {
   let o = { locale };
+  if (!snap && isSyncing) return show({ text: `OwlGate \xB7 ${m.header_status_syncing({}, o)}`, tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   if (!snap) return show({ text: "OwlGate", tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   let current = snap.hosts.find(({ hostId }) => hostId === snap.hostId), host = formatLocalHostLabel(snap.hostId, current?.label, locale);
   if (snap.cliMissing) return show({ text: m.statusbar_disconnected({}, o), tone: "danger", tip: m.statusbar_tip_cli_missing({ host }, o) });
@@ -17974,13 +17986,16 @@ var StatusBar = class {
   }
   parts;
   shown = "";
+  awaitingFocus = !1;
   timer;
   /** The hosts for which the panel waits now, one entry for each request. */
   waiting = [];
   draw(snap = this.known(this.parts.session.activeHost)) {
     let { orca, session, now } = this.parts, nowMs = now();
     if (this.stop(), !orca.host.has?.("statusBar.update")) return;
-    let entry = describeStatusBar(snap, session.locale, nowMs, snap !== null && this.waiting.includes(snap.hostId)), key = JSON.stringify(entry);
+    let target = session.chosenRepo(session.activeHost);
+    (this.awaitingFocus || snap && target && normRepoPathKey(snap.repoRoot ?? "") !== normRepoPathKey(target)) && (snap = null);
+    let entry = describeStatusBar(snap, session.locale, nowMs, this.awaitingFocus || this.waiting.includes(session.activeHost)), key = JSON.stringify(entry);
     key !== this.shown && callHost(orca.host, "statusBar.update", entry).catch(() => {
     }), this.shown = key;
     let { delayMs, kind, refreshScript } = computeNextStatusBarTick(snap, nowMs);
@@ -20867,10 +20882,14 @@ var AGENT_WAIT_MS = 500, LIST_WAIT_MS = 200, SAME_PLACE_MS = 1500, textOf8 = (va
   }
   parts;
   listTimer;
+  lastWorkspace = null;
+  unresolved = !1;
+  lookup = 0;
+  pending = null;
   /** Orca can send an event without data, and can still send one after the plugin was unloaded. */
   listen(track2) {
     let { orca: { events }, session } = this.parts, guarded = (handle) => (raw) => session.isDisposed ? void 0 : handle(isPlainObject(raw) ? raw : {});
-    track2(events?.on("agent.status.changed", guarded((event) => this.onAgent(event)))), track2(events?.on("workspace.created", guarded((event) => this.onCreated(event)))), track2(events?.on("workspace.removed", guarded((event) => this.onRemoved(event)))), track2(events?.on("workspace.changed", guarded((event) => this.onFocus(event))));
+    track2(events?.on("agent.status.changed", guarded((event) => this.onAgent(event)))), track2(events?.on("workspace.created", guarded((event) => this.onCreated(event)))), track2(events?.on("workspace.removed", guarded((event) => this.onRemoved(event)))), this.parts.locator.onResolved = (focus2) => this.showWorkspace(focus2, session.focusSeq), track2(events?.on("workspace.changed", guarded((event) => this.follow(event))));
   }
   stop() {
     clearTimeout(this.listTimer);
@@ -20899,30 +20918,63 @@ var AGENT_WAIT_MS = 500, LIST_WAIT_MS = 200, SAME_PLACE_MS = 1500, textOf8 = (va
       this.parts.locator.refresh();
     }, LIST_WAIT_MS).unref();
   }
+  /** A successful panel lookup can recover a missing context without another change event. */
+  async workspace() {
+    let { session, locator } = this.parts, seq = session.focusSeq, lookup = ++this.lookup, focus2 = await locator.locate();
+    return this.unresolved && lookup === this.lookup && session.isFollowing && focus2.workspaceId && focus2.hostId && focus2.repoRoot && !focus2.unresolved && this.showWorkspace(focus2, seq), focus2;
+  }
+  follow(event) {
+    let id = textOf8(event.context?.workspaceId);
+    if (id && this.pending?.id === id) return this.pending.read;
+    let read = this.onFocus(event).finally(() => {
+      this.pending?.read === read && (this.pending = null);
+    });
+    return this.pending = id ? { id, read } : null, read;
+  }
   async onFocus(event) {
-    let { orca, session, locator, log, now } = this.parts, startedAt = now();
+    let { session, locator, log, now, statusBar } = this.parts, startedAt = now();
     "context" in event && (session.focusedWorkspaceId = textOf8(event.context?.workspaceId));
     let seq = session.nextFocus(), isLate = () => session.isDisposed || session.isOutdated(seq);
-    if (await locator.refresh(), isLate()) return;
+    if (session.isFollowing && (statusBar.awaitingFocus = !0, statusBar.draw()), await Promise.all([locator.refresh(), session.readFollow()]), isLate()) return;
     let focus2 = await locator.locate({ isListFresh: !0 });
     if (isLate()) return;
-    let { workspaceId, repoRoot, unresolved } = focus2, hostId = focus2.hostId ?? session.activeHost;
+    let { repoRoot, unresolved } = focus2, hostId = focus2.hostId ?? session.activeHost;
     log.add({
       level: unresolved ? "warn" : "info",
       event: "workspace.changed",
       hostId,
       durationMs: now() - startedAt,
       detail: `seq=${seq} resolved=${!unresolved} hostChanged=${hostId !== session.activeHost} repoChanged=${!!(repoRoot && session.chosenRepo(hostId) !== repoRoot)}`
-    }), this.takeFocus(focus2), workspaceId && orca.panels.post("v1.workspaceHost.changed", focus2), focus2.hostId === "local" && session.activeHost === "local" && await this.showFocus(focus2, seq);
+    }), await this.showWorkspace(focus2, seq);
   }
-  takeFocus({ hostId, repoRoot, workspaceId }) {
-    let { session, reader } = this.parts;
-    workspaceId && (session.focusedWorkspaceId = workspaceId), hostId === "local" && (session.nextLocalFocus(), reader.abandon(hostId)), hostId && repoRoot && (session.focusRepo(hostId, repoRoot), session.chooseRepo(hostId, repoRoot));
+  async showWorkspace(focus2, seq) {
+    let { session, orca, reader, statusBar } = this.parts, { hostId, repoRoot, workspaceId } = focus2;
+    if (session.isDisposed || session.isOutdated(seq)) return;
+    if (orca.panels.post("v1.workspaceHost.changed", focus2), !session.isFollowing) {
+      this.lastWorkspace = null, this.unresolved = !1, statusBar.awaitingFocus = !1, statusBar.draw();
+      return;
+    }
+    if (!hostId || !repoRoot || !workspaceId || focus2.unresolved) {
+      this.unresolved = !0, this.lastWorkspace = null, statusBar.awaitingFocus = !0, statusBar.draw();
+      return;
+    }
+    this.unresolved = !1;
+    let same2 = this.lastWorkspace === workspaceId && session.activeHost === hostId && session.chosenRepo(hostId) === repoRoot;
+    this.lastWorkspace = workspaceId, session.setActiveHost(hostId, repoRoot);
+    let current = () => !session.isDisposed && session.isFollowing && !session.isOutdated(seq) && session.activeHost === hostId && session.chosenRepo(hostId) === repoRoot;
+    if (hostId === "local")
+      session.nextLocalFocus(), reader.abandon(hostId), await this.showFocus(focus2, seq);
+    else if (orca.host.has?.("statusBar.update")) {
+      let snap = await reader.read({ hostId, repoRoot, focus: focus2, focusSeq: seq, skipUpdate: !0, exactRepo: !0, maxAgeMs: same2 ? SAME_PLACE_MS : 0 }).catch(() => null);
+      if (!current()) return;
+      snap && orca.panels.post("v1.snapshot.updated", snap);
+    }
+    current() && (statusBar.awaitingFocus = !1, statusBar.draw());
   }
   /** When the panel shows this place already, a state that was read a moment ago is good enough. */
   showFocus(focus2, focusSeq) {
     let { snapshots, reader, live } = this.parts, known2 = snapshots.good("local")?.snap, place = normalizeWorktreePathKey(focus2.repoRoot ?? focus2.worktreePath), isShown = place !== "" && place === normalizeWorktreePathKey(known2?.worktreeDiff?.worktreePath ?? known2?.repoRoot);
-    return live.pushLocal({ focus: focus2, focusSeq, ...isShown && !reader.running("local") ? { maxAgeMs: SAME_PLACE_MS } : {} });
+    return live.pushLocal({ focus: focus2, focusSeq, skipUpdate: !0, ...isShown && !reader.running("local") ? { maxAgeMs: SAME_PLACE_MS } : {} });
   }
 };
 
@@ -21623,10 +21675,10 @@ function answerPanel({ panels }, parts) {
     let shown = session.setActiveHost(hostId, repoRoot);
     return statusBar.draw(), shown;
   };
-  on("v1.workspaceHost", () => locator.locate()), on("v1.activeHost.set", ({ hostId, repoRoot }) => ({ ok: !0, hostId: showHost(hostId, repoRoot) })), on("v1.setLocale", ({ preference, locale }) => {
+  on("v1.workspaceHost", () => parts.events.workspace()), on("v1.activeHost.set", ({ hostId, repoRoot, followWorkspace }) => (typeof followWorkspace == "boolean" && session.setFollowing(followWorkspace), session.isFollowing || (statusBar.awaitingFocus = !1), { ok: !0, hostId: showHost(hostId, repoRoot) })), on("v1.setLocale", ({ preference, locale }) => {
     let chosen = session.setLocale(isLocalePreference(preference) ? preference : "auto", locale);
     return statusBar.draw(), { ok: !0, locale: chosen };
-  }), on("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs }) => cachedOnly ? reader.known(session.hostOf(hostId), repoRoot) : (showHost(hostId, repoRoot), statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs })))), on("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId))), on("v1.models.list", async (request3) => (await whenRead(), models.list(listOf2(request3)))), on("v1.quotas.list", (request3) => quotas.list(listOf2(request3))), on("v1.guidance.status", (request3) => guidance.status(listOf2(request3))), on("v1.guidance.action", ({ action, agent, ...request3 }) => guidance.change({ hostId: session.hostOf(request3.hostId), action, agent, locale: session.localeOf(request3) })), on("v1.config.show", async (request3) => (await whenRead(), editor.show(request3))), on("v1.config.save", (request3) => editor.save(request3)), on("v1.config.unset", (request3) => editor.unset(request3)), on("v1.config.promote", (request3) => editor.promote(request3)), on("v1.policyTest", async (request3) => {
+  }), on("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs, exactRepo, isProbe }) => cachedOnly ? reader.known(session.hostOf(hostId), repoRoot) : (isProbe || showHost(hostId, repoRoot), statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs, exactRepo })))), on("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId))), on("v1.models.list", async (request3) => (await whenRead(), models.list(listOf2(request3)))), on("v1.quotas.list", (request3) => quotas.list(listOf2(request3))), on("v1.guidance.status", (request3) => guidance.status(listOf2(request3))), on("v1.guidance.action", ({ action, agent, ...request3 }) => guidance.change({ hostId: session.hostOf(request3.hostId), action, agent, locale: session.localeOf(request3) })), on("v1.config.show", async (request3) => (await whenRead(), editor.show(request3))), on("v1.config.save", (request3) => editor.save(request3)), on("v1.config.unset", (request3) => editor.unset(request3)), on("v1.config.promote", (request3) => editor.promote(request3)), on("v1.policyTest", async (request3) => {
     let { hostId, force } = listOf2(request3), repoRoot = await locator.repoFor(hostId, request3.repoRoot);
     return repoRoot ? tests.run(hostId, repoRoot, force) : { ok: !1, error: m.worker_config_missing_repo({}, { locale: session.locale }) };
   }), on("v1.pause.set", (request3) => presence.setPaused({ ...request3, paused: !!request3.paused })), on("v1.worktreeBadge.set", (request3) => presence.setBadge(request3)), on("v1.delegation.grantLease", (request3) => presence.grant(request3)), on("v1.delegation.revokeLease", (request3) => presence.revoke(request3)), on("v1.delegation.reviewDecision", (request3) => presence.review(request3)), on("v1.delegation.testScript", async ({ script, timezone, quietWindow, ...request3 }) => (await parts.ping.clients.for(session.hostOf(request3.hostId), session.localeOf(request3))).testScript({ script, timezone, quietWindow })), on("v1.installCli", (request3) => updates.cli.install(session.hostOf(request3.hostId), { repoRoot: request3.repoRoot, locale: session.localeOf(request3) })), on("v1.cliAutoUpdate.set", (request3) => switchUpdates(updates, log, session.hostOf(request3.hostId), !!request3.enabled, session.localeOf(request3))), on("v1.updatePlugin", (request3) => updates.plugin.update(request3)), on("v1.checkUpdate", (request3) => updates.plugin.check(request3)), on("v1.jump", (request3) => navigator2.jump(request3)), on("v1.openFile", (request3) => navigator2.openFile(request3)), on("v1.rubrics.createTemplate", (request3) => navigator2.createRubric(request3)), on("diagnostics.list", ({ hostId }) => report.list(session.hostOf(hostId))), on("diagnostics.copy", ({ text: text4 }) => report.copy(text4)), on("diagnostics.export", ({ hostId, text: text4 }) => report.export(session.hostOf(hostId), text4)), on("diagnostics.clear", async ({ hostId }) => (await log.clear(hostId), { ok: !0 }));
@@ -21660,6 +21712,8 @@ var WorkerSession = class {
   focused = /* @__PURE__ */ new Map();
   /** Counts focus changes. Work that began before the last change must not show its result. */
   focusChanges = 0;
+  follows = !0;
+  followRevision = 0;
   localFocusChanges = 0;
   focusedWorkspaceId = null;
   isDisposed = !1;
@@ -21700,7 +21754,18 @@ var WorkerSession = class {
     return this.focused.get(hostId) ?? null;
   }
   shownRepo(hostId) {
-    return this.focusedRepo(hostId) ?? this.chosenRepo(hostId);
+    return this.isFollowing ? this.focusedRepo(hostId) ?? this.chosenRepo(hostId) : this.chosenRepo(hostId) ?? this.focusedRepo(hostId);
+  }
+  get isFollowing() {
+    return this.follows;
+  }
+  setFollowing(follow) {
+    this.followRevision++, this.follows !== follow && this.nextFocus(), this.follows = follow;
+  }
+  /** A panel choice made while reading storage always wins. */
+  async readFollow() {
+    let revision = ++this.followRevision, value = await this.storage.get(STORAGE.followWorkspace).catch(() => !1);
+    revision === this.followRevision && (this.follows = value !== !1);
   }
   get focusSeq() {
     return this.focusChanges;
@@ -21723,7 +21788,7 @@ var WorkerSession = class {
   }
   /** What the owner did since the start counts more than what was stored. */
   async readStored() {
-    let [host, locale] = await Promise.all([STORAGE.activeHost, STORAGE.locale].map((key) => this.storage.get(key).catch(() => null)));
+    let [host, locale] = await Promise.all([this.storage.get(STORAGE.activeHost).catch(() => null), this.storage.get(STORAGE.locale).catch(() => null), this.readFollow()]);
     if (!this.wasHostSet && typeof host == "string" && host.trim() && (this.host = toHostKey(host)), !this.wasLocaleSet)
       if (isPlainObject(locale)) {
         let { preference, locale: saved } = locale;
@@ -21773,7 +21838,8 @@ var SnapshotCache = class {
   /** Returns whether the host answered, so that the snapshot is good. An error in the data makes those of the repositories worthless. */
   put(snap) {
     let { hostId, repoRoot } = snap;
-    if (this.lastByHost.set(hostId, snap), snap.dataStale || snap.cliMissing || snap.hosts.find((host) => host.hostId === hostId)?.stale) return !1;
+    if (this.lastByHost.set(hostId, snap), snap.dataStale || snap.cliMissing || snap.hosts.find((host) => host.hostId === hostId)?.stale)
+      return this.expire(hostId), !1;
     let entry = { snap, liveAt: this.now() };
     return this.goodByHost.delete(hostId), this.goodByHost.set(hostId, entry), snap.hostError ? this.reposByHost.delete(hostId) : repoRoot && this.repos(hostId).set(repoRoot, entry), this.save(hostId), !0;
   }
@@ -23177,6 +23243,7 @@ var CALL_MS2 = 5e3, SUPERSEDED = { hostId: null, workspaceId: null, repoRoot: nu
   parts;
   warming = /* @__PURE__ */ new Set();
   searching = /* @__PURE__ */ new Set();
+  onResolved;
   /** Reads Orca's list of workspaces. */
   async refresh(timeoutMs) {
     let { orca, index, log } = this.parts;
@@ -23252,7 +23319,10 @@ var CALL_MS2 = 5e3, SUPERSEDED = { hostId: null, workspaceId: null, repoRoot: nu
         let { id: now } = await this.readFocus();
         if (now !== id) return;
         let found = await this.locate({ isFinal: !0, hosts: hosts2 });
-        found.hostId && !found.unresolved && found.workspaceId === id && orca.panels.post("v1.workspaceHost.changed", { ...displayName ? { displayName } : {}, ...found });
+        if (found.hostId && !found.unresolved && found.workspaceId === id) {
+          let focus2 = { ...displayName ? { displayName } : {}, ...found };
+          this.onResolved ? await this.onResolved(focus2) : orca.panels.post("v1.workspaceHost.changed", focus2);
+        }
       } catch {
       } finally {
         this.searching.delete(id);
@@ -23373,8 +23443,9 @@ function createPluginWorker(given = {}) {
     });
     let disposables = [], track2 = (given2) => {
       isDisposable(given2) && disposables.push(given2);
-    }, terminals = new LiveTerminals(), events = new OrcaEvents({ orca, session, index, locator, terminals, snapshots, reader, live, log, now, agentWaitMs: deps.agentDebounceMs }), navigator2 = new Navigator({ orca, session, locator, terminals, clients, reader, board, log, now, jumpByCli: deps.jumpPairedEnv }), report = new DiagnosticsReport({ log, snapshots, backoff, copy: deps.copyToClipboard, logsDir: deps.exportLogsDir });
+    }, terminals = new LiveTerminals(), events = new OrcaEvents({ orca, session, index, locator, terminals, snapshots, reader, live, statusBar, log, now, agentWaitMs: deps.agentDebounceMs }), navigator2 = new Navigator({ orca, session, locator, terminals, clients, reader, board, log, now, jumpByCli: deps.jumpPairedEnv }), report = new DiagnosticsReport({ log, snapshots, backoff, copy: deps.copyToClipboard, logsDir: deps.exportLogsDir });
     watchTools({ orca, session, index, log, v1DbPath }, track2), events.listen(track2), answerPanel(orca, {
+      events,
       session,
       locator,
       reader,
