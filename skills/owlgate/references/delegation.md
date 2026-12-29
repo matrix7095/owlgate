@@ -17,13 +17,13 @@ Use `owlgate presence status` for diagnostics only. These commands are separate 
 
 ```bash
 owlgate presence status
-owlgate presence resting --for 4h --repo
+owlgate presence delegate --for 4h --repo
 owlgate presence test-script
 owlgate decide-review --help
 owlgate presence online
 owlgate presence revoke [--repo]
 ```
-- Delegation uses TTL- and quota-bounded leases (`delegation_leases`), optional global `delegation.quiet_window` + `delegation.script` (`online | resting | default`), and repo-level `delegation.enabled` / `delegation.allowed_paths`.
+- Delegation uses revocable, time-limited grants (`delegation_leases`), optional global `delegation.quiet_window` + `delegation.script` (`online | resting | default`), and repo-level `delegation.enabled` / `delegation.allowed_paths`.
 - Before dispatching Oracle, `paused` fails closed with exit `2` without writing ledger rows, and deterministic PEP blocks any L2 `affected_paths`, `commands`, or `change_types` (exit `3`). When `delegation.allowed_paths` is configured, options files MUST supply non-empty `affected_paths` (empty `affected_paths` fails closed with exit `3`). For an otherwise eligible choice while online, `oracle decide` returns `ask_human` (exit `3`) without dispatch.
 - `owlgate presence online [--repo] [--for <dur> | --until <HH:MM>]` revokes active leases and sets a bounded online override when inside `quiet_window` or `script_resting`; `owlgate presence revoke [--repo]` revokes active leases only without overriding scheduled/script windows.
 - When `resting`, Oracle chooses among `>= 2` reversible options and MUST supply `rollback_plan` / `compensation` (low confidence or L2 compensation commands automatically downgrade to `ESCALATE_HUMAN`).

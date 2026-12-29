@@ -67,7 +67,6 @@ export interface ResolvedDelegationConfig {
   readonly quiet_window: DelegationQuietWindow | null;
   readonly script: string | null;
   readonly default_lease_ttl: string;
-  readonly max_decisions_per_lease: number;
   readonly allowed_paths: readonly string[] | null;
 }
 
@@ -75,8 +74,7 @@ export interface ActiveDelegationLeaseView {
   readonly leaseId: string;
   readonly scopeType: "repo" | "global";
   readonly repo: string | null;
-  readonly maxDecisions: number;
-  readonly usedDecisions: number;
+  readonly requiresRenewal?: boolean;
   readonly grantedAt: string;
   readonly expiresAt: string;
 }
@@ -86,8 +84,6 @@ export interface DelegationPepInput {
   readonly affectedPaths: readonly string[];
   readonly commands?: readonly string[];
   readonly changeTypes?: readonly RiskChangeType[];
-  readonly activeLease?: ActiveDelegationLeaseView | null;
-  readonly nowMs: number;
 }
 
 export type DelegationReasonCode =
@@ -95,7 +91,7 @@ export type DelegationReasonCode =
   | "pep_l2_risk"
   | "disabled_in_repo"
   | "pep_outside_allowed_paths"
-  | "lease_budget_exhausted"
+  | "lease_requires_renewal"
   | "paused"
   | "pep_blocked"
   | "lease_active"
@@ -112,7 +108,7 @@ export interface DelegationPepResult {
   readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly risk: RiskAssessment;
   readonly matchedRuleIds: readonly string[];
-  readonly blockedBy: "disabled" | "l2_risk" | "allowed_paths" | "lease_budget" | null;
+  readonly blockedBy: "disabled" | "l2_risk" | "allowed_paths" | null;
 }
 
 export interface DelegationRouteInput {
@@ -135,17 +131,14 @@ export interface DelegationRouteResult {
   readonly allowOracleDecide: boolean;
   readonly activeLease: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs: number | null;
-  readonly remainingBudget: number | null;
   readonly onlineOverrideUntil?: string | null;
 }
 
 export const DEFAULT_DELEGATION_TTL = "8h";
-export const DEFAULT_MAX_DECISIONS_PER_LEASE = 5;
 export const GLOBAL_ONLY_DELEGATION_KEYS = [
   "quiet_window",
   "script",
   "default_lease_ttl",
-  "max_decisions_per_lease",
 ] as const;
 
 export function resolveDelegationConfig(policy: OwlGatePolicy | null | undefined): ResolvedDelegationConfig {
@@ -156,7 +149,6 @@ export function resolveDelegationConfig(policy: OwlGatePolicy | null | undefined
     quiet_window: d?.quiet_window ? { ...d.quiet_window } : null,
     script: rawScript.length > 0 ? rawScript : null,
     default_lease_ttl: d?.default_lease_ttl?.trim() || DEFAULT_DELEGATION_TTL,
-    max_decisions_per_lease: d?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS_PER_LEASE,
     allowed_paths: Array.isArray(d?.allowed_paths) && d.allowed_paths.length > 0 ? [...d.allowed_paths] : null,
   };
 }
@@ -275,10 +267,6 @@ export function evaluateDelegationPep(
       return deny("allowed_paths", risk, `PEP blocked: paths outside delegation.allowed_paths (${paths}).`, "pep_outside_allowed_paths", { reasonParams: { paths } });
     }
   }
-  const lease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
-  if (lease && lease.usedDecisions >= lease.maxDecisions) {
-    return deny("lease_budget", risk, `Active delegation lease quota exhausted (${lease.usedDecisions}/${lease.maxDecisions}); escalating to human.`, "lease_budget_exhausted", { reasonParams: { used: lease.usedDecisions, max: lease.maxDecisions } });
-  }
   return { allowed: true, blockedBy: null, risk, matchedRuleIds: [], reason: null };
 }
 
@@ -289,11 +277,10 @@ interface RouteChoice {
 }
 
 const ONLINE: RouteChoice = { presence: "online", route: "default_online", reason: "Online; L1 decisions require human confirmation.", reasonCode: "online_default" };
-const budgetLeft = (lease: ActiveDelegationLeaseView): number => Math.max(0, lease.maxDecisions - lease.usedDecisions);
 
 /** A pause, a failed enforcement check or a disabled policy wins over every reason to delegate. */
 function blockedRoute({ paused, pep, policy, unresolvedScope }: DelegationRouteInput, lease: ActiveDelegationLeaseView | null): RouteChoice | null {
-  const presence = lease ? "resting" : "online";
+  const presence = lease && !lease.requiresRenewal ? "resting" : "online";
   if (paused) return { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: true };
   if (unresolvedScope) return { presence: "online", route: "pep_blocked", reason: "Cannot verify this repository’s delegation scope.", reasonCode: "pep_blocked" };
   if (pep && !pep.allowed) return { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: true };
@@ -303,10 +290,14 @@ function blockedRoute({ paused, pep, policy, unresolvedScope }: DelegationRouteI
 
 function leaseRoute(lease: ActiveDelegationLeaseView | null): RouteChoice | null {
   if (!lease) return null;
-  const remaining = budgetLeft(lease), { leaseId, maxDecisions: max } = lease;
+  if (lease.requiresRenewal) return {
+    presence: "online", route: "pep_blocked", reasonCode: "lease_requires_renewal", showLease: true,
+    reason: "This earlier grant is inactive. Revoke it or explicitly delegate again with owlgate presence delegate.",
+  };
+  const { leaseId } = lease;
   return {
-    presence: "resting", route: "lease", reason: `Matched active delegation lease ${leaseId} (remaining quota ${remaining}/${max}).`, reasonCode: "lease_active",
-    params: { leaseId, remaining, max }, allowOracleDecide: remaining > 0, showLease: true,
+    presence: "resting", route: "lease", reason: `Matched active delegation lease ${leaseId}.`, reasonCode: "lease_active",
+    params: { leaseId }, allowOracleDecide: true, showLease: true,
   };
 }
 
@@ -344,7 +335,6 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     allowOracleDecide: choice.allowOracleDecide ?? false,
     activeLease: lease,
     remainingLeaseMs: lease ? Math.max(0, Date.parse(lease.expiresAt) - input.nowMs) : null,
-    remainingBudget: lease ? budgetLeft(lease) : null,
     ...(choice.onlineUntil !== undefined ? { onlineOverrideUntil: choice.onlineUntil } : {}),
   };
 }

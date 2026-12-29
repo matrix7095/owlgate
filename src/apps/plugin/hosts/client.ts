@@ -52,7 +52,7 @@ export interface PolicyChange extends Done {
   readonly path?: string | null; readonly globalPath?: string | null; readonly repoPath?: string | null; readonly policy?: unknown;
 }
 
-export interface LeaseTerms { readonly scopeType: "repo" | "global"; readonly repoRoot?: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null }
+export interface LeaseTerms { readonly scopeType: "repo" | "global"; readonly repoRoot?: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null }
 /** Undefined fields come from the policy of the host. A `quietWindow` of null means none. */
 export interface ScriptTest { readonly script?: string | null | undefined; readonly timezone?: string | null | undefined; readonly quietWindow?: Partial<PolicyDelegationQuietWindowView> | null | undefined }
 export type DecisionAction = "accept" | "rollback";

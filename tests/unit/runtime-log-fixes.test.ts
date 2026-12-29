@@ -441,7 +441,7 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
     }
   });
 
-  it("checks paused before recoverInterruptedCases in oracle decide and rejects malformed policy in presence resting", async () => {
+  it("checks paused before recoverInterruptedCases in oracle decide and rejects malformed policy in presence delegate", async () => {
     const repoDir = initTempRepo("https://github.com/acme/guards.git");
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-rtfix-guard-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
@@ -494,7 +494,7 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       }
 
       writeFileSync(globalPolicyPath, "version: 1\nroles: [unclosed\n", "utf8");
-      const badGrant = await runCli(["presence", "resting", "--for", "1h", "--global", "--json"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const badGrant = await runCli(["presence", "delegate", "--for", "1h", "--global", "--json"], { cwd: repoDir, v1DbPath: dbPath, env });
       expect(badGrant.exitCode).toBe(2);
       expect(badGrant.output.error?.code).toBe("POLICY_CONFIG_ERROR");
     } finally {

@@ -44,7 +44,7 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
       [["decide-review", "dec-1", "--rollback", "false"], "rollback", ["decide-review", "dec-1"]],
       [["decide-review", "dec-1", "--rollback", "--confirm-manual", "false"], "confirm-manual", ["decide-review", "dec-1"]],
       [["dispute", "rev-1", "F1", "--arbitrate", "false", "--reason", "ok"], "arbitrate", ["dispute", "rev-1", "F1"]],
-      [["presence", "resting", "--repo", "false", "--global", "false"], "repo", ["presence", "resting"]],
+      [["presence", "delegate", "--repo", "false", "--global", "false"], "repo", ["presence", "delegate"]],
       [["presence", "online", "--repo", "false"], "repo", ["presence", "online"]],
       [["presence", "revoke", "--repo", "false"], "repo", ["presence", "revoke"]],
     ] as const) {

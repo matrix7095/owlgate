@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/policy/timezones.js";
 import { DELEGATION_SCRIPT_DEMOS } from "../../src/apps/plugin/panel/delegation-demos.js";
-import { buildPairedEnvSnapshot, reviewRemoteDelegationDecision } from "../helpers/paired-host.js";
+import { buildPairedEnvSnapshot, currentStatus, reviewRemoteDelegationDecision } from "../helpers/paired-host.js";
 import type { PolicySummaryView } from "../../src/apps/plugin/views/policy.js";
 import type { V1DelegationLeaseActionResult } from "../../src/apps/plugin/views/replies.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
@@ -40,7 +40,6 @@ const BASE_POLICY: PolicySummaryView = {
     quiet_window: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" },
     script: "~/.config/owlgate/probes/holiday-cn.mjs",
     default_lease_ttl: "8h",
-    max_decisions_per_lease: 5,
     allowed_paths: null,
   },
   oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "high" }],
@@ -65,7 +64,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -199,7 +198,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -211,7 +210,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       {
         "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate" }),
         "v1.snapshot": () => snap,
-        "v1.delegation.grantLease": (p) => {
+        "v2.delegation.grantLease": (p) => {
           grantCalls.push(p);
           snap = {
             ...snap,
@@ -224,13 +223,10 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                 leaseId: "lease-ui-1",
                 scopeType: "repo",
                 repo: "matrix7095/owlgate",
-                maxDecisions: 5,
-                usedDecisions: 1,
                 grantedAt: "2026-12-09T02:00:00.000Z",
                 expiresAt: "2026-12-09T06:00:00.000Z",
               },
               remainingLeaseMs: 3 * 3_600_000 + 20 * 60_000,
-              remainingBudget: 4,
               scriptProbe: null,
               pendingDecisions: [
                 {
@@ -323,7 +319,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           listRepos: async () => { listReposCalls += 1; return [{ path: "/srv/app", name: "app" }]; },
           runRemote: async (_env, args) => {
             remoteCmds.push([...args]);
-            if (args[0] === "presence" && args[1] === "resting") {
+            if (args[0] === "presence" && args[1] === "delegate") {
               return { ok: false, output: null, error: "unknown flag --for; upgrade remote owlgate CLI" };
             }
             return {
@@ -354,7 +350,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
       expect(handlers.has("v1.presence.set")).toBe(false);
 
-      const directRes = (await handlers.get("v1.delegation.grantLease")!({
+      const directRes = (await handlers.get("v2.delegation.grantLease")!({
         hostId: "env:OldGcp",
         scopeType: "global",
         forDuration: "2h",
@@ -364,7 +360,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
       remoteCmds.length = 0;
       listReposCalls = 0;
-      const localRes = (await handlers.get("v1.delegation.grantLease")!({
+      const localRes = (await handlers.get("v2.delegation.grantLease")!({
         hostId: "local",
         scopeType: "global",
         forDuration: "2h",
@@ -592,16 +588,13 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                     cliVersion: "3.5.0",
                     repo: "matrix7095/owlgate",
                     verifiedOriginRepo: "matrix7095/owlgate",
-                    presence: "online",
-                    paused: false,
-                    pipelines: [],
-                    delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+                    ...currentStatus(),
                     policy: basePolicyPayload,
                   },
                 },
               };
             }
-            if (args[0] === "presence" && args[1] === "resting") {
+            if (args[0] === "presence" && args[1] === "delegate") {
               if (envName === "LegacyAccept" || envName === "AutoDecideAccept") {
                 return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
               }
@@ -619,8 +612,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                       leaseId: isRepo ? "lease-cap-repo" : "lease-cap-global",
                       scopeType: isRepo ? "repo" : "global",
                       repo: isRepo ? "matrix7095/owlgate" : null,
-                      maxDecisions: 5,
-                      usedDecisions: 0,
                       grantedAt: "2026-12-11T00:00:00.000Z",
                       expiresAt: "2026-12-11T08:00:00.000Z",
                     },
@@ -639,7 +630,11 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         storage: { get: async () => null, set: async () => {} },
       });
 
-      const grant = handlers.get("v1.delegation.grantLease")!;
+      expect(handlers.has("v1.delegation.grantLease")).toBe(false);
+      const grant = handlers.get("v2.delegation.grantLease")!;
+      for (const invalid of [{}, { scopeType: "global", maxDecisions: 2 }]) {
+        expect(await grant({ hostId: "local", ...invalid })).toMatchObject({ ok: false });
+      }
 
       for (const incompatibleEnv of ["LegacyAccept", "AutoDecideAccept"] as const) {
         for (const scopeType of ["global", "repo"] as const) {
@@ -692,7 +687,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         cliMissing: false,
         cliUpdateAvailable: false,
         presence: "online",
-        delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+        delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, scriptProbe: null, pendingDecisions: [] },
         paused: false,
         hostError: null,
         pipelines: [],
@@ -739,7 +734,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           set: async () => {},
         },
       });
-      const cachedGrant = cachedHandlers.get("v1.delegation.grantLease")!;
+      const cachedGrant = cachedHandlers.get("v2.delegation.grantLease")!;
       const hydratedDirect = (await cachedGrant({ hostId: "env:LegacyAccept", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
       expect(hydratedDirect.ok).toBe(false);
       expect(hydratedDirect.error?.toLowerCase()).toContain("upgrade");
@@ -763,8 +758,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                 output: {
                   schema_version: 1, ok: true, command: "status", protocol_version: 1,
                   data: {
-                    cliVersion: "3.5.0", presence: "online", paused: false, pipelines: [],
-                    delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+                    cliVersion: "3.5.0", ...currentStatus(),
                   },
                 },
               };
@@ -775,7 +769,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                 schema_version: 1, ok: true, command: "presence", protocol_version: 1,
                 data: {
                   presence: "resting",
-                  lease: { leaseId: "lease-bad", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 6, grantedAt: "2026-12-11T00:00:00.000Z", expiresAt: "2026-12-11T08:00:00.000Z" },
+                  lease: { leaseId: "lease-bad", scopeType: "global", repo: null, grantedAt: "2026-12-11T09:00:00.000Z", expiresAt: "2026-12-11T08:00:00.000Z" },
                 },
               },
             };
@@ -788,7 +782,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         hooks: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       });
-      const badReceiptRes = (await badReceiptHandlers.get("v1.delegation.grantLease")!({ hostId: "env:BadReceipt", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+      const badReceiptRes = (await badReceiptHandlers.get("v2.delegation.grantLease")!({ hostId: "env:BadReceipt", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
       expect(badReceiptRes.ok).toBe(false);
       expect(badReceiptRes.error?.toLowerCase()).toContain("receipt");
     } finally {
@@ -878,8 +872,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
             leaseId: "lease-mismatch-1",
             scopeType: "global",
             repo: null,
-            maxDecisions: 5,
-            usedDecisions: 0,
             grantedAt: "2026-12-11T00:00:00.000Z",
             expiresAt: "2026-12-11T08:00:00.000Z",
           },

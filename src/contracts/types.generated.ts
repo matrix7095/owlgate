@@ -127,7 +127,6 @@ export interface OverlayDelegationPolicy {
   quiet_window?: null | OverlayDelegationQuietWindow;
   script?: string | null;
   default_lease_ttl?: string;
-  max_decisions_per_lease?: number;
   allowed_paths?: string[];
 }
 export interface OverlayDelegationQuietWindow {
@@ -229,7 +228,6 @@ export interface DelegationPolicy {
   quiet_window?: null | DelegationQuietWindow;
   script?: string | null;
   default_lease_ttl?: string;
-  max_decisions_per_lease?: number;
   allowed_paths?: string[];
 }
 export interface DelegationQuietWindow {
@@ -300,7 +298,7 @@ export interface ReviewerFinding {
  * The part of `owlgate status --json` that the CLI and the panel share. Readers accept unknown keys. A new enumerated value or a changed meaning needs a new snapshotVersion.
  */
 export interface StatusSnapshot {
-  snapshotVersion: 1;
+  snapshotVersion: 2;
   presence: "online" | "resting";
   paused: boolean;
   delegation: StatusDelegation;
@@ -319,7 +317,6 @@ export interface StatusDelegation {
   enabled: boolean;
   activeLease: null | StatusLease;
   remainingLeaseMs: number | null;
-  remainingBudget: number | null;
   quietWindow: null | StatusQuietWindow;
   script: string | null;
   scriptProbe: null | StatusScriptProbe;
@@ -335,8 +332,7 @@ export interface StatusLease {
   leaseId: string;
   scopeType: "repo" | "global";
   repo: string | null;
-  maxDecisions: number;
-  usedDecisions: number;
+  requiresRenewal?: boolean;
   grantedAt: string;
   expiresAt: string;
 }

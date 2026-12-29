@@ -350,13 +350,10 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
               leaseId: "lease-reg-1",
               scopeType: "global",
               repo: null,
-              maxDecisions: 5,
-              usedDecisions: 0,
               grantedAt: "2026-12-10T01:00:00.000Z",
               expiresAt: "2026-12-10T05:00:00.000Z",
             },
             remainingLeaseMs: 4 * 3_600_000,
-            remainingBudget: 5,
             scriptProbe: null,
             pendingDecisions: [],
           },
@@ -373,7 +370,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
               policy: currentSnap.policy,
               rubricsCatalog: currentSnap.rubricsCatalog,
             }),
-            "v1.delegation.grantLease": () => {
+            "v2.delegation.grantLease": () => {
               currentSnap = activeLeaseSnap;
               return { ok: true, message: "Granted", snapshot: activeLeaseSnap };
             },

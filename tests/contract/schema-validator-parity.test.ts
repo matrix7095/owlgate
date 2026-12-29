@@ -65,7 +65,7 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
           review: { arbitrate_after: 2, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
           oracle: { plan_max_rounds: 2 },
           quota: { agents: { claude: { session: 0, weekly: 100 } } },
-          delegation: { enabled: true, quiet_window: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" }, script: null, default_lease_ttl: "4h", max_decisions_per_lease: 5, allowed_paths: ["src/**"] },
+          delegation: { enabled: true, quiet_window: { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" }, script: null, default_lease_ttl: "4h", allowed_paths: ["src/**"] },
           rubrics: { max_tokens_per_stage: 800, items: { "owlgate/lean-diff": { enforcement: "blocking", paths: ["src/**"] } } },
           rules: [{ when: { paths: ["src/**"], only: true, lines_changed: ">= 10", risk: "L1", event: "push" }, then: { action: "review", effort: "high" } }, { default: null, then: { action: "review" } }],
         },

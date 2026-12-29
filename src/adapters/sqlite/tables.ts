@@ -37,9 +37,18 @@ export const FINDINGS = table<FindingRecord>("findings", {
   caseId: "key", findingId: "key", firstRound: "fixed", lastRound: "set", severity: "set", file: "set", line: "set", claim: "set", acceptanceCriteria: "keep", rubricId: "keep",
   status: "set", dispute: "set", rulingReason: "set",
 });
-export const LEASES = table<DelegationLeaseRecord>("delegation_leases", {
-  leaseId: "key", scopeType: "set", repo: "set", maxDecisions: "set", usedDecisions: "set", grantedAt: "fixed", expiresAt: "set", revokedAt: "set",
+// Keep old rows intact. Older readers refuse the 0/0 pair and older writers only issued positive limits.
+type LeaseRow = Omit<DelegationLeaseRecord, "requiresRenewal"> & { readonly maxDecisions: number; readonly usedDecisions: number };
+const leaseRows = table<LeaseRow>("delegation_leases", {
+  leaseId: "key", scopeType: "set", repo: "set", maxDecisions: "fixed", usedDecisions: "fixed", grantedAt: "fixed", expiresAt: "set", revokedAt: "set",
 });
+export const LEASES: Table<DelegationLeaseRecord> = {
+  read(row) {
+    const { maxDecisions, usedDecisions, ...lease } = leaseRows.read(row);
+    return maxDecisions === 0 && usedDecisions === 0 ? lease : { ...lease, requiresRenewal: true };
+  },
+  upsert(sql, record) { leaseRows.upsert(sql, { ...record, maxDecisions: 0, usedDecisions: 0 }); },
+};
 export const DECISIONS = table<DelegationDecisionRecord>("delegation_decisions", {
   caseId: "key", leaseId: "set", route: "set", optionId: "set", confidence: "set", rationale: "set", compensationJson: "set", reviewStatus: "set", reviewedAt: "set", createdAt: "fixed",
 });

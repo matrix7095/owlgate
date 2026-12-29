@@ -121,7 +121,7 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       expect(planProg.join("\n")).toMatch(/Checking Oracle plan prerequisites[\s\S]*Selecting Oracle model[\s\S]*Oracle plan round 1 · codex\/gpt-6\.2-astra[\s\S]*Starting Oracle[\s\S]*Waiting for Oracle[\s\S]*Validating Oracle response/);
       const jsonRes = await runCli(["oracle", "plan", planFile, "--force", "--json"], { ...baseCtx, progress: (l) => jsonProg.push(l) });
       expect([jsonRes.exitCode, jsonProg, validateCliOutput(jsonRes.output).ok]).toEqual([0, [], true]);
-      await runCli(["presence", "resting", "--json"], baseCtx); mode = "decide";
+      await runCli(["presence", "delegate", "--json"], baseCtx); mode = "decide";
       const optFile = join(stateDir, "opts.json"); writeFileSync(optFile, JSON.stringify({ question: "Pick", options: [{ id: "opt_a" }, { id: "opt_b" }] }));
       expect([(await runCli(["oracle", "decide", optFile], { ...baseCtx, progress: (l) => decProg.push(l) })).exitCode, decProg.join("\n").includes("Oracle decide round 1 · codex/gpt-6.2-astra")]).toEqual([0, true]);
       const rc = resolveRepoContext(repo), now = new Date().toISOString(), deadPlan = join(stateDir, "dead-plan.md"), store = new SqliteV1Store(dbPath);

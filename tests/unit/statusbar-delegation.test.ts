@@ -158,13 +158,10 @@ describe("status bar delegation display & live expiry resolution", () => {
           leaseId: "lease-abc",
           scopeType: "global",
           repo: null,
-          maxDecisions: 5,
-          usedDecisions: 2,
           grantedAt: "2026-12-14T14:00:00.000Z",
           expiresAt: "2026-12-14T15:30:00.000Z", // 23:30 +08:00
         },
         remainingLeaseMs: 90 * 60_000,
-        remainingBudget: 3,
         quietWindow: qw,
       },
     });
@@ -175,14 +172,14 @@ describe("status bar delegation display & live expiry resolution", () => {
     expect(zhLease).toMatchObject({
       text: "OwlGate · 托管中 · 剩 1h15m",
       tone: "success",
-      tooltip: "OwlGate（本地）：托管中（剩 1h15m，还能替你定 3/5 件） — 点击切换侧边栏",
+      tooltip: "OwlGate（本地）：托管中（剩 1h15m） — 点击切换侧边栏",
     });
 
     const enLease = deriveStatusBarUpdate(leaseSnap, null, "en", at2215);
     expect(enLease).toMatchObject({
       text: "OwlGate · Delegated · 1h15m",
       tone: "success",
-      tooltip: "OwlGate (Local): Delegated (1h15m left, 3/5 decisions left) — click to toggle sidebar",
+      tooltip: "OwlGate (Local): Delegated (1h15m left) — click to toggle sidebar",
     });
 
     // At 23:30:01 +08:00 -> lease expired, inside 23:00-08:30 quiet window (9h remaining)
@@ -206,8 +203,8 @@ describe("status bar delegation display & live expiry resolution", () => {
     });
   });
 
-  it("shows exhausted lease decision limit in tooltip, script states, repo disabled, and online quiet window cue", () => {
-    const exhausted = makeSnap({
+  it("shows an inactive earlier grant, script states, repo disabled, and online quiet window cue", () => {
+    const needsRenewal = makeSnap({
       presence: "resting",
       refreshedAt: "2026-12-14T06:00:00.000Z",
       delegation: {
@@ -215,28 +212,17 @@ describe("status bar delegation display & live expiry resolution", () => {
         route: "lease",
         enabled: true,
         activeLease: {
-          leaseId: "lease-zero",
+          leaseId: "lease-old", requiresRenewal: true,
           scopeType: "repo",
           repo: "owner/repo",
-          maxDecisions: 5,
-          usedDecisions: 5,
           grantedAt: "2026-12-14T05:00:00.000Z",
           expiresAt: "2026-12-14T07:00:00.000Z",
         },
         remainingLeaseMs: 60 * 60_000,
-        remainingBudget: 0,
       },
     });
-    expect(deriveStatusBarUpdate(exhausted, null, "zh-CN")).toMatchObject({
-      text: "OwlGate · 托管中 · 剩 1h",
-      tone: "success",
-      tooltip: expect.stringContaining("能定的件数已用完"),
-    });
-    expect(deriveStatusBarUpdate(exhausted, null, "en")).toMatchObject({
-      text: "OwlGate · Delegated · 1h",
-      tone: "success",
-      tooltip: expect.stringContaining("decision limit reached"),
-    });
+    expect(deriveStatusBarUpdate(needsRenewal, null, "zh-CN").text).not.toContain("托管中");
+    expect(deriveStatusBarUpdate(needsRenewal, null, "en").text).not.toContain("Delegated");
 
     // Online with quiet window configured (14:00 +08:00)
     const onlineScheduled = makeSnap({
@@ -333,7 +319,6 @@ describe("status bar delegation display & live expiry resolution", () => {
                 enabled: true,
                 activeLease: null,
                 remainingLeaseMs: null,
-                remainingBudget: null,
                 quietWindow: qw,
                 pendingDecisions: [],
               },
@@ -393,7 +378,7 @@ describe("worker live countdown and quiet-window boundary timer", () => {
       })(api);
       await vi.advanceTimersByTimeAsync(20);
 
-      await handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2m" });
+      await handlers.get("v2.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2m" });
       expect(statusBars.at(-1)).toMatchObject({ text: "OwlGate · Delegated · 2m", tone: "success" });
 
       // Advance 60.1s -> ticks down to 1m without spawning a new snapshot broadcast
@@ -472,7 +457,6 @@ describe("worker live countdown and quiet-window boundary timer", () => {
               enabled: true,
               activeLease: null,
               remainingLeaseMs: null,
-              remainingBudget: null,
               quietWindow: qw,
               pendingDecisions: [],
             },
@@ -555,7 +539,7 @@ describe("worker live countdown and quiet-window boundary timer", () => {
         },
       });
       await vi.advanceTimersByTimeAsync(20);
-      await handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2m" });
+      await handlers.get("v2.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2m" });
       const countAfterGrant = statusBars.length;
       await vi.advanceTimersByTimeAsync(300_000);
       expect(statusBars.length).toBe(countAfterGrant);

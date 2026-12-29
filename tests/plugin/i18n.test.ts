@@ -961,8 +961,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         leaseId: "lease-42",
         scopeType: "global",
         repo: null,
-        maxDecisions: 10,
-        usedDecisions: 3,
         grantedAt: new Date(nowMs - 60_000).toISOString(),
         expiresAt: new Date(nowMs + 3_600_000).toISOString(),
         revokedAt: null,
@@ -980,11 +978,11 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
 
       for (const view of [syncView, asyncView]) {
         expect(view.reasonCode).toBe("lease_active");
-        expect(view.reasonParams).toEqual({ leaseId: "lease-42", remaining: 7, max: 10 });
+        expect(view.reasonParams).toEqual({ leaseId: "lease-42" });
         expect(formatDelegationReason(view, "en")).toContain("lease-42");
-        expect(formatDelegationReason(view, "en")).toContain("7/10");
+        expect(formatDelegationReason(view, "en")).not.toContain("7/10");
         expect(formatDelegationReason(view, "zh-CN")).toContain("lease-42");
-        expect(formatDelegationReason(view, "zh-CN")).toContain("7/10");
+        expect(formatDelegationReason(view, "zh-CN")).not.toContain("7/10");
         expect(formatDelegationReason(view, "zh-CN")).toContain("托管中");
       }
 
@@ -1049,17 +1047,15 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
               delegation: {
                 presence: "resting",
                 route: "lease",
-                reason: "Active lease lease-99 (remaining budget 4/5)",
+                reason: "Active lease lease-99",
                 reasonCode: "lease_active",
-                reasonParams: { leaseId: "lease-99", remaining: 4, max: 5 },
+                reasonParams: { leaseId: "lease-99" },
                 allowOracleDecide: true,
                 enabled: true,
                 activeLease: {
                   leaseId: "lease-99",
                   scopeType: "global",
                   repo: null,
-                  maxDecisions: 5,
-                  usedDecisions: 1,
                   grantedAt: "2026-12-10T00:00:00.000Z",
                   expiresAt: "2026-12-10T08:00:00.000Z",
                 },
@@ -1076,9 +1072,9 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         ops: { runRemote: modernRunRemote, listRepos: async () => [] },
       });
       expect(snap.delegation?.reasonCode).toBe("lease_active");
-      expect(snap.delegation?.reasonParams).toEqual({ leaseId: "lease-99", remaining: 4, max: 5 });
+      expect(snap.delegation?.reasonParams).toEqual({ leaseId: "lease-99" });
       expect(formatDelegationReason(snap.delegation!, "zh-CN")).toContain("lease-99");
-      expect(formatDelegationReason(snap.delegation!, "zh-CN")).toContain("4/5");
+      expect(formatDelegationReason(snap.delegation!, "zh-CN")).not.toContain("4/5");
 
       const remoteGuidance = await loadRemoteGuidanceStatus("Gcp", { runRemote: modernRunRemote });
       expect(remoteGuidance.ok).toBe(true);
@@ -1204,8 +1200,8 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       if (BANNED_BARE_STATE_COPY.test(enVal) || BANNED_BARE_STATE_COPY.test(zhVal)) {
         violations.push(`${k}: bare §9 empty/loading placeholder without context`);
       }
-      if (/配额|决策额度/.test(zhVal)) violations.push(`${k} (zh-CN): use 额度 for Agent quota and 次数 for lease limit`);
-      if (/\b(?:decision quota|remaining quota)\b/i.test(enVal)) violations.push(`${k} (en): use decisions left / decision limit for lease budget`);
+      if (/配额|决策额度/.test(zhVal)) violations.push(`${k} (zh-CN): use 额度 for Agent quota`);
+      if (/\b(?:decision quota|remaining quota)\b/i.test(enVal)) violations.push(`${k} (en): do not show a decision count`);
       if (/\bPaired env\b/.test(enVal) || /配对环境/.test(zhVal)) violations.push(`${k}: use Paired host / 配对主机`);
       if (/保存或撤销/.test(zhVal)) violations.push(`${k} (zh-CN): use 保存或放弃修改`);
       if (/\bReviewing plan\b/.test(enVal) || /方案评审中|审查运行中/.test(zhVal)) violations.push(`${k}: use Planning / 方案中 and Reviewing / 审查中`);

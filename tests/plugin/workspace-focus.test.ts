@@ -50,7 +50,7 @@ describe("the panel uses the selected operation target", () => {
     expect(collectText(h.Panel())).toContain("Beta");
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", repoRoot: "/Beta", scopeType: "repo" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", repoRoot: "/Beta", scopeType: "repo" }]);
   });
 
   it("does not revive a cached lease when a newer failed focus push precedes the debounce", async () => {
@@ -78,7 +78,7 @@ describe("the panel uses the selected operation target", () => {
     await h.flush();
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", scopeType: "repo", repoRoot: "/Alpha" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", scopeType: "repo", repoRoot: "/Alpha" }]);
   });
 
   it("loads the newly followed local repository even without another workspace event", async () => {
@@ -91,7 +91,7 @@ describe("the panel uses the selected operation target", () => {
     expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/Beta" });
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/Beta" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/Beta" }]);
   });
 
   it("browses another worktree without using it as the delegation target", async () => {
@@ -102,7 +102,7 @@ describe("the panel uses the selected operation target", () => {
     expect(collectText(h.Panel())).toContain("当前工作树 krill");
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", repoRoot: "/Alpha", scopeType: "repo" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", repoRoot: "/Alpha", scopeType: "repo" }]);
   });
 
   it.each(["move", "unresolved", "disabled", "started"])("invalidates the existing drawer on %s without widening the request", async (cause) => {
@@ -116,7 +116,7 @@ describe("the panel uses the selected operation target", () => {
     await h.flush();
     expect(button("开始托管")).toBeUndefined();
     h.press(old);
-    expect(requests("v1.delegation.grantLease")).toEqual([]);
+    expect(requests("v2.delegation.grantLease")).toEqual([]);
   });
 
   it("never sends Alpha preconditions to Beta when the new policy read fails", async () => {
@@ -292,7 +292,7 @@ describe("policy draft ownership", () => {
     expect(requests("v1.snapshot").at(-1)).not.toHaveProperty("isProbe");
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
   });
 
   it.each(["/Alpha", GLOBAL_SCOPE])("resumes after a successful save of %s even if scope changed while waiting", async (settingsScope) => {
@@ -316,7 +316,7 @@ describe("policy draft ownership", () => {
     expect(requests("v1.snapshot").at(-1)).not.toHaveProperty("isProbe");
     press("托管");
     press("开始托管");
-    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
+    expect(requests("v2.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
   });
 
   it("dismisses the old pending switch when the footer discards in place", async () => {

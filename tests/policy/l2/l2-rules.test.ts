@@ -93,7 +93,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     if (!loaded.ok) throw new Error(loaded.error);
     const evaluate = (commands: string[]) =>
       evaluateDelegationPep(
-        { policy: loaded.policy, affectedPaths: [], commands, nowMs: 0 },
+        { policy: loaded.policy, affectedPaths: [], commands },
         rules,
         glob,
       );

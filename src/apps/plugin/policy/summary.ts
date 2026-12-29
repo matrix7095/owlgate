@@ -19,11 +19,11 @@ export interface PolicyOrigin {
 }
 
 export function policyObjectToSummaryView(policy: OwlGatePolicy, source: PolicySource, path: string, locale: SupportedLocale = DEFAULT_LOCALE): PolicySummaryView {
-  const { enabled, quiet_window, script, default_lease_ttl, max_decisions_per_lease, allowed_paths } = resolveDelegationConfig(policy), rubrics = resolveRubricsConfig(policy);
+  const { enabled, quiet_window, script, default_lease_ttl, allowed_paths } = resolveDelegationConfig(policy), rubrics = resolveRubricsConfig(policy);
   const candidates = (role: "oracle" | "reviewer", usualEffort: string) => policy.roles[role].map(({ agent, model, effort = usualEffort, enabled: isOn }) => ({ agent, model, effort, ...(isOn !== undefined ? { enabled: isOn } : {}) }));
   return {
     source, path, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) }, quota: { agents: resolveQuotaConfig(policy).agents },
-    delegation: { enabled, quiet_window, script, default_lease_ttl, max_decisions_per_lease, allowed_paths }, rubrics: { max_tokens_per_stage: rubrics.maxTokensPerStage, items: rubrics.items },
+    delegation: { enabled, quiet_window, script, default_lease_ttl, allowed_paths }, rubrics: { max_tokens_per_stage: rubrics.maxTokensPerStage, items: rubrics.items },
     oracle: { confirm_plans: resolveOracleConfig(policy).confirm_plans }, oracleCandidates: candidates("oracle", "xhigh"), reviewerCandidates: candidates("reviewer", "high"),
     rules: policy.rules.map((rule, index) => ({ index, when: describeWhen(rule), then: describeThen(rule), ...formatPolicyRule({ ...rule }, locale) })),
   };

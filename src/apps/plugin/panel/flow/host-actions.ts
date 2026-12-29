@@ -102,7 +102,7 @@ export async function grantLease(): Promise<void> {
   if (!read(leaseDrawerAtom).isOpen || !hasDelegationTarget() || !snap || isSnapshotOld() || snap.cliMissing || snap.hostError || snap.overlay || (snap.delegation?.presence ?? snap.presence) === "resting") return;
   if (scope === "repo" ? !curRepo() || isRepoDelegationOff() : snap.globalPolicy?.delegation?.enabled === false) return;
   const request = { ...forRepo(), scopeType: scope, ...(forDuration ? { forDuration } : {}), ...(untilClock ? { untilClock } : {}) };
-  await runAs("grant-lease", { method: "v1.delegation.grantLease", request, okText: m.delegation_granted({}, lo), failText: m.delegation_grant_failed({}, lo), onAnswer: (isOk) => { if (isOk) patchLeaseDrawer({ isOpen: false }); } });
+  await runAs("grant-lease", { method: "v2.delegation.grantLease", request, okText: m.delegation_granted({}, lo), failText: m.delegation_grant_failed({}, lo), onAnswer: (isOk) => { if (isOk) patchLeaseDrawer({ isOpen: false }); } });
 }
 export async function revokeLease(): Promise<void> {
   if (!hasDelegationTarget() || isSnapshotOld()) return;

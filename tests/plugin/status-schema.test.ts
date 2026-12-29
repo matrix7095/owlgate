@@ -16,7 +16,7 @@ import { readStatusSnapshot } from "../../src/kernel/status-reading.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
 
 type Payload = StatusSnapshot & Record<string, unknown> & { snapshotVersion?: unknown };
-const lease = { leaseId: "l1", scopeType: "repo", repo: "o/r", maxDecisions: 2, usedDecisions: 1, grantedAt: "2026-12-20T00:00:00Z", expiresAt: "2026-12-22T00:00:00Z" } as const;
+const lease = { leaseId: "l1", scopeType: "repo", repo: "o/r", grantedAt: "2026-12-20T00:00:00Z", expiresAt: "2026-12-22T00:00:00Z" } as const;
 
 function payload(edit: (data: any) => void = () => {}): Payload {
   const store = new SqliteV1Store(":memory:");
@@ -49,6 +49,7 @@ describe("versioned status format", () => {
   it("shows a valid payload exactly as the other host sent it", async () => {
     const data = payload((d) => { d.addedLater = 1; d.pipelines[0].steps[0].addedLater = "x"; }), snap = await remote(data);
     expect(snap.hostError).toBeNull();
+    expect(snap.supportsTimedGrant).toBe(true);
     for (const key of ["pipelines", "delegation", "worktreeBadge", "worktreeDiff", "rubricsCatalog"] as const) expect(snap[key], key).toEqual(data[key]);
     expect(snap.pipelines[0]).toMatchObject({ state: "blocked", steps: [{ verdict: "block", risk: { tier: "L2" } }], findings: [{ id: "F1" }] });
   });
@@ -57,12 +58,14 @@ describe("versioned status format", () => {
     ["verdict", (d) => { d.pipelines[0].steps[0].verdict = "postponed"; }, "/pipelines/0/steps/0/verdict"],
     ["finding status", (d) => { d.pipelines[0].findings[0].status = "parked"; }, "/pipelines/0/findings/0/status"],
     ["group state", (d) => { d.pipelines[0].state = "parked"; }, "/pipelines/0/state"],
+    ["previous version", (d) => { d.snapshotVersion = 1; }, "/snapshotVersion"],
     ["version type", (d) => { d.snapshotVersion = "1"; }, "/snapshotVersion"],
     ["missing part", (d) => { delete d.delegation; }, "/delegation"],
     ["finding without its review", (d) => { delete d.pipelines[0].findings[0].caseId; }, "/pipelines/0/findings/0/caseId"],
     ["finding with an empty review", (d) => { d.pipelines[0].findings[0].caseId = ""; }, "/pipelines/0/findings/0/caseId"],
     ["repeated finding", (d) => { d.pipelines[0].findings.push(d.pipelines[0].findings[0]); }, "/pipelines/0/findings/1"],
-    ["overspent lease", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: { ...lease, usedDecisions: 3 } }); }, "/delegation"],
+    ["inactive grant used for a decision", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", allowOracleDecide: true, activeLease: { ...lease, requiresRenewal: true } }); }, "/delegation"],
+    ["zero duration lease", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: { ...lease, expiresAt: lease.grantedAt } }); }, "/delegation"],
     ["lease route without a lease", (d) => { Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: null }); }, "/delegation"],
   ])("asks for an upgrade instead of guessing an unknown %s", async (_name, edit, path) => {
     const previews: V1PanelSnapshot[] = [], snap = await remote(payload(edit), (p) => previews.push(p));
@@ -72,7 +75,8 @@ describe("versioned status format", () => {
   });
 
   it("accepts a consistent lease", () => {
-    expect(readStatusSnapshot(payload((d) => Object.assign(d.delegation, { presence: "resting", route: "lease", activeLease: lease }))).kind).toBe("ok");
+    expect(readStatusSnapshot(payload((d) => Object.assign(d.delegation, { presence: "resting", route: "lease", allowOracleDecide: true, activeLease: lease }))).kind).toBe("ok");
+    expect(readStatusSnapshot(payload((d) => Object.assign(d.delegation, { presence: "online", route: "pep_blocked", allowOracleDecide: false, activeLease: { ...lease, requiresRenewal: true } }))).kind).toBe("ok");
   });
 
   it("accepts the same finding id in two reviews", () => {
@@ -80,14 +84,14 @@ describe("versioned status format", () => {
   });
 
   it("asks for a plugin update when the other host is newer", async () => {
-    expect(await remote(payload((d) => { d.snapshotVersion = 2; }))).toMatchObject({ pipelines: [], cliUpdateAvailable: false, hostError: expect.stringMatching(/status format 2.*update the OwlGate plugin/) });
+    expect(await remote(payload((d) => { d.snapshotVersion = 3; }))).toMatchObject({ pipelines: [], cliUpdateAvailable: false, hostError: expect.stringMatching(/status format 3.*update the OwlGate plugin/) });
     const newerCli = await remote(payload((d) => { d.cliVersion = "99.0.0"; d.pipelines[0].state = "parked"; }));
     expect(newerCli).toMatchObject({ cliUpdateAvailable: false, hostError: expect.stringContaining("update the OwlGate plugin") });
   });
 
   it("still reads a host without a format version", async () => {
     const snap = await remote(payload((d) => { delete d.snapshotVersion; }));
-    expect(snap).toMatchObject({ hostError: null, pipelines: [{ state: "blocked", steps: [{ verdict: "block" }] }] });
+    expect(snap).toMatchObject({ hostError: null, supportsTimedGrant: false, pipelines: [{ state: "blocked", steps: [{ verdict: "block" }] }] });
   });
 });
 
@@ -121,7 +125,7 @@ describe("versioned status format in the panel", () => {
   const hosts = [{ hostId: "local", label: "Local", kind: "local" as const, reachable: true, stale: false }, { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false }];
   const host = (snap: V1PanelSnapshot): V1PanelSnapshot => { const at = new Date().toISOString(); return { ...snap, hosts, refreshedAt: at, lastSuccessAt: at, dataStale: false }; };
   const good = async () => host(await remote(payload((d) => { d.pipelines[0].branch = "feat/old-row"; })));
-  const rejected = async () => host(await remote(payload((d) => { d.snapshotVersion = 2; })));
+  const rejected = async () => host(await remote(payload((d) => { d.snapshotVersion = 3; })));
 
   async function panel(first: V1PanelSnapshot) {
     const state = { live: first, cached: null as V1PanelSnapshot | null };

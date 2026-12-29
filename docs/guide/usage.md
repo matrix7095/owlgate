@@ -192,7 +192,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback, and show a question that waits for the owner (or use `owlgate policy test --json \| owlgate why`) |
 | `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
-| `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
+| `owlgate presence status\|delegate\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id>` | Review a delegated choice. See `owlgate decide-review --help` for actions. |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
 | `owlgate check-push --stdin` | Local `pre-push` hook entrypoint. Reminds about unreviewed refs and exits 0. A reviewed commit pushed to `origin` gets its missing status afterwards |

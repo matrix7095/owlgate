@@ -110,7 +110,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
           const ps = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)'\s*;\s*(?:elif|else)/.exec(cmd)?.[1] ?? "", "base64").toString("utf8")) as string[];
           return { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { results: ps.map((p, i) => ({ i, rc: 0, raw: JSON.stringify({ schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: p === "/srv/r-4" ? "/srv" : p } }) })) } };
         }
-        return { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } } };
+        return { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] } } };
       },
     });
     const hostList = [{ hostId: "env:BatchEnv", label: "BatchEnv", kind: "environment" as const, reachable: true, stale: false }];
@@ -125,7 +125,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
         hostApi: mock.hostApi, resolveEnvId: () => "env-b", probeRepoRoots: async () => null,
         runRemote: async (_e, args): Promise<RemoteCliResult> => args[0] === "config" && args[1] === "path"
           ? ((perPathCalls += 1), { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: args[5] === "/srv/r-4" ? "/srv" : args[5] } } })
-          : { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } } } },
+          : { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] } } } },
       },
     });
     expect([fallbackSnap.repos.length, perPathCalls]).toEqual([5, 5]);
@@ -166,7 +166,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
           retriedPaths.push(p);
           return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: p === "/srv/r-4" ? "/srv" : p } } };
         }
-        return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } } } };
+        return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] } } } };
       },
     };
     const mixed1 = await buildPairedEnvSnapshot("BatchEnv", { hostId: "env:BatchEnv", hosts: hostList, repoRoot: "/srv/r-0", ops: mixedOps });

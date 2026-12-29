@@ -48,7 +48,7 @@ function describeDelegation(state: StatusBarDelegation, host: string, o: Locale)
   const online = (tip: string, text = m.statusbar_online({}, o)): Entry => ({ text, tone: "neutral", tip }), left = "remainingMs" in state ? formatCompactRemainingMs(state.remainingMs) : "";
   const delegated = (detail: string): Entry => ({ text: left ? m.statusbar_delegated_rem({ rem: left }, o) : m.statusbar_delegated({}, o), tone: "success", tip: m.statusbar_tip_delegated({ host, detail }, o) });
   switch (state.kind) {
-    case "delegated_lease": return delegated(left ? describeLease(state, left, o) : "");
+    case "delegated_lease": return delegated(left ? m.statusbar_tip_delegated_rem({ rem: left }, o) : "");
     case "delegated_quiet_window": return delegated(left ? m.statusbar_tip_delegated_window({ rem: left, start: state.quietWindow.start, end: state.quietWindow.end }, o) : "");
     case "delegated_script": return delegated(m.statusbar_tip_delegated_script({}, o));
     case "delegated_other": return delegated("");
@@ -58,8 +58,4 @@ function describeDelegation(state: StatusBarDelegation, host: string, o: Locale)
     case "online_script": return online(m.statusbar_tip_online_script({ host }, o));
     case "online": return online(m.statusbar_tip_online({ host }, o));
   }
-}
-function describeLease({ activeLease, remainingBudget }: Extract<StatusBarDelegation, { kind: "delegated_lease" }>, rem: string, o: Locale): string {
-  if (!activeLease) return m.statusbar_tip_delegated_rem({ rem }, o);
-  return remainingBudget === 0 ? m.statusbar_tip_delegated_lease_exhausted({ rem }, o) : m.statusbar_tip_delegated_lease({ rem, remaining: remainingBudget ?? 0, max: activeLease.maxDecisions }, o);
 }

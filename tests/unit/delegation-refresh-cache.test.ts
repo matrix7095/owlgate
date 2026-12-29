@@ -218,8 +218,6 @@ describe("Gap 1: delegation script tick planning and shared polling predicate", 
               leaseId: "lease-1",
               scopeType: "global",
               repo: null,
-              maxDecisions: 5,
-              usedDecisions: 0,
               grantedAt: "2026-12-14T05:59:00.000Z",
               expiresAt: "2026-12-14T06:10:00.000Z",
             },
@@ -534,13 +532,10 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
               leaseId: "rem-lease-1",
               scopeType: "global",
               repo: null,
-              maxDecisions: 5,
-              usedDecisions: 0,
               grantedAt: new Date(startMs).toISOString(),
               expiresAt: new Date(startMs + 120_000).toISOString(),
             },
             remainingLeaseMs: 120_000,
-            remainingBudget: 5,
             pendingDecisions: [],
           }
           : {
@@ -550,7 +545,6 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
             script: "/remote/probe.mjs",
             activeLease: null,
             remainingLeaseMs: null,
-            remainingBudget: null,
             pendingDecisions: [],
           };
         return {
@@ -616,7 +610,6 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
             script: "/remote/probe.mjs",
             activeLease: null,
             remainingLeaseMs: null,
-            remainingBudget: null,
             pendingDecisions: [],
           }
           : {
@@ -626,7 +619,6 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
             script: "/remote/probe.mjs",
             activeLease: null,
             remainingLeaseMs: null,
-            remainingBudget: null,
             pendingDecisions: [],
           };
         return {
@@ -703,7 +695,6 @@ describe("Gap 2: paired remote host expiry sync and bounded script polling", () 
                 script: "/remote/probe.mjs",
                 activeLease: null,
                 remainingLeaseMs: null,
-                remainingBudget: null,
                 pendingDecisions: [],
               },
               pipelines: [],

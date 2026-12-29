@@ -2,7 +2,7 @@ import { validateStatusSnapshot, type StatusSnapshot } from "../contracts/index.
 import { isValidDelegationRouteState } from "./delegation.js";
 
 /** The version of the status that one host sends to another. */
-export const SNAPSHOT_VERSION = 1;
+export const SNAPSHOT_VERSION = 2;
 export type StatusSnapshotReading =
   | { readonly kind: "ok"; readonly snapshot: StatusSnapshot }
   | { readonly kind: "unversioned" }
@@ -32,7 +32,8 @@ function findRepeatedFinding({ pipelines }: StatusSnapshot): string | null {
   return null;
 }
 
-function isConsistentDelegation({ presence, route, activeLease: lease }: StatusSnapshot["delegation"]): boolean {
+function isConsistentDelegation({ presence, route, allowOracleDecide, activeLease: lease }: StatusSnapshot["delegation"]): boolean {
   if (!isValidDelegationRouteState(presence, route, lease !== null)) return false;
-  return lease === null || (lease.usedDecisions <= lease.maxDecisions && Number.isFinite(Date.parse(lease.expiresAt)) && (lease.scopeType === "global" || Boolean(lease.repo)));
+  if (lease?.requiresRenewal && (allowOracleDecide || (route !== "paused" && route !== "pep_blocked"))) return false;
+  return lease === null || (lease.leaseId.trim() !== "" && Date.parse(lease.grantedAt) < Date.parse(lease.expiresAt) && (lease.scopeType === "global" ? lease.repo === null : Boolean(lease.repo?.trim())));
 }

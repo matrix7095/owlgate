@@ -114,8 +114,8 @@ const delegationActive = (s: Sample) => scenario(s, timeline("host"), {
   presence: "resting",
   delegation: {
     presence: "resting", route: "lease", reason: s.text("托管租约生效中", "Active delegation lease"), enabled: true,
-    activeLease: { leaseId: "lease-demo-1", scopeType: "repo", repo: "matrix7095/owlgate", maxDecisions: 5, usedDecisions: 1, grantedAt: s.ago(90), expiresAt: s.ago(-150) },
-    remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000, remainingBudget: 4, scriptProbe: { ok: true, state: "resting", reason: "night window" },
+    activeLease: { leaseId: "lease-demo-1", scopeType: "repo", repo: "matrix7095/owlgate", grantedAt: s.ago(90), expiresAt: s.ago(-150) },
+    remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000, scriptProbe: { ok: true, state: "resting", reason: "night window" },
     pendingDecisions: [{
       caseId: "dec-001", leaseId: "lease-demo-1", route: "auto_decide", optionId: "opt-a", confidence: "high",
       rationale: s.text("沿用现有缓存键结构，改动最小且完全可逆", "Reuse existing cache key structure; minimal and reversible"),

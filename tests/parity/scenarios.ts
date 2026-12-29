@@ -27,6 +27,13 @@ const awayScript = (s: Sandbox, host: string, text = "#!/bin/sh\necho resting\n"
 const PAIRED = { hostId: "env:box2" };
 
 /** What the panel asks one host for, reads first and then writes. Local and paired hosts must give the same kinds of answers. */
+// The pinned defect builds need the original steps. On a usage refusal, simulate
+// the owner issuing a new grant so the rest of the story still exercises decisions.
+async function replayOwnerGrant(s: Sandbox, { scope = "--global", cwd = s.repo, legacyLimit }: { scope?: "--repo" | "--global"; cwd?: string; legacyLimit?: number } = {}): Promise<void> {
+  const legacy = await s.cli(["presence", "resting", "--for", "2h", scope, ...(legacyLimit ? ["--max-decisions", String(legacyLimit)] : [])], { cwd });
+  if (legacy.exit === 2) await s.cli(["presence", "delegate", "--for", "2h", scope], { cwd });
+}
+
 async function useHost(s: Sandbox, hostId: string, repoRoot: string): Promise<void> {
   const at = { hostId, repoRoot };
   await s.rpc("v1.activeHost.set", at);
@@ -41,6 +48,7 @@ async function useHost(s: Sandbox, hostId: string, repoRoot: string): Promise<vo
   await s.rpc("v1.config.save", { ...at, scope: "global", patch: { oracle: { confirm_plans: true } } });
   await s.rpc("v1.config.unset", { ...at, scope: "global", keys: ["oracle.confirm_plans"] });
   await s.rpc("v1.rubrics.createTemplate", { ...at, slug: "naming" });
+  await s.rpc("v2.delegation.grantLease", { ...at, scopeType: "repo", forDuration: "2h" });
   await s.rpc("v1.delegation.grantLease", { ...at, scopeType: "repo", forDuration: "2h", maxDecisions: 2 });
   await s.rpc("v1.delegation.revokeLease", { ...at, repoOnly: true });
   await s.rpc("v1.delegation.testScript", { ...at, script: "scripts/away.sh" });
@@ -56,6 +64,8 @@ async function useHost(s: Sandbox, hostId: string, repoRoot: string): Promise<vo
 const paired = (version: string, api: "cli-terminals" | "host-terminals") => async (s: Sandbox) => {
   s.project();
   const repo = s.pair("box2", version, { "a.ts": "a\n" });
+  // The two fresh checkouts have different inodes. A shared origin gives the lease the same repository identity.
+  s.git(["remote", "add", "origin", "https://example.invalid/acme/paired.git"], repo);
   awayScript(s, "box2");
   s.http([releases]);
   await s.plugin(api);
@@ -339,20 +349,30 @@ export const SCENARIOS: readonly Scenario[] = [
     s.git(["init", "-q", "--template="], other); s.git(["remote", "add", "origin", "https://github.com/acme/other.git"], other); s.commit({ "a.ts": "a\n" }, "init", other);
     s.write({ "../options.yaml": options("a.ts") });
     oracles(s, decide());
-    await s.cli(["presence", "resting", "--for", "2h", "--repo"]);
+    await replayOwnerGrant(s, { scope: "--repo" });
     for (const cwd of [s.repo, other]) { await s.cli(["presence"], { cwd }); await s.cli(["oracle", "decide", "../options.yaml"], { cwd }); }
     await s.plugin();
     for (const repoRoot of [s.repo, other]) await s.rpc("v1.snapshot", { hostId: "local", repoRoot, force: true });
-    await s.cli(["presence", "resting", "--for", "2h", "--global"], { cwd: other });
+    await replayOwnerGrant(s, { cwd: other });
     s.clockOffsetMs = 3 * 3_600_000;
     await s.cli(["presence"]);
+  } },
+  { name: "time-limited-delegation", play: async (s) => {
+    s.project();
+    s.write({ "../options.yaml": options("src/a.ts") });
+    oracles(s, ...Array.from({ length: 6 }, () => decide()));
+    await s.cli(["presence", "delegate", "--repo", "--for", "2h"]);
+    for (let i = 0; i < 6; i++) await s.cli(["oracle", "decide", "../options.yaml"]);
+    await s.cli(["presence", "status"]);
+    await s.cli(["presence", "online"]);
+    await s.cli(["oracle", "decide", "../options.yaml"]);
   } },
   { name: "decide-with-lease", play: async (s) => {
     s.project();
     s.write({ "../options.yaml": options("src/a.ts"), "../red.yaml": options("auth/session.ts") });
-    oracles(s, decide());
+    oracles(s, decide(), decide());
     await s.cli(["oracle", "decide", "../options.yaml"]);
-    await s.cli(["presence", "resting", "--for", "2h", "--max-decisions", "1"]);
+    await replayOwnerGrant(s, { legacyLimit: 1 });
     await s.cli(["oracle", "decide", "../red.yaml"]);
     const id = caseOf(await s.cli(["oracle", "decide", "../options.yaml"]));
     await s.cli(["oracle", "decide", "../options.yaml"]);
@@ -370,7 +390,7 @@ export const SCENARIOS: readonly Scenario[] = [
     s.project();
     s.write({ "../options.yaml": options("src/a.ts") });
     oracles(s, decide({}, during));
-    await s.cli(["presence", "resting", "--for", "2h", "--max-decisions", "1"]);
+    await replayOwnerGrant(s, { legacyLimit: 1 });
     await s.cli(["oracle", "decide", "../options.yaml"]);
     await s.cli(["presence"]);
   } })),
@@ -389,7 +409,7 @@ export const SCENARIOS: readonly Scenario[] = [
     s.project();
     s.write({ "../options.yaml": options("src/a.ts"), "../other.yaml": options("src/b.ts") });
     oracles(s, decide({}, { duringCli: [["oracle", "decide", "../other.yaml"]] }), decide({ option_id: "opt_b" }));
-    await s.cli(["presence", "resting", "--for", "2h", "--max-decisions", "1"]);
+    await replayOwnerGrant(s, { legacyLimit: 1 });
     await s.cli(["oracle", "decide", "../options.yaml"]);
     await s.cli(["presence"]);
     await s.cli(["report"]);
@@ -399,7 +419,7 @@ export const SCENARIOS: readonly Scenario[] = [
     s.write({ "../plan.md": planText("Change a."), "../options.yaml": options("src/a.ts") });
     s.orca({ answers: { review: [block([finding("F1")]), pass({ resolved_prior_ids: ["F1"] })], oracle: [plan("APPROVE"), decide()] } });
     await s.cli(["oracle", "plan", "../plan.md"]);
-    await s.cli(["presence", "resting", "--for", "2h"]);
+    await replayOwnerGrant(s);
     await s.cli(["oracle", "decide", "../options.yaml"]);
     s.commit({ "src/a.ts": "b\n" });
     const id = caseOf(await s.cli(["review"]));
@@ -413,7 +433,7 @@ export const SCENARIOS: readonly Scenario[] = [
   { name: "decide-escalates", play: async (s) => {
     s.project();
     s.write({ "../options.yaml": options("src/a.ts") });
-    await s.cli(["presence", "resting", "--for", "2h"]);
+    await replayOwnerGrant(s);
     oracles(s, decide({ confidence: "low" }), decide({ compensation: { kind: "command", summary: "force", command: "git push --force origin main" } }), decide({ result: "ESCALATE_HUMAN", option_id: null }), decide({ option_id: "opt_z" }));
     for (let i = 0; i < 4; i++) await s.cli(["oracle", "decide", "../options.yaml"]);
     await s.cli(["presence"]);
@@ -486,7 +506,7 @@ export const SCENARIOS: readonly Scenario[] = [
     s.orca({ answers: { review: [block([finding("F1")])], oracle: [decide()] } });
     const id = caseOf(await s.cli(["review"]));
     s.write({ "../options.yaml": options("src/a.ts") });
-    await s.cli(["presence", "resting", "--for", "2h"]);
+    await replayOwnerGrant(s);
     const decision = caseOf(await s.cli(["oracle", "decide", "../options.yaml"]));
     s.http([releases]);
     await s.plugin();

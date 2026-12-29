@@ -10,7 +10,6 @@ import { tryResolveRepoContext } from "../../../usecases/repo.js";
 import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
-import { intFlag } from "../text-format.js";
 
 /** `owlgate presence`: whether the owner is away, and for how long Oracle decides for them. */
 interface Presence extends DelegationScope {
@@ -22,7 +21,7 @@ type Handler = (p: Presence, store: SqliteV1Store) => Promise<CommandResult> | C
 const refused = (code: string, message: string, next = "owlgate presence --help"): CommandResult => errorOutput("presence", code, message, 2, next);
 const shown = (data: Record<string, unknown>, plainText: string): CommandResult => ({ ...okOutput("presence", data), plainText });
 
-const HANDLERS: Readonly<Record<string, Handler>> = { status: showStatus, show: showStatus, online: goOnline, revoke, resting: rest };
+const HANDLERS: Readonly<Record<string, Handler>> = { status: showStatus, show: showStatus, online: goOnline, revoke, delegate };
 
 export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const sub = args.positionals[1]?.trim().toLowerCase() || "status", presence = readPresence(args, ctx);
@@ -30,7 +29,7 @@ export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext)
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), handler = Object.hasOwn(HANDLERS, sub) ? HANDLERS[sub] : undefined;
   try {
     return handler ? await handler(presence, store)
-      : refused("INVALID_PRESENCE", "Usage: owlgate presence [status|online|revoke|resting [--for 8h|--until HH:MM] [--repo|--global] [--max-decisions N]|test-script]", "owlgate presence status");
+      : refused("INVALID_PRESENCE", "Usage: owlgate presence [status|online|revoke|delegate [--for 8h|--until HH:MM] [--repo|--global]|test-script]", "owlgate presence status");
   } finally { store.close(); }
 }
 
@@ -59,7 +58,7 @@ async function testScript({ flags, env, slug: repo, policy }: Presence): Promise
 
 async function showStatus({ policy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
   const state = await syncAndResolveDelegation({ store, policy, repo, slug, ...env }), { activeLease: lease } = state;
-  const note = lease ? ` | lease=${lease.leaseId} (${lease.usedDecisions}/${lease.maxDecisions}, expires ${lease.expiresAt})` : "";
+  const note = lease ? ` | lease=${lease.leaseId} (expires ${lease.expiresAt})` : "";
   return shown({ ...state }, `presence=${state.presence} | route=${state.route}${note}\n${state.reason}\n`);
 }
 
@@ -83,12 +82,11 @@ async function revoke({ flags, policy, repo, slug, env }: Presence, store: Sqlit
   return shown({ ...state, revoked }, `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${isStillAway ? "; run `owlgate presence online` to override" : ""})\n`);
 }
 
-function rest({ flags, repo, ...p }: Presence, store: SqliteV1Store): CommandResult {
-  const isRepo = boolFlag(flags, "repo") && !boolFlag(flags, "global"), broken = isRepo ? p.policyError : p.globalPolicyError, max = intFlag(flags, "max-decisions", { min: 1 });
+function delegate({ flags, repo, ...p }: Presence, store: SqliteV1Store): CommandResult {
+  const isRepo = boolFlag(flags, "repo"), broken = isRepo ? p.policyError : p.globalPolicyError;
   if (broken) return refused("POLICY_CONFIG_ERROR", broken, "owlgate config show");
-  if (!max.ok) return refused("INVALID_LEASE_ARGS", max.message);
-  const granted = grantBoundedDelegationLease({ store, policy: isRepo ? p.policy : p.globalPolicy, scopeType: isRepo ? "repo" : "global", repo, ...readTime(flags), ...(max.value !== undefined ? { maxDecisions: max.value } : {}) });
+  const granted = grantBoundedDelegationLease({ store, policy: isRepo ? p.policy : p.globalPolicy, scopeType: isRepo ? "repo" : "global", repo, ...readTime(flags) });
   if (!granted.ok) return refused("INVALID_LEASE_ARGS", granted.error);
   const { lease } = granted;
-  return shown({ presence: "resting", lease }, `presence=resting | lease=${lease.leaseId} (${lease.scopeType}, max=${lease.maxDecisions}, expires=${lease.expiresAt})\n`);
+  return shown({ presence: "resting", lease }, `presence=resting | lease=${lease.leaseId} (${lease.scopeType}, expires=${lease.expiresAt})\n`);
 }

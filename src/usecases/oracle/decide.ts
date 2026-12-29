@@ -46,7 +46,7 @@ export async function decide(desk: Desk, { path, timeoutMinutes }: DecideRequest
   await desk.ledger.stopOrphans();
   const scope = delegationScope(desk.repoRoot, desk.repo);
   const authority = await syncAndResolveDelegation({ store, policy, ...scope, nowMs, ...envOption(desk) }), { presence, route } = authority;
-  const pep = evaluateDelegationPep({ ...question, policy, activeLease: authority.activeLease, nowMs }, rules, new PicomatchGlobMatcher());
+  const pep = evaluateDelegationPep({ ...question, policy }, rules, new PicomatchGlobMatcher());
   if (!pep.allowed) return { kind: "blocked", presence, route, ...recordBlocked(desk, path, pep, nowMs) };
   if (!authority.allowOracleDecide) return { kind: "not_delegated", presence, route, reason: authority.reason };
 

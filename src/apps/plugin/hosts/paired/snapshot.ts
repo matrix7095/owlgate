@@ -70,7 +70,7 @@ async function describeHost(host: PairedAccess, request: PairedSnapshotRequest, 
   const { repos, hiddenPaths } = await settleProjects(host, { ...request, list, data, policy, target, shown: repoRoot, active: request.activeWorkspaceRepo ?? null });
   const isComplete = !hostError && Array.isArray(data["pipelines"]) && data["pipelines"].length === pipelines.length, { statusSessionMs } = reply;
   return {
-    ...base, repos, ...withHidden(hiddenPaths), repoRoot, cliVersion, cliMissing: false, cliUpdateAvailable, hostError, pipelines, worktreeBadge, paused: data["paused"] === true,
+    ...base, repos, ...withHidden(hiddenPaths), repoRoot, cliVersion, supportsTimedGrant: reading.supportsTimedGrant === true, cliMissing: false, cliUpdateAvailable, hostError, pipelines, worktreeBadge, paused: data["paused"] === true,
     presence: delegation?.presence ?? oneOf(data["presence"], ["resting"]) ?? "online", ...(delegation ? { delegation } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"), ...(globalPolicy ? { globalPolicy } : {}),
     ...(isComplete ? { timelineSyncedAt: base.refreshedAt } : {}), ...(statusSessionMs !== undefined && !hostError ? { statusSessionMs } : {}), ...(projectReports?.length ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}),
     ...(rubricsCatalog ? { rubricsCatalog } : {}), ...(rubricsWarnings?.length ? { rubricsWarnings } : {}), dataStale: false, lastSuccessAt: base.refreshedAt,

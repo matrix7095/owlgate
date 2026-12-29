@@ -119,20 +119,9 @@ describe("INV-02: changes matching l2-rules.yaml are never auto-decided (ADR-001
   });
 
   it("blocks delegation PEP deterministically for ALL L2 categories (including review_mode=warn business paths)", () => {
-    const nowMs = Date.parse("2026-12-09T02:00:00.000Z");
-    const liveLease = {
-      leaseId: "lease-inv02",
-      scopeType: "global" as const,
-      repo: null,
-      maxDecisions: 5,
-      usedDecisions: 0,
-      grantedAt: new Date(nowMs - 10_000).toISOString(),
-      expiresAt: new Date(nowMs + 3_600_000).toISOString(),
-    };
-
     for (const p of ["db/migrations/001.sql", "queries/orders.sql", "auth/session.ts", "billing/payout.ts", "config/.env.production", "policy/l2-rules.yaml"]) {
       const byPath = evaluateDelegationPep(
-        { policy: loadedPolicy.policy, activeLease: liveLease, affectedPaths: [p], nowMs },
+        { policy: loadedPolicy.policy, affectedPaths: [p] },
         rules,
         glob,
       );
@@ -141,7 +130,7 @@ describe("INV-02: changes matching l2-rules.yaml are never auto-decided (ADR-001
     }
 
     const byCmd = evaluateDelegationPep(
-      { policy: loadedPolicy.policy, activeLease: liveLease, affectedPaths: [], commands: ["git push --force origin main"], nowMs },
+      { policy: loadedPolicy.policy, affectedPaths: [], commands: ["git push --force origin main"] },
       rules,
       glob,
     );
@@ -149,7 +138,7 @@ describe("INV-02: changes matching l2-rules.yaml are never auto-decided (ADR-001
     expect(byCmd.blockedBy).toBe("l2_risk");
 
     const byType = evaluateDelegationPep(
-      { policy: loadedPolicy.policy, activeLease: liveLease, affectedPaths: [], changeTypes: ["schema_change"], nowMs },
+      { policy: loadedPolicy.policy, affectedPaths: [], changeTypes: ["schema_change"] },
       rules,
       glob,
     );

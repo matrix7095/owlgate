@@ -117,9 +117,9 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
         runRemote: async (_env, args) => {
           remoteCalls += 1;
           return args[0] === "status"
-            ? okEnv("status", { cliVersion: "4.1.0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } })
-            : args[0] === "presence" && args[1] === "resting"
-              ? okEnv("presence", { lease: { leaseId: "l-rem", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-12T00:00:00Z", expiresAt: "2026-12-12T04:00:00Z" } })
+            ? okEnv("status", { cliVersion: "4.1.0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, pendingDecisions: [] } })
+            : args[0] === "presence" && args[1] === "delegate"
+              ? okEnv("presence", { lease: { leaseId: "l-rem", scopeType: "global", repo: null, grantedAt: "2026-12-12T00:00:00Z", expiresAt: "2026-12-12T04:00:00Z" } })
               : { ok: false, output: null, error: "unexpected" };
         },
       },
@@ -131,7 +131,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     const [s1, s2, sB] = (await Promise.all([handlers.get("v1.snapshot")!({ hostId: "local" }), handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA }), handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB })])) as [V1PanelSnapshot, V1PanelSnapshot, V1PanelSnapshot];
     expect([s1.repoRoot, s2.repoRoot, sB.repoRoot, listSessionsCalls]).toEqual([repoA, repoA, repoB, 2]);
 
-    const leaseRes = (await handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+    const leaseRes = (await handlers.get("v2.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
     expect([leaseRes.ok, storage.get("activeHost") !== "env:Gcp", remoteCalls, "skippedHosts" in leaseRes]).toEqual([true, true, 0, false]);
 
     posted.length = 0;

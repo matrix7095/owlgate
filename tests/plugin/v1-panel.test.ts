@@ -1087,7 +1087,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         currentSnap = { ...currentSnap, presence: mode };
         return { ok: true, message: "已切换托管模式", snapshot: currentSnap };
       },
-      "v1.delegation.grantLease": (payload) => {
+      "v2.delegation.grantLease": (payload) => {
         presenceCalls.push(payload);
         currentSnap = { ...currentSnap, presence: "resting" };
         return { ok: true, message: "已开始托管", snapshot: currentSnap };
@@ -2633,7 +2633,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             await new Promise<void>((r) => { releaseFirstLive = r; });
             return worker1.handlers.get("v1.snapshot")!(req);
           },
-          "v1.delegation.grantLease": async (p) => {
+          "v2.delegation.grantLease": async (p) => {
             firstOpenPresencePayloads.push((p ?? {}) as Record<string, unknown>);
             return { ok: true, snapshot: await worker1.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/B" }) };
           },
@@ -3116,7 +3116,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         return localSnap;
       },
       "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: basePol }),
-      "v1.delegation.grantLease": () => new Promise((r) => { resolvePresence = r; }),
+      "v2.delegation.grantLease": () => new Promise((r) => { resolvePresence = r; }),
       "v1.presence.set": () => new Promise((r) => { resolvePresence = r; }),
       "diagnostics.list": () => ({ entries: [], reportText: "" }),
       "v1.guidance.status": () => ({ ok: true, hostId: "local", status: { enabled: true, agents: [] } }),
@@ -3329,7 +3329,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const presenceResolvers: Array<(r: unknown) => void> = [];
       const hDoubleToggle = loadV1PanelHarness({
         "v1.snapshot": () => localSnap,
-        "v1.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
+        "v2.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.delegation.revokeLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
       });
@@ -4075,7 +4075,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           if (recovering && hid === "env:Gcp") return req.cachedOnly ? null : recovery.promise;
           return hid === "env:Gcp" ? gcpSnap : localSnap;
         },
-        "v1.delegation.grantLease": (p) => {
+        "v2.delegation.grantLease": (p) => {
           const hid = ((p ?? {}) as { hostId?: string }).hostId ?? "local";
           return new Promise((r) => {
             const list = presenceDeferredByHost.get(hid) ?? [];
@@ -4351,7 +4351,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         "v1.models.list": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", models: [] }),
         "diagnostics.list": () => ({ entries: [], reportText: "" }),
         "v1.guidance.status": (p) => ({ ok: true, hostId: (p as { hostId?: string })?.hostId ?? "local", status: { enabled: true, agents: [] } }),
-        "v1.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
+        "v2.delegation.grantLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.delegation.revokeLease": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.presence.set": () => new Promise((r) => { presenceResolvers.push(r); }),
         "v1.checkUpdate": () => new Promise((r) => { resolveCheckUpdate = r; }),
@@ -5373,7 +5373,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
       "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
       "v1.pause.set": () => new Promise<V1ActionResult>((resolve) => { pauseResolvers.push(resolve); }),
-      "v1.delegation.grantLease": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
+      "v2.delegation.grantLease": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
       "v1.delegation.revokeLease": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
       "v1.presence.set": () => new Promise<V1ActionResult>((resolve) => { presenceResolvers.push(resolve); }),
     });

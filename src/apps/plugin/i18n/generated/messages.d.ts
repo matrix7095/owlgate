@@ -58,7 +58,7 @@ export declare const m: {
   readonly delegation_demo_weekend_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_demo_weekend_summary: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_close: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_drawer_hint: (params: { readonly max: string | number }, opts?: I18nOptions) => string;
+  readonly delegation_drawer_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_repo_disabled_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_err_invalid_tz: (params: { readonly tz: string | number }, opts?: I18nOptions) => string;
@@ -88,8 +88,8 @@ export declare const m: {
   readonly delegation_qw_hint_script_online_conflict: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_qw_hint_script_resting: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_disabled_in_repo: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_reason_lease_active: (params: { readonly leaseId: string | number; readonly max: string | number; readonly remaining: string | number }, opts?: I18nOptions) => string;
-  readonly delegation_reason_lease_budget_exhausted: (params: { readonly leaseId: string | number; readonly max: string | number; readonly used: string | number }, opts?: I18nOptions) => string;
+  readonly delegation_reason_lease_active: (params: { readonly leaseId: string | number }, opts?: I18nOptions) => string;
+  readonly delegation_reason_lease_requires_renewal: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_online_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_online_override: (params: { readonly expiresAt: string | number }, opts?: I18nOptions) => string;
   readonly delegation_reason_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -569,8 +569,6 @@ export declare const m: {
   readonly statusbar_tip_click_footer: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_tip_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated: (params: { readonly detail: string | number; readonly host: string | number }, opts?: I18nOptions) => string;
-  readonly statusbar_tip_delegated_lease: (params: { readonly max: string | number; readonly rem: string | number; readonly remaining: string | number }, opts?: I18nOptions) => string;
-  readonly statusbar_tip_delegated_lease_exhausted: (params: { readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated_rem: (params: { readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated_script: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated_window: (params: { readonly end: string | number; readonly rem: string | number; readonly start: string | number }, opts?: I18nOptions) => string;

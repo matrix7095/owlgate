@@ -97,7 +97,7 @@ function readDelegation(raw: unknown): DelegationSnapshotView | null {
   if ((activeLease !== null && !lease) || !isValidDelegationRouteState(presence, route, lease !== null)) return null;
   const window = objectOf(raw["quietWindow"]), [start, end, timezone] = [text(window["start"]), text(window["end"]), text(window["timezone"])];
   return {
-    presence, route, activeLease: lease, remainingLeaseMs: numberOf(raw["remainingLeaseMs"]), remainingBudget: numberOf(raw["remainingBudget"]),
+    presence, route, activeLease: lease, remainingLeaseMs: numberOf(raw["remainingLeaseMs"]),
     scriptProbe: isPlainObject(raw["scriptProbe"]) ? readProbe(raw["scriptProbe"]) : null, pendingDecisions: listOf(pendingDecisions, readDecision),
     ...compact({
       enabled, reason: typeof raw["reason"] === "string" ? raw["reason"] : undefined, reasonCode: text(raw["reasonCode"])?.trim(), reasonParams: paramsOf(raw["reasonParams"]), onlineOverrideUntil: text(raw["onlineOverrideUntil"]) ?? undefined,

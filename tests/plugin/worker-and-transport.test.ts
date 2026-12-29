@@ -28,7 +28,7 @@ import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { resolvePairedEnvViaHostApi } from "../../src/apps/plugin/hosts/workspaces.js";
 import { sweepOrphanSyncTerminals } from "../../src/apps/plugin/hosts/sweep.js";
 import { type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn } from "../../src/apps/plugin/hosts/types.js";
-import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli } from "../helpers/paired-host.js";
+import { buildPairedEnvSnapshot, currentStatus, clearRemoteRootProbeCache, installRemoteCli } from "../helpers/paired-host.js";
 import { type RemoteHostOps } from "../../src/apps/plugin/hosts/paired/access.js";
 import { loadLocalScopedPolicy, mergeScopedPolicyOverlays, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys } from "../../src/apps/plugin/policy/scoped.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -368,7 +368,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(written).toContain("reviewer: any");
       expect(written).not.toContain("reviewer_family:");
 
-      await fake.handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
+      await fake.handlers.get("v2.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
       await fake.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: dir })) as {
         presence: string;
@@ -2088,7 +2088,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(closedIds).toContain("reuse-t-1");
 
       failNextSendAsGone = true;
-      const recreateRun = await runCliOnPairedEnv("ReuseHost", ["presence", "resting"], {
+      const recreateRun = await runCliOnPairedEnv("ReuseHost", ["presence", "delegate"], {
         hostApi: reuseHostApi,
         runtimeId: "rt-reuse",
         pollIntervalMs: 1,
@@ -2321,7 +2321,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
           return null;
         },
       };
-      const coldNullMut = await runCliOnPairedEnv("ColdNullHost", ["presence", "resting"], {
+      const coldNullMut = await runCliOnPairedEnv("ColdNullHost", ["presence", "delegate"], {
         hostApi: coldNullApi,
         runtimeId: "rt-cn",
         pollIntervalMs: 1,
@@ -2408,8 +2408,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "3.5.0", presence: "online", paused: false, delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] }, pipelines: [], reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
-                : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { presence: "resting", lease: { leaseId: "lease-cold-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } } };
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "3.5.0", ...currentStatus(), reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { presence: "resting", lease: { leaseId: "lease-cold-1", scopeType: "global", repo: null, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
               return { accepted: true };
@@ -2423,7 +2423,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         hooks: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       });
-      const coldPresRes = (await coldHostApiHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean };
+      const coldPresRes = (await coldHostApiHandlers.get("v2.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean };
       expect(coldPresRes.ok).toBe(true);
       expect(sawRuntimeIdOnPresence).toBe("ws-gcp-cold");
 
@@ -2643,7 +2643,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect((await runCliOnPairedEnv("TransHost", ["version"], { hostApi: transApi, runtimeId: "rt-tr", pollIntervalMs: 1 })).ok).toBe(true);
       expect(transCreates).toBe(1);
       transSendMode = "unavailable";
-      const transWrite = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
+      const transWrite = await runCliOnPairedEnv("TransHost", ["presence", "delegate"], {
         hostApi: transApi,
         runtimeId: "rt-tr",
         pollIntervalMs: 1,
@@ -2652,7 +2652,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(transWrite.ok).toBe(false);
       expect(transCreates).toBe(1);
       expect(transCliSpawns).toBe(0);
-      const transWriteCold = await runCliOnPairedEnv("TransHost", ["presence", "resting"], {
+      const transWriteCold = await runCliOnPairedEnv("TransHost", ["presence", "delegate"], {
         hostApi: transApi,
         runtimeId: "rt-tr",
         pollIntervalMs: 1,
@@ -3104,11 +3104,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                   command: "status",
                   protocol_version: 1,
                   data: {
-                    cliVersion: "1.9.0",
-                    presence: "online",
-                    paused: false,
-                    delegation: { presence: "online", route: "default_online" },
-                    pipelines: [],
+                    cliVersion: "1.9.0", ...currentStatus(),
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
                   },
@@ -3169,8 +3165,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                   ok: true,
                   command: "presence",
                   protocol_version: 1,
-                  data: args[1] === "resting"
-                    ? { presence: "resting", lease: { leaseId: "lease-w-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                  data: args[1] === "delegate"
+                    ? { presence: "resting", lease: { leaseId: "lease-w-1", scopeType: "global", repo: null, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
                     : { presence: "online", revoked: 1 },
                 },
               };
@@ -3221,7 +3217,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
       expect(statusCount).toBe(2);
 
-      const presGrant = (await writeHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean; snapshot?: { presence: string } };
+      const presGrant = (await writeHandlers.get("v2.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean; snapshot?: { presence: string } };
       const presRevoke = (await writeHandlers.get("v1.delegation.revokeLease")!({ hostId: "env:Gcp" })) as { ok: boolean; snapshot?: { presence: string } };
       expect(presGrant.ok).toBe(true);
       expect(presRevoke.ok).toBe(true);
@@ -5973,7 +5969,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB });
       localNowMs += 5_000;
       const lpPauseRes = (await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoB, paused: true })) as V1ActionResult;
-      const lpPresRes = (await localHandlers.get("v1.delegation.grantLease")!({ hostId: "local", repoRoot: repoB, scopeType: "global" })) as V1ActionResult;
+      const lpPresRes = (await localHandlers.get("v2.delegation.grantLease")!({ hostId: "local", repoRoot: repoB, scopeType: "global" })) as V1ActionResult;
       expect(lpPauseRes.ok).toBe(true);
       expect(lpPresRes.ok).toBe(true);
       const localACached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA, cachedOnly: true })) as V1PanelSnapshot;
@@ -6096,13 +6092,12 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                   command: "status",
                   protocol_version: 1,
                   data: {
-                    cliVersion: "1.9.1",
+                    cliVersion: "1.9.1", ...currentStatus(),
                     presence: pairedPresence,
                     paused: pairedPaused,
                     delegation: pairedPresence === "resting"
-                      ? { presence: "resting", route: "lease", activeLease: { leaseId: "lease-p-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
-                      : { presence: "online", route: "default_online" },
-                    pipelines: [],
+                      ? { ...currentStatus().delegation, presence: "resting", route: "lease", allowOracleDecide: true, activeLease: { leaseId: "lease-p-1", scopeType: "global", repo: null, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                      : currentStatus().delegation,
                     reviewers: [],
                     oracles: [],
                     policy: buildEffectivePairedPolicy(repoArg),
@@ -6231,7 +6226,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
               return { ok: true, output: { schema_version: 1, ok: true, command: args[0], protocol_version: 1, data: { paused: pairedPaused } } };
             }
             if (args[0] === "presence") {
-              pairedPresence = args[1] === "resting" ? "resting" : "online";
+              pairedPresence = args[1] === "delegate" ? "resting" : "online";
               return {
                 ok: true,
                 output: {
@@ -6240,7 +6235,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                   command: "presence",
                   protocol_version: 1,
                   data: pairedPresence === "resting"
-                    ? { presence: "resting", lease: { leaseId: "lease-p-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                    ? { presence: "resting", lease: { leaseId: "lease-p-1", scopeType: "global", repo: null, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
                     : { presence: "online", revoked: 1 },
                 },
               };
@@ -6306,7 +6301,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB });
       pairedNowMs += 5_000;
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, paused: true })) as V1ActionResult).ok).toBe(true);
-      expect(((await pairedHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, scopeType: "global" })) as V1ActionResult).ok).toBe(true);
+      expect(((await pairedHandlers.get("v2.delegation.grantLease")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, scopeType: "global" })) as V1ActionResult).ok).toBe(true);
       const pairedACached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
       expect(pairedACached.timelineSyncedAt).toBe(firstPaired.timelineSyncedAt);
       const pairedAMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
@@ -9221,7 +9216,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
           "rubrics.items.owlgate/reviewer-lean-diff": "repo",
           "rubrics.items.owlgate/oracle-plan-sharpen": "global",
         },
-        delegation: { enabled: false, quiet_window: null, script: null, default_lease_ttl: "8h", max_decisions_per_lease: 5, allowed_paths: null },
+        delegation: { enabled: false, quiet_window: null, script: null, default_lease_ttl: "8h", allowed_paths: null },
         rubrics: {
           max_tokens_per_stage: 800,
           items: {
@@ -9240,7 +9235,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
           "rubrics.max_tokens_per_stage": "global",
           "rubrics.items.owlgate/oracle-plan-sharpen": "global",
         },
-        delegation: { enabled: true, quiet_window: null, script: "~/probe.mjs", default_lease_ttl: "4h", max_decisions_per_lease: 10, allowed_paths: null },
+        delegation: { enabled: true, quiet_window: null, script: "~/probe.mjs", default_lease_ttl: "4h", allowed_paths: null },
         rubrics: {
           max_tokens_per_stage: 1500,
           items: { "owlgate/oracle-plan-sharpen": { enforcement: "off" } },

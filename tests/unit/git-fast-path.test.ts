@@ -290,7 +290,7 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         input: { command: `git push origin ${repoCtx.branch}` },
       }) as { deny?: string } | undefined;
       expect(hookDeny?.deny).toBeUndefined();
-      const leaseRes = (await handlers.get("v1.delegation.grantLease")!({
+      const leaseRes = (await handlers.get("v2.delegation.grantLease")!({
         scopeType: "repo",
         repoRoot: targetDir,
         forDuration: "1h",
