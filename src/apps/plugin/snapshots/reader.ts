@@ -86,9 +86,11 @@ export class SnapshotReader {
     await whenRead();
     const last = snapshots.last(hostId);
     if (last && (last.dataStale || last.cliMissing || last.hostError || last.hosts.find((host) => host.hostId === hostId)?.stale)) return board.describe(last);
-    const base = snapshots.good(hostId)?.snap ?? last, exact = repoRoot ? snapshots.goodRepo(hostId, repoRoot)?.snap : undefined;
-    const known = exact ?? (base && repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base);
-    return known ? board.describe(known) : null;
+    const exact = repoRoot ? snapshots.goodRepo(hostId, repoRoot) : undefined, entry = exact ?? snapshots.good(hostId), base = entry?.snap ?? last;
+    if (!base) return null;
+    // Recovering on a sibling repository does not restore this entry's freshness.
+    const known = repoRoot && base.repoRoot !== repoRoot ? withRepo(base, repoRoot, this.parts.policies.get(hostId, repoRoot)?.policy) : base;
+    return board.describe(entry?.liveAt === undefined && !known.persistPruned ? { ...known, dataStale: true } : known);
   }
 
   /** On this machine the focus can move to another repository while the request waits. */

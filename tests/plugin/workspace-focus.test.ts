@@ -69,6 +69,18 @@ describe("the panel uses the selected operation target", () => {
     expect(button("托管")).toBeDefined();
   });
 
+  it("keeps an expired Alpha result read-only on startup until Alpha itself answers", async () => {
+    const live = Promise.withResolvers<unknown>();
+    await open(timeline, { "v1.snapshot": (request: Read) => request.cachedOnly ? { ...snapshot(), dataStale: true } : live.promise });
+    expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "env:Gcp", repoRoot: "/Alpha", exactRepo: true });
+    expect(button("托管")).toBeUndefined();
+    live.resolve(snapshot());
+    await h.flush();
+    press("托管");
+    press("开始托管");
+    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", scopeType: "repo", repoRoot: "/Alpha" }]);
+  });
+
   it("loads the newly followed local repository even without another workspace event", async () => {
     const local = focus("local", "/Alpha");
     await open({ ...timeline, activeHost: "local", followWorkspace: false }, { "v1.workspaceHost": () => local });
@@ -274,6 +286,30 @@ describe("policy draft ownership", () => {
       expect(input().props["value"]).toBe(result === "newer edit" ? "10" : "9");
       return;
     }
+    icon("刷新");
+    await h.flush();
+    expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/C" });
+    expect(requests("v1.snapshot").at(-1)).not.toHaveProperty("isProbe");
+    press("托管");
+    press("开始托管");
+    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
+  });
+
+  it.each(["/Alpha", GLOBAL_SCOPE])("resumes after a successful save of %s even if scope changed while waiting", async (settingsScope) => {
+    const reply = Promise.withResolvers<unknown>();
+    let current = focus();
+    await open({ settingsScope }, { "v1.workspaceHost": () => current, "v1.config.save": () => reply.promise });
+    h.change(input(), "9");
+    move("env:BuildPC");
+    current = focus("local", "/C");
+    h.emitEvent("v1.workspaceHost.changed", current);
+    press("保存");
+    press(settingsScope === GLOBAL_SCOPE ? "本仓库 Alpha" : "全局默认");
+    await h.flush();
+    expect(shownHost(h.Panel())).toBe("Gcp");
+    expect(h.storage.get("settingsScope")).toBe(settingsScope === GLOBAL_SCOPE ? "/Alpha" : GLOBAL_SCOPE);
+    reply.resolve({ ok: true, policy: snapshot().policy });
+    await h.flush();
     icon("刷新");
     await h.flush();
     expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/C" });

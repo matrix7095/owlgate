@@ -365,6 +365,26 @@ describe("workspace focus without an open panel", () => {
     await check(0, "Delegated");
   });
 
+  it.each([true, "missing"] as const)("keeps Alpha expired after Beta alone recovers (%s)", async (failure) => {
+    const { move, check, mock, calls, fail, advance } = await setup();
+    await move(0);
+    await move(2);
+    fail(failure);
+    await move(0);
+    fail(false);
+    if (failure === true) advance(11_000);
+    await move(2);
+    await check(2, "Not delegated");
+    const ask = mock.handlers.get("v1.snapshot")!;
+    const alpha = { hostId: "env:A", repoRoot: "/Alpha" };
+    expect(await ask({ ...alpha, cachedOnly: true })).toMatchObject({ ...alpha, dataStale: true });
+    expect(calls).toHaveLength(4);
+    expect(await ask({ ...alpha, exactRepo: true, maxAgeMs: 45_000 })).toMatchObject({ ...alpha, presence: "resting" });
+    expect(calls.at(-1)).toEqual(["A", "status", "/Alpha"]);
+    expect(calls).toHaveLength(5);
+    await check(0, "Delegated");
+  });
+
   it("hides the old lease on a missing workspace or failed status reply", async () => {
     const { move, calls, bar, fail, storage } = await setup();
     await move(0);

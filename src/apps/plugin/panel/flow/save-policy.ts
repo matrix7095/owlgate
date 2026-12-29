@@ -153,13 +153,13 @@ function settleSaved(target: Target, saves: readonly Answered[], last: Answered)
   // A host may answer a global save with a snapshot of a different project.
   if (policy && (!snap || scopeKey === GLOBAL_SCOPE)) patchSnapshots(hostId, putPolicy(target, policy));
   if (!isShown) return;
-  set(conflictAtom, null);
+  if (isOpen) set(conflictAtom, null);
   if (isOpen && policy) showSaved({ hostId, scopeKey: listed }, policy, failed.length > 0, lost);
   else if (!isOpen && scopeKey === GLOBAL_SCOPE && isInSettings() && curScope() !== GLOBAL_SCOPE) void loadPolicy(curScope(), { isSilent: true, keepsChanges: true, skipsCache: true });
   if (saves.some(({ patch, answer }) => answer.ok && patch.delegation)) set(scriptTestAtom, IDLE_SCRIPT_TEST);
   if (failed.length === 0) {
     set(noticeAtom, resolveDelegationSaveNotice({ confirmedPatches: saves.map(({ patch }) => patch), snapshot: snap, fallbackMessage: message ?? last.okText, locale }));
-    if (isOpen) resumeFollowing();
+    resumeFollowing();
     return;
   }
   set(noticeAtom, { tone: "danger", text: isOpen && policy && !isEmpty(lost) ? m.notice_partial_save_failed({ detail }, { locale }) : detail });
