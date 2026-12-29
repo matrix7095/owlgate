@@ -40,9 +40,9 @@ Explore beyond known problems. A real need can lead to an unfamiliar practice. A
 
 ## Revisit assumptions
 
-What changed between the original need, the decision, delivery and actual use? What do several individually reasonable changes add up to? Does the improvement process itself cost more than it returns or keep surfacing the same kind of finding?
+If known defects vanished, what would people still have to repeat or be unable to do? Trace how past decisions shaped actual use, including discovery itself.
 
-Could reuse, simplification or removal meet the need? When would adding a capability, redesigning a component, reversing a change or leaving things alone serve people better? Who benefits and who takes on the ongoing cost?
+Which project priority favors keeping, removing, reusing or changing a step? Predict where the strongest alternatives would give different results. Try the smallest check that could rule out your preferred explanation. Share what changes the decision and where it stops applying.
 
 ## Match the evidence to the claim
 
