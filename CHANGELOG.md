@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.7
+
+### Patch Changes
+
+- fa9f784: Fix `report --project` and `report --repo-root` mixing results from POSIX repositories whose names differ by a trailing space.
+
 ## 6.0.6
 
 ### Patch Changes
