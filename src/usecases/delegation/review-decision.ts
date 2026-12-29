@@ -1,5 +1,5 @@
 import { loadBundledL2Rules } from "../../adapters/fs/policy.js";
-import { isCommitAncestor, runGit } from "../../adapters/git/index.js";
+import { hasGitOperationInProgress, hasLocalChanges, isCommitAncestor, runGit } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OracleCompensation } from "../../contracts/index.js";
 import { isObjectIdPrefix } from "../../kernel/git-output.js";
@@ -19,7 +19,10 @@ export interface DecisionReviewData {
 }
 export type DecisionReview = { readonly ok: true; readonly exitCode: 0 | 3; readonly data: DecisionReviewData } | Failure;
 
-interface Manual { readonly kind: "manual"; readonly reason: string; readonly code: string; readonly params?: Readonly<Record<string, string | number>> }
+interface Manual {
+  readonly kind: "manual"; readonly reason: string; readonly code: string;
+  readonly params?: Readonly<Record<string, string | number>>; readonly beforeRetry?: string;
+}
 interface Rollback { readonly record: CaseRecord; readonly undo: OracleCompensation; readonly baseSha: string }
 
 const failure = (code: string, message: string, exitCode: number, nextCommand?: string): Failure => ({ ok: false, code, message, exitCode, ...(nextCommand ? { nextCommand } : {}) });
@@ -55,7 +58,13 @@ function rollBack(store: SqliteV1Store, decision: DelegationDecisionRecord, reco
   if (Array.isArray(outcome)) return done({ ...mark(store, caseId, "rolled_back"), executed: true, revertedCommits: outcome, compensation: undo });
   if (!("kind" in outcome)) return outcome;
   const { reason, code: reasonCode, params } = outcome, why = { executed: false, manualRequired: true, reason, reasonCode, ...(params ? { reasonParams: params } : {}), compensation: undo } as const;
-  return isDoneByHand ? done({ ...mark(store, caseId, "rolled_back"), ...why }) : done({ caseId, reviewStatus, ...why, nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual` }, 3);
+  if (isDoneByHand) return done({ ...mark(store, caseId, "rolled_back"), ...why });
+  const retry = `owlgate decide-review ${caseId} --rollback`;
+  // The retry performs the saved undo steps. Show only the prerequisite until then.
+  if (outcome.beforeRetry) return done({
+    caseId, reviewStatus, ...why, compensation: { kind: "manual_steps", summary: outcome.beforeRetry }, nextCommand: retry,
+  }, 3);
+  return done({ caseId, reviewStatus, ...why, nextCommand: `${retry} --confirm-manual` }, 3);
 }
 
 /** A record that is not JSON is taken as the steps themselves. */
@@ -81,7 +90,7 @@ function checkManualSteps({ worktreePath }: CaseRecord, { command }: OracleCompe
 function revertCommits({ record, undo, baseSha }: Rollback): string[] | Manual | Failure {
   const { worktreePath: cwd, caseId } = record, git = (...args: string[]) => runGit(cwd, args), elsewhere = findOtherPlace(record, undo);
   if (elsewhere) return elsewhere;
-  if (git("status", "--porcelain")) return failure("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
+  if (hasLocalChanges(cwd)) return failure("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
   const headSha = git("rev-parse", "HEAD"), base7 = short(baseSha);
   if (headSha.startsWith(baseSha)) return failure("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`, 2);
   if (!isCommitAncestor(cwd, baseSha, "HEAD")) return failure("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`, 2);
@@ -91,6 +100,15 @@ function revertCommits({ record, undo, baseSha }: Rollback): string[] | Manual |
   if (named.length === 0) {
     return manual("missing_attribution_trailer", `None of the ${count} commit(s) in ${base7}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`, { count, baseSha7: base7, caseId });
   }
+  const busy = hasGitOperationInProgress(cwd);
+  if (busy === null) return {
+    ...manual("git_state_unverified", "Could not check for a Git operation in progress"),
+    beforeRetry: "Check the worktree's Git state before retrying automatic rollback",
+  };
+  if (busy) return {
+    ...manual("git_operation_in_progress", "A Git operation is already in progress"),
+    beforeRetry: "Finish the existing Git operation before retrying automatic rollback",
+  };
   try { git("revert", "--no-edit", ...named); }
   catch (err) {
     try { git("revert", "--abort"); } catch {}
