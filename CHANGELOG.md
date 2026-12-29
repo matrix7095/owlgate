@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.4.17
+
+### Patch Changes
+
+- 0f64d00: Add a reusable brief for independent project research and a worked example of checking how fewer queries in one step affect the next caller.
+- 75b45c4: Keep paused reminders off when a new agent's hooks fail to install, even if OwlGate installs its skill or updates another agent's existing hooks.
+- 0babfa9: Check both paths of a rename for review risk. Moving a protected rubric into docs now requires human review and triggers a push reminder. Each edit still counts once.
+- 316ec41: The session reminder now directs agents to resolve routine choices themselves and call `owlgate oracle decide` for a tie between authorized, reversible options. The command checks current delegation without a separate presence check.
+
 ## 5.4.16
 
 ### Patch Changes
