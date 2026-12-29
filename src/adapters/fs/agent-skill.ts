@@ -23,7 +23,7 @@ const bundledFiles = (): Record<string, string> => {
 };
 
 /** Read from the shipped manual, never an installed or project-owned copy. */
-export function reminderRule(name: "plan" | "confirm" | "review"): string {
+export function reminderRule(name: "plan" | "confirm" | "review" | "delegation"): string {
   const topic = name === "confirm" ? "plan" : name;
   const text = getEmbeddedPackagedAssets()[`${SKILL_ASSET_PREFIX}references/${topic}.md`];
   const line = text?.split(`<!-- owlgate:${name} -->`)[1]?.trim().split(/\r?\n\r?\n/)[0];

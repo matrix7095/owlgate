@@ -87,6 +87,7 @@ function greet({ client, input: { source = "startup", sessionId }, repo: { repoR
   const rules = [];
   if (!mustConfirmPlans && covered !== "plan" && covered !== "both") rules.push(reminderRule("plan"));
   if (covered !== "review" && covered !== "both") rules.push(reminderRule("review"));
+  if (rules.length) rules.push(reminderRule("delegation"));
   const reset = source === "compact" || source === "clear";
   const prior = reset ? NOTHING_REMINDED : readRemindState(statePath);
   const primer = createHash("sha256").update(JSON.stringify([client, rules])).digest("hex");

@@ -3,9 +3,9 @@
 ## When to plan
 
 <!-- owlgate:plan -->
-Before code edits except trivial 1-2 line fixes, get APPROVE via `owlgate oracle plan <file>` (file outside repo). Threshold priority: repo > user > default. Explicit user waivers preserve required confirmation or evidence.
+Before coding (except trivial 1-2 line fixes), get `owlgate oracle plan <file>` APPROVE (file outside repo). Use repo > user > default. Keep required confirmation or evidence.
 
-Apply the default to features, multi-file code changes, cross-module refactors and schema, protocol or workflow changes. Ordinary docs-only, test-only, config-only and typo fixes are exempt unless a project rule applies or a responsibility moves.
+Use the repository's planning threshold first, then the user's, then the default. Even an explicit user waiver preserves required confirmation and evidence. Apply the default to features, multi-file code changes, cross-module refactors and schema, protocol or workflow changes. Ordinary docs-only, test-only, config-only and typo fixes are exempt unless a project rule applies or a responsibility moves.
 
 ## Owner confirmation
 
