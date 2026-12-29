@@ -1,17 +1,21 @@
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import { normalizePathFormat } from "../../../adapters/fs/path.js";
-import { isSameFsPath, readLinkedGitDirs } from "../../../adapters/git/index.js";
+import { isSameFsPath, readLinkedGitDirs, readRegisteredLinkedWorktreePaths } from "../../../adapters/git/index.js";
 import { confirmLine } from "../../../kernel/plan-confirmation.js";
 import { sanitizeTerminalLine } from "../text-format.js";
 
 /** The ledger's worktree key folds literal POSIX backslashes into separators. */
 export function recordedPlanRoot(worktreePath: string, commonDir: string | undefined): string | null {
+  if (!isAbsolute(worktreePath)) return null;
   if (process.platform === "win32") return worktreePath;
-  if (!commonDir) return null;
-  const primary = dirname(commonDir);
-  if (basename(commonDir) === ".git" && normalizePathFormat(primary) === worktreePath) return primary;
-  const linked = readLinkedGitDirs(worktreePath);
-  return linked && isSameFsPath(linked.commonDir, commonDir) ? worktreePath : null;
+  if (!commonDir || !isAbsolute(commonDir)) return null;
+  const primary = basename(commonDir) === ".git" ? dirname(commonDir) : null;
+  const roots = primary ? [primary, ...readRegisteredLinkedWorktreePaths(primary)] : [worktreePath];
+  const [root, ...others] = roots.filter(path => normalizePathFormat(path) === worktreePath);
+  if (!root || others.length) return null;
+  if (root === primary) return root;
+  const linked = readLinkedGitDirs(root);
+  return linked && isSameFsPath(linked.commonDir, commonDir) ? root : null;
 }
 
 function retryPlan(planPath: string, worktreePath: string | null, platform: NodeJS.Platform): string {

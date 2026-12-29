@@ -15,11 +15,15 @@ import { describeRisk, describeRiskIn, previewData, readEvent, showPreviewProble
 /** `owlgate why`: the reason for a decision, from the output of `policy test`, from the ledger, or from a preview of the change here. */
 
 /** Adds the text for a person at a terminal. A program gets only the data. */
-type Show = (result: CommandResult, lines: readonly string[]) => CommandResult;
+type Show = (result: CommandResult, lines: readonly string[] | (() => readonly string[])) => CommandResult;
 
 export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const target = args.positionals[1], stdin = ctx.stdinText?.trim(), dir = stringFlag(args.flags, "repo-root");
-  const show: Show = (result, lines) => (!args.json && ctx.reviewProgress ? { ...result, plainText: `${lines.map(sanitizeTerminalLine).join("\n")}\n` } : result);
+  const show: Show = (result, lines) => {
+    if (args.json || !ctx.reviewProgress) return result;
+    const text = typeof lines === "function" ? lines() : lines;
+    return { ...result, plainText: `${text.map(sanitizeTerminalLine).join("\n")}\n` };
+  };
   if (stdin) return explainPiped(stdin, show);
   return (target && explainRecorded(target, dir, ctx, show)) || explainChange(args, target, dir ?? ctx.cwd, ctx, show);
 }
@@ -55,7 +59,7 @@ function explainCase(found: RecordedCase, show: Show): CommandResult {
   const { record, round, outcome, status, awaitsOwner, isStopped } = found, data = caseData(found), history = workerReadCommand(found);
   const current = status !== record.status && !isStopped ? ` | Current case: ${record.status}` : "", waiting = awaitsOwner && outcome ? ` | ${oracleVerdictLabel(outcome.result, outcome.softLanded)}, waiting for the owner's plan confirmation` : "";
   const summary = summarizeDecision(data) + current + waiting, warnings = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : [], headSha = round?.headSha ?? record.lastReviewedSha;
-  return show(okOutput("why", { ...data, summary, ...(history ? { workerReadCommand: history } : {}) }, warnings.length > 0 ? warnings : undefined), [
+  return show(okOutput("why", { ...data, summary, ...(history ? { workerReadCommand: history } : {}) }, warnings.length > 0 ? warnings : undefined), () => [
     `owlgate why · ${record.caseId} (${record.role}/${record.kind}${record.branch ? ` · ${record.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`, summary,
     ...describeDelegation(found.delegationDecision),
     ...(isStopped ? [`Stopped: ${outcome?.summary ?? "no reason recorded"}`, `Look again when: ${outcome?.revisitWhen ?? "not recorded"}`] : []), ...describeQuestion(found), ...describeRequest(outcome), ...describeRisk(outcome?.risk),

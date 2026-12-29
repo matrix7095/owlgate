@@ -59,21 +59,27 @@ describe("plan confirmation retry", () => {
     expect(p.starts).toHaveLength(1);
   });
 
-  const linked = process.platform === "win32" ? ["linked repo"] : ["linked repo", "team\\linked"];
-  it.each(linked)("only suggests a verified linked worktree in why (%s)", async name => {
+  const linked: [string, boolean][] = [["linked repo", false]];
+  if (process.platform !== "win32") linked.push(["team\\linked", false], ["team\\linked", true]);
+  it.each(linked)("only suggests a unique linked worktree in why (%s, sibling %s)", async (name, sibling) => {
     const p = project(), repo = join(p.box, name);
     p.git("worktree", "add", "-q", "-b", "side", repo);
+    if (sibling) p.git("worktree", "add", "-q", "-b", "other", join(p.box, "team", "linked"));
     writeFileSync(p.plan, plan);
     const first = await runCli(["oracle", "plan", p.plan, "--repo-root", repo], p.ctx);
     expect(isSameFsPath(argumentsOf(commandOf(first.plainText)).at(-1)!, repo)).toBe(true);
     const why = await runCli(["why", String(first.output.data?.["caseId"])], { ...p.ctx, reviewProgress: () => {} });
     expect(why.plainText).toContain(String(first.output.data?.["confirmLine"]));
-    if (name.includes("\\")) {
+    if (sibling) {
       expect(why.plainText).not.toContain("owlgate oracle plan ");
       expect(why.plainText).toContain("original --repo-root");
     } else {
-      expect(isSameFsPath(argumentsOf(commandOf(why.plainText)).at(-1)!, repo)).toBe(true);
+      const words = argumentsOf(commandOf(why.plainText));
+      expect(isSameFsPath(words.at(-1)!, repo)).toBe(true);
+      writeFileSync(p.plan, `${plan}\n## Owner decision\n${first.output.data?.["confirmLine"]}\n> Go ahead.\n`);
+      expect(await p.run(words.slice(1))).toMatchObject({ result: "APPROVE", caseId: first.output.data?.["caseId"], data: { confirmed: true } });
     }
+    expect(p.starts).toHaveLength(1);
   });
 
   it("rejects split targets before dispatch even when the prefix is a plan", async () => {
