@@ -7,6 +7,7 @@ import type { DraftState } from "../policy/draft.js";
 import { type PolicyDraftValidationResult, validateConfigDraft } from "../policy/validate.js";
 import { activeWorktreeAtom, draftAtom, modelsAtom, type ModelsState, NO_QUOTAS, quotasAtom, type QuotasState } from "../state/atoms.js";
 import { quotasCache } from "../state/caches.js";
+import { curSettingsTab } from "../state/reads.js";
 import { isGlobalSaving, isSaving } from "../state/pending-writes.js";
 import type { HostView } from "./host-view.js";
 
@@ -30,7 +31,7 @@ function findRepos({ snap, hostId }: HostView, { scopeKey, isGlobal }: EditedPol
 export function readSettingsView(host: HostView): SettingsView {
   const { hostId, locale } = host, edited = readEditedPolicy(), draft = read(draftAtom), quotas = read(quotasAtom), { agents = [], installedAgents = [], fetchedAt = null } = quotasCache.get(hostId) ?? {};
   return {
-    host, edited, draft, check: validateConfigDraft(draft, edited.policy, locale), isSaving: isSaving(hostId, edited.scopeKey) || isGlobalSaving(hostId),
+    host: edited.policy || curSettingsTab() !== "review" ? host : { ...host, isLocked: true }, edited, draft, check: validateConfigDraft(draft, edited.policy, locale), isSaving: isSaving(hostId, edited.scopeKey) || isGlobalSaving(hostId),
     models: read(modelsAtom), quotas: quotas.hostId === hostId ? quotas : { ...NO_QUOTAS, agents, installedAgents, fetchedAt }, ...findRepos(host, edited),
   };
 }

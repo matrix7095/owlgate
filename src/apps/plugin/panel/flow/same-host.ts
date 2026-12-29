@@ -5,6 +5,7 @@ import { draftAtom, pendingScopeAtom, refreshingAtom, scopedLoadingAtom, scopedP
 import { findPolicy, snapshotCache } from "../state/caches.js";
 import { curHost, curScope, isFresh, isInSettings } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
+import { applySnapshot } from "./apply-snapshot.js";
 import { showPolicy } from "./draft.js";
 import { readAfterMove, readSoon } from "./follow-read.js";
 import { type FollowRead, followRead, refreshSnapshot } from "./refresh.js";
@@ -48,7 +49,7 @@ function followRepo(hostId: string, repoRoot: string, snap: V1PanelSnapshot, isR
     }
     openScope(repoRoot);
     waitForPolicy();
-    ask(() => void readAlias(hostId, repoRoot));
+    void readAlias(hostId, repoRoot);
   } else if (!isRepo(oldScope)) {
     const known = findPolicy(hostId, repoRoot, snap);
     openScope(repoRoot);
@@ -65,9 +66,9 @@ function keepWaiting(pending: FollowRead, repoRoot: string | null, isAuto: boole
   else readSoon(next);
 }
 
-/** True when the shown data is old, or too old for a project that it is not about. */
-function needsRead(hostId: string, snap: V1PanelSnapshot, isNewRepo: boolean): boolean {
-  return Boolean(read(staleSnapshotAtom) || snap.persistPruned || snap.dataStale || snap.hostError || (isNewRepo && !isFresh(snapshotCache.get(hostId)?.liveAtMs)));
+/** Host freshness says nothing about a different repository’s delegation. */
+function needsRead(snap: V1PanelSnapshot, repoRoot: string | null): boolean {
+  return Boolean(read(staleSnapshotAtom) || snap.persistPruned || snap.dataStale || snap.hostError || (repoRoot && (snap.overlay || !snap.repoRoot || !sameScopePath(repoRoot, snap.repoRoot))));
 }
 export async function moveOnHost({ hostId, isAuto, repoRoot, snap, oldRepo }: SameHostMove, before: FollowRead | null): Promise<void> {
   const pending = before?.hostId === hostId && sequences.host.isNewest(before.hostSeq) ? before : null, isNewRepo = isAuto && Boolean(repoRoot && (!oldRepo || !sameScopePath(repoRoot, oldRepo)));
@@ -81,12 +82,20 @@ export async function moveOnHost({ hostId, isAuto, repoRoot, snap, oldRepo }: Sa
     set(selectedRepoAtom, repoRoot);
     if (isInSettings() && curScope() !== GLOBAL_SCOPE && !read(draftAtom).dirty) followRepo(hostId, repoRoot, snap, pending !== null);
   }
+  if (!sequences.snapshot.isNewest(readId)) return;
   if (pending) {
+    // The owner returned to the exact project before the debounced read began.
+    const known = snapshotCache.get(hostId);
+    if (!pending.awaitsCache && !isInSettings() && known && known.snapshot.repoRoot === repoRoot && isFresh(known.liveAtMs)) {
+      applySnapshot(known.snapshot, { cache: "panel" });
+      set(refreshingAtom, false);
+      return;
+    }
     keepWaiting(pending, repoRoot ?? pending.repoRoot, isAuto);
     return;
   }
-  if (hostId === "local" || !sequences.snapshot.isNewest(readId) || read(refreshingAtom)) return;
-  if (!isObsolete && !needsRead(hostId, snap, isNewRepo)) return;
+  if (hostId === "local" || read(refreshingAtom)) return;
+  if (!isObsolete && !needsRead(snap, repoRoot)) return;
   const next = { hostId, hostSeq: sequences.host.value, repoRoot: repoRoot ?? oldRepo, isSilent: true };
   set(refreshingAtom, true);
   if (isAuto) readSoon(next);

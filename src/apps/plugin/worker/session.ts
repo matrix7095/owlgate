@@ -16,6 +16,8 @@ export class WorkerSession {
   private readonly focused = new Map<string, string>();
   /** Counts focus changes. Work that began before the last change must not show its result. */
   private focusChanges = 0;
+  private follows = true;
+  private followRevision = 0;
   private localFocusChanges = 0;
   focusedWorkspaceId: string | null = null;
   isDisposed = false;
@@ -46,6 +48,18 @@ export class WorkerSession {
   focusedRepo(hostId: string): string | null { return this.focused.get(hostId) ?? null; }
   shownRepo(hostId: string): string | null { return this.focusedRepo(hostId) ?? this.chosenRepo(hostId); }
 
+  get isFollowing(): boolean { return this.follows; }
+  setFollowing(follow: boolean): void {
+    this.followRevision++;
+    this.follows = follow;
+  }
+  /** A panel choice made while reading storage always wins. */
+  async readFollow(): Promise<void> {
+    const revision = ++this.followRevision;
+    const value = await this.storage.get(STORAGE.followWorkspace).catch(() => false);
+    if (revision === this.followRevision) this.follows = value !== false;
+  }
+
   get focusSeq(): number { return this.focusChanges; }
   get localFocusSeq(): number { return this.localFocusChanges; }
   nextFocus(): number { return ++this.focusChanges; }
@@ -62,7 +76,7 @@ export class WorkerSession {
 
   /** What the owner did since the start counts more than what was stored. */
   async readStored(): Promise<void> {
-    const [host, locale] = await Promise.all([STORAGE.activeHost, STORAGE.locale].map((key) => this.storage.get(key).catch(() => null)));
+    const [host, locale] = await Promise.all([this.storage.get(STORAGE.activeHost).catch(() => null), this.storage.get(STORAGE.locale).catch(() => null), this.readFollow()]);
     if (!this.wasHostSet && typeof host === "string" && host.trim()) this.host = toHostKey(host);
     if (this.wasLocaleSet) return;
     if (isPlainObject(locale)) {

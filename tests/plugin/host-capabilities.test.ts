@@ -143,6 +143,124 @@ afterEach(async () => {
   await deactivate();
 });
 
+describe("workspace focus without an open panel", () => {
+  async function setup(follow = true) {
+    const storage = new Map<string, unknown>([["activeHost", "env:B"], ["followWorkspace", follow], ["locale:v1", { preference: "en" }]]);
+    const workspaces = [["A", "/Alpha"], ["B", "/Beta"], ["A", "/Beta"]].map(([name, path]) => ({ id: name + "::" + path, path: path!, hostId: "env:" + name }));
+    let current = workspaces[1], fail = false;
+    const mock = createMockWorkerOrca({
+      storage, workspaces, supportedMethods: new Set(["workspace.readContext", "workspace.list", "statusBar.update"]),
+      onHostCall: (method) => {
+        if (method !== "workspace.readContext") return;
+        if (!current) throw new Error("timeout");
+        return { workspaceId: current.id };
+      },
+    });
+    const calls: string[][] = [], waits: Promise<void>[] = [];
+    createPluginWorker({
+      v1DbPath: ":memory:",
+      discoverHosts: async () => ({ hosts: ["A", "B"].map((envName) => ({ hostId: "env:" + envName, kind: "environment", label: envName, envName })) }),
+      remoteOps: {
+        listRepos: async () => ["/Alpha", "/Beta"].map((path) => ({ path, name: path.slice(1), hasOverride: false })),
+        runRemote: async (host, args) => {
+          const repoRoot = args[args.indexOf("--repo-root") + 1]!;
+          calls.push([host, args[0]!, repoRoot]);
+          await waits.shift();
+          if (fail) return { ok: false, output: null, error: "timeout", cliMissing: false };
+          const data = { cliVersion: "5.4.15", repoRoot, presence: repoRoot === "/Alpha" ? "resting" : "online", paused: false, pipelines: [] };
+          return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data }, cliMissing: false };
+        },
+      },
+    })(mock.api);
+    const snapshot = mock.handlers.get("v1.snapshot")!;
+    for (const { hostId, path } of workspaces.slice(0, 2)) await snapshot({ hostId, repoRoot: path });
+    calls.length = 0;
+    const bar = () => mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params?.["text"];
+    const move = async (index: number) => {
+      current = workspaces[index];
+      await mock.events.get("workspace.changed")!({ context: { workspaceId: current?.id } });
+    };
+    const check = async (index: number, expected: string) => {
+      const { hostId, path } = workspaces[index]!;
+      expect(bar()).toBe("OwlGate · " + expected);
+      expect(await snapshot({ cachedOnly: true })).toMatchObject({ hostId, repoRoot: path });
+      expect(storage.get("activeHost")).toBe(hostId);
+    };
+    return { move, check, bar, calls, waits, storage, fail: () => { fail = true; }, mock };
+  }
+
+  it("selects each paired host and reads the new repository even with a fresh host cache", async () => {
+    const { move, check, calls } = await setup();
+    for (const i of [0, 1, 0, 2]) {
+      await move(i);
+      await check(i, i === 0 ? "Delegated" : "Not delegated");
+    }
+    expect(calls).toEqual([["A", "status", "/Alpha"], ["B", "status", "/Beta"], ["A", "status", "/Alpha"], ["A", "status", "/Beta"]]);
+  });
+
+  it("does not move a pinned host or change its repository after a failed lookup", async () => {
+    const { move, check, calls } = await setup(false);
+    for (const i of [0, -1, 2]) {
+      await move(i);
+      await check(1, "Not delegated");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("honors a pin made during a read and follows again after the stored switch changes", async () => {
+    const { move, check, storage, mock, calls, waits } = await setup();
+    const late = Promise.withResolvers<void>();
+    waits.push(late.promise);
+    const first = move(0);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    storage.set("followWorkspace", false);
+    await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:B", repoRoot: "/Beta", followWorkspace: false });
+    late.resolve();
+    await first;
+    await move(2);
+    await check(1, "Not delegated");
+    storage.set("followWorkspace", true);
+    await move(0);
+    await mock.handlers.get("v1.snapshot")!({ hostId: "env:B", repoRoot: "/Beta", force: true, isProbe: true });
+    await check(0, "Delegated");
+    expect(calls).toEqual([["A", "status", "/Alpha"], ["A", "status", "/Alpha"], ["B", "status", "/Beta"]]);
+  });
+
+  it("keeps the newest A after A → B → A, including late successes and failures", async () => {
+    const { move, check, calls, waits, bar, fail, mock } = await setup();
+    const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+    waits.push(first.promise, second.promise);
+    const a = move(0);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(bar()).not.toMatch(/delegated/i);
+    const b = move(1);
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(bar()).not.toMatch(/delegated/i);
+    await move(0);
+    await check(0, "Delegated");
+    second.resolve();
+    await b;
+    fail();
+    first.resolve();
+    await a;
+    await check(0, "Delegated");
+    expect(calls).toEqual([["A", "status", "/Alpha"], ["B", "status", "/Beta"], ["A", "status", "/Alpha"]]);
+    expect(mock.posted.filter(({ event }) => event === "v1.snapshot.updated").map(({ payload }) => (payload as V1PanelSnapshot).repoRoot)).toEqual(["/Alpha"]);
+  });
+
+  it("hides the old lease on a missing workspace or failed status reply", async () => {
+    const { move, calls, bar, fail, storage } = await setup();
+    await move(0);
+    await move(-1);
+    expect(bar()).not.toMatch(/delegated/i);
+    fail();
+    await move(2);
+    expect(bar()).not.toMatch(/delegated/i);
+    expect(storage.get("activeHost")).toBe("env:A");
+    expect(calls).toEqual([["A", "status", "/Alpha"], ["A", "status", "/Beta"]]);
+  });
+});
+
 describe("host-capabilities pure helpers", () => {
   it("evaluates hasHostMethod with defaultIfMissing semantics", () => {
     expect(hasHostMethod(null, "workspace.list")).toBe(false);

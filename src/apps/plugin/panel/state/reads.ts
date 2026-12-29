@@ -1,4 +1,4 @@
-import { env, read } from "orca";
+import { atom, env, read, set } from "orca";
 import { isLocalePreference, type LocalePreference, resolveLocale, type SupportedLocale } from "../../i18n/index.js";
 import { calibrateCachedSnapshot, isPluginVersionMismatched } from "../../snapshot-persist.js";
 import { isValidPanelSnap } from "../../views/checks.js";
@@ -10,7 +10,13 @@ import { knownHostsAtom, localePrefAtom, overlaySnapshotAtom, selectedHostAtom, 
 /** After this time a snapshot is read again. */
 export const FRESH_MS = 45_000;
 
-export const curHost = (): string => read(selectedHostAtom) || "local";
+// A storage notification from the worker must not move an open, dirty editor.
+const panelHost = atom<string | null>(null);
+export const curHost = (): string => read(panelHost) ?? (read(selectedHostAtom) || "local");
+export function selectHost(hostId: string): void {
+  set(panelHost, hostId);
+  if (read(selectedHostAtom) !== hostId) set(selectedHostAtom, hostId);
+}
 export const curScope = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
 export const curTab = (): "timeline" | "settings" => (read(tabAtom) === "settings" ? "settings" : "timeline");
 export const isInSettings = (): boolean => curTab() === "settings";

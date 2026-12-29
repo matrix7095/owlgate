@@ -3196,7 +3196,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       vi.advanceTimersByTime(700);
       await flush();
-      expect(liveSnapCalls).toHaveLength(0);
+      // The timeline is warm, but wt1 cannot answer whether wt2 is delegated.
+      expect(liveSnapCalls).toEqual(["env:Gcp"]);
       const wt2Text = collectText(h.Panel());
       expect(wt2Text).toContain("wt2");
       expect(wt2Text).toContain("feat/gcp-wt2");
@@ -3448,6 +3449,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       repoRoot: "c:/repos/secret",
     };
     currentSnap = snapHiddenWin;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws::" + currentSnap.repoRoot, repoRoot: currentSnap.repoRoot });
     h.emit("v1.snapshot.updated", snapHiddenWin);
     await flush();
     expect(h.atoms.get("settingsScope")?.value).toBe("__global__");
@@ -3463,6 +3465,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
     };
     currentSnap = snapErrChild;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws::" + currentSnap.repoRoot, repoRoot: currentSnap.repoRoot });
     h.emit("v1.snapshot.updated", snapErrChild);
     await flush();
     selectSettingsScope(h.Panel(), "repo");
@@ -3479,6 +3482,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: mkPol("/repos/team/api/.owlgate/policy.yaml"),
     };
     currentSnap = snapNestedVisible;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws::" + currentSnap.repoRoot, repoRoot: currentSnap.repoRoot });
     h.emit("v1.snapshot.updated", snapNestedVisible);
     await flush();
     selectSettingsScope(h.Panel(), "repo");
@@ -3492,6 +3496,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: mkPol("\\\\fs\\projects\\team\\.owlgate\\policy.yaml"),
     };
     currentSnap = snapUncVisible;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws::" + currentSnap.repoRoot, repoRoot: currentSnap.repoRoot });
     h.emit("v1.snapshot.updated", snapUncVisible);
     await flush();
     selectSettingsScope(h.Panel(), "repo");
@@ -3514,6 +3519,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       repoRoot: "/repos/api",
     };
     currentSnap = snapApiWithInactiveChild;
+    h.emit("v1.workspaceHost.changed", { hostId: "local", workspaceId: "ws::" + currentSnap.repoRoot, repoRoot: currentSnap.repoRoot });
     h.emit("v1.snapshot.updated", snapApiWithInactiveChild);
     await flush();
     selectSettingsScope(h.Panel(), "repo");
@@ -6601,8 +6607,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { cross_family: { reviewer: "require_cross" } } }));
         } else {
           expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
-          expect(getMaxRounds(h.Panel).props["value"]).toBe("6");
+          expect(getMaxRounds(h.Panel).props["value"]).toBe("9");
           expect(collectText(h.Panel())).toContain("save-2-err");
+          expect(collectText(h.Panel())).toContain("未保存");
+          (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
+          await flush(4);
+          expect(saveReqs[2]!.req).toMatchObject({ expectHash: "RH1", patch: { review: { max_rounds: 9 } } });
         }
       }
     }

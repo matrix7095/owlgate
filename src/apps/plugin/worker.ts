@@ -142,7 +142,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     });
 
     const disposables: Array<{ dispose(): void }> = [], track = (given: unknown) => { if (isDisposable(given)) disposables.push(given); };
-    const terminals = new LiveTerminals(), events = new OrcaEvents({ orca, session, index, locator, terminals, snapshots, reader, live, log, now, agentWaitMs: deps.agentDebounceMs });
+    const terminals = new LiveTerminals(), events = new OrcaEvents({ orca, session, index, locator, terminals, snapshots, reader, live, statusBar, log, now, agentWaitMs: deps.agentDebounceMs });
     const navigator = new Navigator({ orca, session, locator, terminals, clients, reader, board, log, now, jumpByCli: deps.jumpPairedEnv }), report = new DiagnosticsReport({ log, snapshots, backoff, copy: deps.copyToClipboard, logsDir: deps.exportLogsDir });
     watchTools({ orca, session, index, log, v1DbPath }, track);
     events.listen(track);

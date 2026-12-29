@@ -2,7 +2,7 @@ import { DEFAULT_WORKTREE_BADGE_CONFIG, type WorktreeBadgeConfig } from "../../.
 import type { PolicySavePatch, PolicySummaryView } from "../../views/policy.js";
 import type { V1ActionResult } from "../../views/replies.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
-import { GLOBAL_SCOPE } from "../policy/draft.js";
+import { type DraftState, GLOBAL_SCOPE } from "../policy/draft.js";
 import { scopedCacheKey } from "./caches.js";
 
 /** Changes that the panel already shows, although the host has not confirmed them. */
@@ -38,10 +38,10 @@ export class HostSwitch<T> {
     return before;
   }
   /** Puts the choice of the owner into a snapshot that the host made before it knew the choice. */
-  keepChoice(hostId: string, snap: V1PanelSnapshot): V1PanelSnapshot {
+  keepChoice(hostId: string, snap: V1PanelSnapshot, isLive = true): V1PanelSnapshot {
     const choice = this.hosts.get(hostId);
     if (!choice?.shown) return snap;
-    choice.before = { value: this.readFrom(snap) };
+    if (isLive) choice.before = { value: this.readFrom(snap) };
     return this.writeTo(snap, choice.shown.value);
   }
 }
@@ -52,12 +52,17 @@ export const autoUpdateSwitch = new HostSwitch<boolean>(({ cliAutoUpdate }) => c
 
 export interface PolicySave { readonly patch: PolicySavePatch; readonly okText: string; /** Null while the host has not answered. */ answer: V1ActionResult | null }
 /** The writes to one policy file. They can overlap, and are judged together when all are answered. */
-export interface Lane { running: number; saves: PolicySave[]; before: PolicySummaryView | null; shown: PolicySummaryView | null }
+export interface Lane { failed?: { draft: DraftState; text: string }; running: number; saves: PolicySave[]; before: PolicySummaryView | null; shown: PolicySummaryView | null }
 const lanes = new Map<string, Lane>();
 export function laneOf(hostId: string, scopeKey: string): Lane {
   const key = scopedCacheKey(hostId, scopeKey), lane = lanes.get(key) ?? { running: 0, saves: [], before: null, shown: null };
   lanes.set(key, lane);
   return lane;
+}
+export function takeFailedDraft(hostId: string, scopeKey: string): Lane["failed"] {
+  const lane = lanes.get(scopedCacheKey(hostId, scopeKey)), failed = lane?.failed;
+  if (lane) delete lane.failed;
+  return failed;
 }
 export const isSaving = (hostId: string, scopeKey: string): boolean => (lanes.get(scopedCacheKey(hostId, scopeKey))?.running ?? 0) > 0;
 export const policyBeingSaved = (hostId: string, scopeKey: string): PolicySummaryView | null => lanes.get(scopedCacheKey(hostId, scopeKey))?.shown ?? null;

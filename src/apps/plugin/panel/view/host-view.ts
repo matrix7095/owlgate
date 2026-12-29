@@ -46,7 +46,7 @@ export function readHeaderStatus({ locale, snap, host, fetchError, isLoading, is
   const lo = { locale };
   if (!snap) return isLoading || isRefreshing || !fetchError ? { tone: "neutral", text: m.header_status_connecting({}, lo) } : syncBadge(locale, host, fetchError, false);
   if (snap.cliMissing) return { tone: "warning", text: m.header_status_disconnected({}, lo) };
-  if (isStale || snap.hostError) return syncBadge(locale, host, fetchError ?? snap.hostError, isRefreshing);
+  if (isRefreshing || isStale || snap.hostError) return syncBadge(locale, host, fetchError ?? snap.hostError, isRefreshing);
   if (snap.paused) return { tone: "warning", text: m.header_status_paused({}, lo) };
   if (!isResting) return { tone: "success", text: m.header_status_active({}, lo) };
   const rem = formatCompactRemainingMs(remainingDelegationMs(snap));

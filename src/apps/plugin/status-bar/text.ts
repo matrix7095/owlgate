@@ -16,6 +16,7 @@ const show = ({ text, tone, tip }: Entry): OrcaStatusBarUpdateParams => ({ id: "
 /** `nowMs` counts the time that has passed since the snapshot. While the panel syncs, old data says so in both places. */
 export function describeStatusBar(snap: V1PanelSnapshot | null, locale: SupportedLocale = DEFAULT_LOCALE, nowMs?: number, isSyncing = false): OrcaStatusBarUpdateParams {
   const o = { locale };
+  if (!snap && isSyncing) return show({ text: `OwlGate · ${m.header_status_syncing({}, o)}`, tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   if (!snap) return show({ text: "OwlGate", tone: "neutral", tip: m.statusbar_tip_default({}, o) });
   const current = snap.hosts.find(({ hostId }) => hostId === snap.hostId), host = formatLocalHostLabel(snap.hostId, current?.label, locale);
   if (snap.cliMissing) return show({ text: m.statusbar_disconnected({}, o), tone: "danger", tip: m.statusbar_tip_cli_missing({ host }, o) });

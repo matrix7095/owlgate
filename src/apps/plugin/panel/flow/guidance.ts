@@ -6,6 +6,7 @@ import type { V1GuidanceActionResponse } from "../../views/replies.js";
 import { guidanceAtom, guidanceBusyAtom, noticeAtom } from "../state/atoms.js";
 import { guidanceCache } from "../state/caches.js";
 import { curHost, curLocale, messageOf } from "../state/reads.js";
+import { sequences } from "../state/sequences.js";
 import { loadGuidance, showGuidance } from "./settings-data.js";
 
 /** Installs, removes and switches the reminders for the agents. */
@@ -30,6 +31,7 @@ const switches = new Map<string, { newest: number; before: GuidanceStatusPayload
 export async function setGuidanceEnabled(enabled: boolean): Promise<void> {
   const hostId = curHost(), locale = curLocale(), shown = read(guidanceAtom), status = (shown.hostId === hostId ? shown.status : null) ?? guidanceCache.get(hostId)?.status, flips = switches.get(hostId) ?? { newest: 0, before: null };
   if (!status) return;
+  sequences.guidance.next();
   const id = ++flips.newest;
   flips.before ??= status;
   switches.set(hostId, flips);

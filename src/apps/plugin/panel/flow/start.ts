@@ -2,9 +2,9 @@ import { read, set } from "orca";
 import type { V1WorkspaceHostResponse } from "../../views/replies.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { buildDraftFromPolicy, GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
-import { checkSeedAtom, draftAtom, expandedStepAtom, followWorkspaceAtom, knownHostsAtom, leaseDrawerAtom, liveSnapshotAtom, scopedPolicyAtom, selectedHostAtom, selectedRepoAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom } from "../state/atoms.js";
+import { checkSeedAtom, draftAtom, expandedStepAtom, followWorkspaceAtom, knownHostsAtom, leaseDrawerAtom, liveSnapshotAtom, scopedPolicyAtom, selectedRepoAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom } from "../state/atoms.js";
 import { dropOldStores, findPolicy, snapshotCache } from "../state/caches.js";
-import { curHost, curLocalePref, curScope, FRESH_MS, isFresh, isGoodSnap, isHostSnap, isInSettings, isScopedPolicy, readStoredSnapshot, shownSnapshot, snapshotTime } from "../state/reads.js";
+import { curHost, curLocalePref, curScope, FRESH_MS, isFresh, isGoodSnap, isHostSnap, isInSettings, isScopedPolicy, readStoredSnapshot, selectHost, shownSnapshot, snapshotTime } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
 import { applySnapshot, snapshotForRepo } from "./apply-snapshot.js";
 import { hasChanges, resetDraft } from "./draft.js";
@@ -43,7 +43,7 @@ function showKnown(hostId: string): void {
 function adoptWorkspace(found: V1WorkspaceHostResponse, hostId: string): string | null {
   const { repoRoot } = found, isOther = hostId !== curHost();
   if (isOther) {
-    set(selectedHostAtom, hostId);
+    selectHost(hostId);
     showKnown(hostId);
   }
   if (repoRoot) set(selectedRepoAtom, repoRoot);
@@ -75,7 +75,7 @@ function showBest(hostId: string, repoRoot: string | null, { snap, cache, ageMs 
   const shown = snapshotForRepo(hostId, snap, repoRoot), isFreshEnough = isNew({ snap: shown, ageMs, cache }), hasPolicy = !repoRoot || snap.repoRoot === repoRoot || findPolicy(hostId, repoRoot) !== null;
   applySnapshot(shown, { cache, isStale: !isFreshEnough });
   if (repoRoot) set(selectedRepoAtom, repoRoot);
-  if (!isFreshEnough || snap.overlay || shown.policyPlaceholder || !hasPolicy) return false;
+  if (!isFreshEnough || shown.overlay || shown.policyPlaceholder || !hasPolicy) return false;
   tellActiveHost(hostId, repoRoot ?? (read(selectedRepoAtom) || shown.repoRoot || null));
   if (isInSettings()) {
     showKnownPolicy(hostId, curScope(), shown, { keepsChanges: true });
@@ -105,6 +105,7 @@ function applyCheckSeed(snap: V1PanelSnapshot | null): void {
 }
 
 export async function startPanel(): Promise<void> {
+  selectHost(curHost());
   void tellLocale(curLocalePref());
   const lookup = sequences.workspace.next(), moves = sequences.move.value, isCurrent = () => sequences.move.isNewest(moves), isLookupNewest = () => sequences.workspace.isNewest(lookup);
   let repoRoot: string | null = null;

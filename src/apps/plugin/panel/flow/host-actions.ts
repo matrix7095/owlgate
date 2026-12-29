@@ -2,10 +2,11 @@ import { type Atom, plugin, read, set } from "orca";
 import { isLocalePreference, m } from "../../i18n/index.js";
 import type { V1ActionResult, V1PingResult, V1UpdatePluginResult } from "../../views/replies.js";
 import type { NoticeView, Tone } from "../format/status.js";
+import { sameScopePath } from "../policy/draft.js";
 import { getLeaseTtlPresets, type LeaseTtlPreset } from "../policy/delegation-draft.js";
-import { checkingUpdateAtom, leaseDrawerAtom, localePrefAtom, noticeAtom, pendingActionAtom, pingingAtom, reviewingCaseAtom } from "../state/atoms.js";
+import { checkingUpdateAtom, followStateAtom, leaseDrawerAtom, localePrefAtom, noticeAtom, pendingActionAtom, pingingAtom, reviewingCaseAtom } from "../state/atoms.js";
 import { patchSnapshots } from "../state/caches.js";
-import { curHost, curLocale, curRepo, curSettingsTab, hostSnapshot, isInSettings, messageOf } from "../state/reads.js";
+import { curHost, curLocale, curRepo, curSettingsTab, hostSnapshot, isInSettings, isSnapshotOld, messageOf } from "../state/reads.js";
 import { applySnapshot } from "./apply-snapshot.js";
 import { refreshSnapshot, tellLocale } from "./refresh.js";
 import { loadDiagnostics } from "./settings-data.js";
@@ -23,7 +24,7 @@ async function run({ method, request, okText, failText = m.common_operation_fail
   set(noticeAtom, null);
   try {
     const reply = await plugin.request<V1ActionResult | null>(method, { hostId, locale: curLocale(), ...request }, { timeoutMs });
-    if (reply?.snapshot) applySnapshot(reply.snapshot, { isPush: !isShown() });
+    if (reply?.snapshot) applySnapshot(reply.snapshot, { isPush: true });
     if (!isShown()) return;
     onAnswer?.(Boolean(reply?.ok));
     set(noticeAtom, reply?.ok ? { tone: "success", text: reply.message ?? okText } : { tone: toneOf?.(reply) ?? "danger", text: reply?.error ?? reply?.message ?? failText });
@@ -86,6 +87,10 @@ export async function changeLocale(raw: string): Promise<void> {
 }
 
 /** The project turned delegation off for itself. A lease for all projects is still possible. */
+export function hasDelegationTarget(): boolean {
+  const snap = hostSnapshot(), repo = curRepo();
+  return Boolean(read(followStateAtom) === "ready" && snap && !snap.overlay && (!repo || (snap.repoRoot && sameScopePath(snap.repoRoot, repo))));
+}
 export function isRepoDelegationOff(): boolean {
   const { enabled, reasonCode } = hostSnapshot()?.delegation ?? {};
   return enabled === false || reasonCode === "disabled_in_repo";
@@ -93,10 +98,14 @@ export function isRepoDelegationOff(): boolean {
 export const patchLeaseDrawer = (patch: Partial<{ readonly isOpen: boolean; readonly preset: LeaseTtlPreset["id"]; readonly scope: "repo" | "global" }>): void => set(leaseDrawerAtom, { ...read(leaseDrawerAtom), ...patch });
 export async function grantLease(): Promise<void> {
   const locale = curLocale(), lo = { locale }, { preset: id, scope } = read(leaseDrawerAtom), presets = getLeaseTtlPresets(locale), { forDuration, untilClock } = presets.find((preset) => preset.id === id) ?? presets[1]!;
-  const request = { ...forRepo(), scopeType: scope === "repo" && curRepo() && !isRepoDelegationOff() ? "repo" : "global", ...(forDuration ? { forDuration } : {}), ...(untilClock ? { untilClock } : {}) };
+  const snap = hostSnapshot();
+  if (!read(leaseDrawerAtom).isOpen || !hasDelegationTarget() || !snap || isSnapshotOld() || snap.cliMissing || snap.hostError || snap.overlay || (snap.delegation?.presence ?? snap.presence) === "resting") return;
+  if (scope === "repo" ? !curRepo() || isRepoDelegationOff() : snap.globalPolicy?.delegation?.enabled === false) return;
+  const request = { ...forRepo(), scopeType: scope, ...(forDuration ? { forDuration } : {}), ...(untilClock ? { untilClock } : {}) };
   await runAs("grant-lease", { method: "v1.delegation.grantLease", request, okText: m.delegation_granted({}, lo), failText: m.delegation_grant_failed({}, lo), onAnswer: (isOk) => { if (isOk) patchLeaseDrawer({ isOpen: false }); } });
 }
 export async function revokeLease(): Promise<void> {
+  if (!hasDelegationTarget() || isSnapshotOld()) return;
   const lo = { locale: curLocale() };
   await runAs("revoke-lease", { method: "v1.delegation.revokeLease", request: forRepo(), okText: m.delegation_revoked({}, lo), failText: m.delegation_revoke_failed({}, lo), onAnswer: () => patchLeaseDrawer({ isOpen: false }) });
 }

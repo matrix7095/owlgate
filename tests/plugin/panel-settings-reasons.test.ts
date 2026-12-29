@@ -146,7 +146,7 @@ describe("the status bar and the header say the same", () => {
   });
 
   it("does so exactly while the panel waits for the host on the screen", async () => {
-    const shown: string[] = [], session = { activeHost: "local", locale: "zh-CN", isDisposed: false };
+    const shown: string[] = [], session = { activeHost: "local", chosenRepo: () => null, locale: "zh-CN", isDisposed: false };
     const bar = new StatusBar({ orca: { host: { has: () => true, call: async (_name: string, entry: { text: string }) => void shown.push(entry.text) } }, session, snapshots: { current: () => stale }, now: () => 0, live: {} } as never);
     let answer = (_: string) => {};
     const waiting = bar.during("local", new Promise<string>((resolve) => { answer = resolve; }));

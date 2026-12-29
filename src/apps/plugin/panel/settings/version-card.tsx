@@ -32,7 +32,7 @@ function AutoUpdate({ versions: { auto, update }, view }: { readonly versions: V
   const lo = { locale: view.locale }, isOn = auto?.enabled ?? true, tip = read(openTipAtom), about = update ? m.system_cli_auto_update_hint_plugin({ version: update.latestVersion }, lo) : m.system_cli_auto_update_hint({}, lo);
   return (
     <>
-      <SwitchRow label={m.system_cli_auto_update_label({}, lo)} checked={isOn} disabled={Boolean(auto?.envDisabled)} onChange={setAutoUpdate} info={{ label: m.system_cli_auto_update_info_label({}, lo), about, isOpen: Boolean(tip.autoUpdate), onToggle: () => set(openTipAtom, { ...tip, autoUpdate: !tip.autoUpdate }) }} />
+      <SwitchRow label={m.system_cli_auto_update_label({}, lo)} checked={isOn} disabled={view.isLocked || Boolean(auto?.envDisabled)} onChange={setAutoUpdate} info={{ label: m.system_cli_auto_update_info_label({}, lo), about, isOpen: Boolean(tip.autoUpdate), onToggle: () => set(openTipAtom, { ...tip, autoUpdate: !tip.autoUpdate }) }} />
       <AutoUpdateState auto={auto} view={view} />
     </>
   );

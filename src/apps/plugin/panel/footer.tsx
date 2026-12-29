@@ -1,6 +1,6 @@
 import { Box, IconButton, read, Separator, Text } from "orca";
 import { m } from "../i18n/index.js";
-import { grantLease, installCli, isRepoDelegationOff, patchLeaseDrawer, revokeLease, updatePlugin } from "./flow/host-actions.js";
+import { grantLease, hasDelegationTarget, installCli, isRepoDelegationOff, patchLeaseDrawer, revokeLease, updatePlugin } from "./flow/host-actions.js";
 import { copyText } from "./flow/navigation.js";
 import { drawerHost, closeReviewDrawer, toggleReviewDrawer } from "./flow/review-drawer.js";
 import { discardDraft, saveDraft } from "./flow/save-policy.js";
@@ -32,7 +32,7 @@ const SaveBar = ({ canSave, reason, view: { locale, isBusy } }: SaveBarView & { 
 interface LeaseLimits { readonly isRepoOff: boolean; readonly isGlobalOff: boolean; /** Nothing can be delegated. */ readonly isOff: boolean }
 function leaseLimits({ snap }: HostView): LeaseLimits {
   const isRepoOff = isRepoDelegationOff(), isGlobalOff = snap?.globalPolicy?.delegation?.enabled === false;
-  return { isRepoOff, isGlobalOff, isOff: isGlobalOff && (isRepoOff || !curRepo()) };
+  return { isRepoOff, isGlobalOff, isOff: !hasDelegationTarget() || (isGlobalOff && (isRepoOff || !curRepo())) };
 }
 const DEFAULT_MAX_DECISIONS = 5;
 /** For how long, and where, the agents may decide alone. */
@@ -87,7 +87,7 @@ function Versions({ view, view: { snap, locale, cli, isBusy, pending }, diagnose
 
 function PresenceButton({ view: { locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {
   const lo = { locale }, { isOpen } = read(leaseDrawerAtom);
-  if (isResting) {
+  if (isResting && hasDelegationTarget()) {
     const label = pending === "revoke-lease" ? m.delegation_footer_revoking : m.delegation_footer_revoke;
     return <Btn {...accentIf(canAccent)} tip={m.delegation_footer_revoke_tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
   }

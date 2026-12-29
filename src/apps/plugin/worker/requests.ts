@@ -45,16 +45,20 @@ export function answerPanel({ panels }: OrcaWorkerApi, parts: Parts): void {
   };
 
   on("v1.workspaceHost", () => locator.locate());
-  on<HostRequest>("v1.activeHost.set", ({ hostId, repoRoot }) => ({ ok: true, hostId: showHost(hostId, repoRoot) }));
+  on<HostRequest & { readonly followWorkspace?: boolean }>("v1.activeHost.set", ({ hostId, repoRoot, followWorkspace }) => {
+    if (typeof followWorkspace === "boolean") session.setFollowing(followWorkspace);
+    if (!session.isFollowing) statusBar.awaitingFocus = false;
+    return { ok: true, hostId: showHost(hostId, repoRoot) };
+  });
   on<{ readonly preference?: LocalePreference; readonly locale?: string | null }>("v1.setLocale", ({ preference, locale }) => {
     const chosen = session.setLocale(isLocalePreference(preference) ? preference : "auto", locale);
     statusBar.draw();
     return { ok: true, locale: chosen };
   });
-  on<SnapshotRequest & { readonly cachedOnly?: boolean }>("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs }) => {
+  on<SnapshotRequest & { readonly cachedOnly?: boolean }>("v1.snapshot", ({ hostId, repoRoot, force, cachedOnly, previewId, maxAgeMs, exactRepo, isProbe }) => {
     if (cachedOnly) return reader.known(session.hostOf(hostId), repoRoot);
-    showHost(hostId, repoRoot);
-    return statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs }));
+    if (!isProbe) showHost(hostId, repoRoot);
+    return statusBar.during(session.hostOf(hostId), reader.read({ hostId, repoRoot, force, previewId, maxAgeMs, exactRepo }));
   });
   on<HostRequest>("v1.ping", ({ hostId }) => pingHost(parts.ping, session.hostOf(hostId)));
 

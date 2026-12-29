@@ -246,7 +246,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
       ...BASE_POLICY,
       path: `/huge/${"p".repeat(52_000)}/policy.yaml`,
     };
-    const snapUnshrinkable = makeSnap({ policy: unshrinkablePolicy });
+    const snapUnshrinkable = makeSnap({ repoRoot: snapHeavyMeta.repoRoot, policy: unshrinkablePolicy });
     expect(pruneSnapshotForPersistence(snapUnshrinkable)).toBeNull();
 
     // Panel applySnapshot, patchHostSnapshotsInPlace (pause toggle), and config save keep live data intact and never persist >48 KB

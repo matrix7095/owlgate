@@ -1,5 +1,6 @@
 import type { OrcaWorkerApi } from "orca/worker";
 import { callHost } from "../host-rpc.js";
+import { normRepoPathKey } from "../../../kernel/path-key.js";
 import type { LiveUpdates } from "../snapshots/live-updates.js";
 import type { V1PanelSnapshot } from "../views/snapshot.js";
 import type { WorkerSession } from "../worker/session.js";
@@ -13,6 +14,7 @@ interface Parts { readonly orca: OrcaWorkerApi; readonly session: WorkerSession;
 /** The entry in Orca's status bar. It counts down by itself, and has the host read again when only the host knows what comes next. */
 export class StatusBar {
   private shown = "";
+  awaitingFocus = false;
   private timer: NodeJS.Timeout | undefined;
   /** The hosts for which the panel waits now, one entry for each request. */
   private readonly waiting: string[] = [];
@@ -22,7 +24,9 @@ export class StatusBar {
     const { orca, session, now } = this.parts, nowMs = now();
     this.stop();
     if (!orca.host.has?.("statusBar.update")) return;
-    const entry = describeStatusBar(snap, session.locale, nowMs, snap !== null && this.waiting.includes(snap.hostId)), key = JSON.stringify(entry);
+    const target = session.chosenRepo(session.activeHost);
+    if (this.awaitingFocus || (snap && target && normRepoPathKey(snap.repoRoot ?? "") !== normRepoPathKey(target))) snap = null;
+    const entry = describeStatusBar(snap, session.locale, nowMs, this.awaitingFocus || this.waiting.includes(session.activeHost)), key = JSON.stringify(entry);
     if (key !== this.shown) void callHost(orca.host, "statusBar.update", entry).catch(() => {});
     this.shown = key;
     const { delayMs, kind, refreshScript } = computeNextStatusBarTick(snap, nowMs);

@@ -56,7 +56,7 @@ export async function clearReport(): Promise<void> {
     const reply = await plugin.request<{ readonly ok: boolean; readonly error?: string } | null>("diagnostics.clear", { hostId }, { timeoutMs: 10_000 });
     if (reply?.ok) clearTrace(hostId);
     void loadDiagnostics();
-    if (curHost() === hostId) set(noticeAtom, reply?.ok !== false ? { tone: "success", text: m.system_diag_cleared({}, lo) } : { tone: "danger", text: reply.error ?? failed });
+    if (curHost() === hostId) set(noticeAtom, reply?.ok === true ? { tone: "success", text: m.system_diag_cleared({}, lo) } : { tone: "danger", text: reply?.error ?? failed });
   } catch (err) {
     if (curHost() === hostId) set(noticeAtom, { tone: "danger", text: messageOf(err, failed) });
   }

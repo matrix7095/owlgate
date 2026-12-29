@@ -28,6 +28,7 @@ interface Parts {
 export class WorkspaceLocator {
   private readonly warming = new Set<string>();
   private readonly searching = new Set<string>();
+  onResolved?: (focus: V1WorkspaceHostResponse) => Promise<void>;
   constructor(private readonly parts: Parts) {}
 
   /** Reads Orca's list of workspaces. */
@@ -108,7 +109,11 @@ export class WorkspaceLocator {
       const { id: now } = await this.readFocus();
       if (now !== id) return;
       const found = await this.locate({ isFinal: true, hosts });
-      if (found.hostId && !found.unresolved && found.workspaceId === id) orca.panels.post("v1.workspaceHost.changed", { ...(displayName ? { displayName } : {}), ...found });
+      if (found.hostId && !found.unresolved && found.workspaceId === id) {
+        const focus = { ...(displayName ? { displayName } : {}), ...found };
+        if (this.onResolved) await this.onResolved(focus);
+        else orca.panels.post("v1.workspaceHost.changed", focus);
+      }
     } catch {} finally { this.searching.delete(id); }
   }
 

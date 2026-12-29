@@ -1,7 +1,7 @@
 import { type PanelContext, plugin, read, set } from "orca";
 import type { V1WorkspaceHostResponse } from "../../views/replies.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
-import { followWorkspaceAtom, previewAtom, refreshingAtom, selectedRepoAtom } from "../state/atoms.js";
+import { followStateAtom, followWorkspaceAtom, leaseDrawerAtom, previewAtom, refreshingAtom, selectedRepoAtom } from "../state/atoms.js";
 import { snapshotCache } from "../state/caches.js";
 import { curHost } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
@@ -20,8 +20,14 @@ const fieldOf = (payload: unknown, name: string): unknown => (payload && typeof 
 
 function onWorkspace(event: V1WorkspaceHostResponse): void {
   const { hostId, unresolved, workspaceId } = event;
-  if (workspaceId) sequences.workspace.next();
-  if (!hostId || unresolved) return;
+  sequences.workspace.next();
+  if (!hostId || unresolved || !workspaceId || !event.repoRoot) {
+    if (read(followWorkspaceAtom)) {
+      if (read(followStateAtom) !== "paused") set(followStateAtom, "unresolved");
+      set(leaseDrawerAtom, { ...read(leaseDrawerAtom), isOpen: false });
+    }
+    return;
+  }
   if (!isActiveWorktree(event)) forgetSelection();
   if (read(followWorkspaceAtom)) void switchHost({ ...event, hostId, isAuto: true });
   else noteWorktree(event);

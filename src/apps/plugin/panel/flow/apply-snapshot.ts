@@ -4,14 +4,14 @@ import { isValidPolicySummary } from "../../views/checks.js";
 import type { PolicySummaryView } from "../../views/policy.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { canonicalizeScopeKey, GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
-import { draftAtom, fetchErrorAtom, knownHostsAtom, liveSnapshotAtom, loadingAtom, overlaySnapshotAtom, pendingScopeAtom, scopedLoadingAtom, scopedPolicyAtom, selectedRepoAtom, settingsScopeAtom, staleSnapshotAtom } from "../state/atoms.js";
+import { draftAtom, fetchErrorAtom, knownHostsAtom, leaseDrawerAtom, liveSnapshotAtom, loadingAtom, overlaySnapshotAtom, pendingScopeAtom, scopedLoadingAtom, scopedPolicyAtom, selectedRepoAtom, settingsScopeAtom, staleSnapshotAtom } from "../state/atoms.js";
 import { cachedPolicyRaw, findPolicy, forgetPolicy, rememberPolicy, snapshotCache, writeSnapshot } from "../state/caches.js";
-import { badgeSwitch, outdatedRepoPolicies, pauseSwitch, policyBeingSaved } from "../state/pending-writes.js";
+import { autoUpdateSwitch, badgeSwitch, outdatedRepoPolicies, pauseSwitch, policyBeingSaved } from "../state/pending-writes.js";
 import { curHost, curScope, isGoodSnap, isInSettings, isScopedPolicy, shownSnapshot, snapshotTime } from "../state/reads.js";
 import { timers, visibility } from "../state/timers.js";
 import { traceSwitch } from "../state/trace.js";
 import { markReceived, runClock } from "./countdown.js";
-import { resetDraft, resolveScope, showPolicy } from "./draft.js";
+import { globalIn, resetDraft, resolveScope, showPolicy } from "./draft.js";
 import { syncEmptyPreview } from "./empty-preview.js";
 import { syncKeepAlive } from "./keep-alive.js";
 
@@ -63,7 +63,7 @@ function keepSnapshot(hostId: string, snap: V1PanelSnapshot, isLive: boolean, is
 /** True when the policy in the snapshot is the one of the open scope. */
 function hasPolicyOf(scopeKey: string, { repoRoot, policyPlaceholder }: V1PanelSnapshot, hostId: string): boolean {
   if (policyPlaceholder) return false;
-  if (scopeKey === GLOBAL_SCOPE) return !(isInSettings() && read(scopedLoadingAtom));
+  if (scopeKey === GLOBAL_SCOPE) return false;
   return Boolean(!outdatedRepoPolicies.has(hostId) && repoRoot && sameScopePath(repoRoot, scopeKey));
 }
 /** Makes the settings follow the snapshot, but never replaces what the owner typed. */
@@ -76,8 +76,9 @@ function followSnapshot(hostId: string, snap: V1PanelSnapshot, hostChanged: bool
     set(scopedPolicyAtom, known ? { hostId, scopeKey, policy: known.policy } : null);
   }
   if (isMoved && !isEdited) set(pendingScopeAtom, null);
-  if (scopeKey === GLOBAL_SCOPE && snap.globalPolicy) {
-    showPolicy(hostId, GLOBAL_SCOPE, snap.globalPolicy, !hostChanged && !isRenamed);
+  const global = scopeKey === GLOBAL_SCOPE && !(isInSettings() && read(scopedLoadingAtom) && !snap.globalPolicy) ? globalIn(snap) : undefined;
+  if (global) {
+    showPolicy(hostId, GLOBAL_SCOPE, global, !hostChanged && !isRenamed);
     return;
   }
   const scoped = read(scopedPolicyAtom), isDirty = read(draftAtom).dirty;
@@ -90,6 +91,12 @@ function followSnapshot(hostId: string, snap: V1PanelSnapshot, hostChanged: bool
 
 function show(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: boolean): void {
   const before = shownSnapshot(), hostChanged = before?.hostId !== hostId, { hosts, repoRoot } = snap, isOverlay = Boolean(snap.overlay || snap.policyPlaceholder);
+  const drawer = read(leaseDrawerAtom);
+  if (drawer.isOpen && (hostChanged || before?.repoRoot !== repoRoot || isStale || snap.hostError || snap.cliMissing ||
+      (snap.delegation?.presence ?? snap.presence) === "resting" ||
+      (drawer.scope === "repo" ? !repoRoot || snap.delegation?.enabled === false || snap.delegation?.reasonCode === "disabled_in_repo" : snap.globalPolicy?.delegation?.enabled === false))) {
+    set(leaseDrawerAtom, { ...drawer, isOpen: false });
+  }
   timers.loading.stop();
   set(overlaySnapshotAtom, isOverlay ? snap : null);
   if (!isOverlay) writeSnapshot(snap);
@@ -107,7 +114,9 @@ function show(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: b
 }
 
 export function applySnapshot(next: V1PanelSnapshot, { isPush = false, cache, isStale: isOld }: SnapshotOrigin = {}): void {
-  const raw = cache === "panel" ? calibrateCachedSnapshot(next) : next, hostId = raw.hostId || "local", isLive = !cache, readAt = snapshotTime(raw);
+  const raw = autoUpdateSwitch.keepChoice("*", cache === "panel" ? calibrateCachedSnapshot(next) : next, !cache), hostId = raw.hostId || "local", isLive = !cache, readAt = snapshotTime(raw);
+  const selected = read(selectedRepoAtom);
+  if (isPush && hostId === curHost() && selected && raw.repoRoot && !sameScopePath(selected, raw.repoRoot)) return;
   const isStale = Boolean(raw.persistPruned || (isOld ?? (!raw.cliMissing && (raw.dataStale || raw.hosts?.find((host) => host.hostId === hostId)?.stale)))), isUsable = !isStale && isGoodSnap(raw);
   const snap = isPush && isUsable ? keepOwnChanges(hostId, raw) : raw;
   if (isLive && isUsable && !snap.overlay && !snap.policyPlaceholder && !policyBeingSaved(hostId, GLOBAL_SCOPE)) outdatedRepoPolicies.delete(hostId);
