@@ -75,7 +75,7 @@ function fixture(linked: boolean, count: number) {
       return existsSync(file) ? readFileSync(file) : null;
     }),
   });
-  return { main, cwd, git, commit, named, other, undone, path, rollback, accept, snapshot, decision, attempt, files, v1DbPath };
+  return { main, cwd, git, commit, named, other, undone, baseSha, path, rollback, accept, snapshot, decision, attempt, files, v1DbPath };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -185,6 +185,28 @@ it.each(["new attribution", "diverged history"])("does not settle or replay a mi
     manualRequired: true, executed: false, reasonCode: "rollback_unverified",
   } });
   expect(f.decision()).toMatchObject({ reviewStatus: "pending", reviewedAt: null });
+});
+
+describe.each([false, true])("unavailable rollback history (outstanding attempt=%s)", outstanding => {
+  it.each(["NOTHING_TO_REVERT", "BASE_NOT_ANCESTOR"])("offers verification only for an outstanding attempt on %s", code => {
+    const f = fixture(false, 1);
+    if (outstanding) failAfterRevert(f);
+    const attempt = f.attempt();
+    f.git("branch", "-m", "previous");
+    f.git("switch", "-c", "main", code === "NOTHING_TO_REVERT" ? f.baseSha : f.undone);
+    const result = retryWithoutRevert(f);
+    expect(f.attempt()).toBe(attempt);
+    expect(f.decision()).toMatchObject({ reviewStatus: "pending", reviewedAt: null });
+    if (!outstanding) {
+      expect(result).toMatchObject({ ok: false, exitCode: 2, code });
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, exitCode: 3, data: {
+      reasonCode: "rollback_unverified", manualRequired: true, executed: false,
+      compensation: { summary: expect.stringContaining("original worktree") },
+      nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`,
+    } });
+  });
 });
 
 it("does not recommend repeating the saved undo when the owner has switched branches", () => {

@@ -114,10 +114,11 @@ function revertCommits(store: SqliteV1Store, { record, undo, baseSha }: Rollback
   if (elsewhere) return elsewhere;
   if (hasLocalChanges(cwd)) return failure("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
   const headSha = git("rev-parse", "HEAD"), base7 = short(baseSha);
-  if (headSha.startsWith(baseSha)) return failure("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`, 2);
-  if (!isCommitAncestor(cwd, baseSha, "HEAD")) return failure("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`, 2);
+  const missingHistory = (code: string, reason: string) => store.getRollbackAttempt(caseId) === null ? failure(code, reason, 2) : unverified(reason);
+  if (headSha.startsWith(baseSha)) return missingHistory("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`);
+  if (!isCommitAncestor(cwd, baseSha, "HEAD")) return missingHistory("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`);
   const rows = git("log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`).split("\x1e").map((row) => row.trim()).filter(Boolean), count = rows.length;
-  if (count === 0) return failure("NOTHING_TO_REVERT", `No commits found in ${base7}..HEAD.`, 2);
+  if (count === 0) return missingHistory("NOTHING_TO_REVERT", `No commits found in ${base7}..HEAD.`);
   const named = rows.flatMap((row) => { const [sha, trailers = ""] = row.split("\0"); return isObjectIdPrefix(sha) && trailers.split("\x1f").some((v) => v.trim().toLowerCase() === caseId.toLowerCase()) ? [sha] : []; });
   if (named.length === 0) {
     return manual("missing_attribution_trailer", `None of the ${count} commit(s) in ${base7}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`, { count, baseSha7: base7, caseId });
@@ -136,8 +137,8 @@ function revertCommits(store: SqliteV1Store, { record, undo, baseSha }: Rollback
 }
 
 const verifyRollback = "Inspect the decision's commits in the original worktree. Preserve later independent changes. Confirm only after verifying or completing the rollback.";
-const unverified = (): Manual => ({
-  ...manual("rollback_unverified", "Could not verify the outcome of an earlier Git rollback"),
+const unverified = (reason = "Could not verify the outcome of an earlier Git rollback"): Manual => ({
+  ...manual("rollback_unverified", reason),
   instructions: verifyRollback,
 });
 
