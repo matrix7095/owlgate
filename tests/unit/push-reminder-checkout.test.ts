@@ -85,14 +85,20 @@ it("keeps the foreground checkout after a background list", () => {
     orca: { host: { call: async (_method: string, { body }: { body: string }) => bodies.push(body) },
       hooks: { on: (_name: string, fn: typeof handler) => { handler = fn; } } },
   } as unknown as Parameters<typeof registerToolBeforeHook>[0]);
+  const cases: [string, string][] = [["cd ../unreviewed && bash <<'EOF' &\ngit push\nEOF\ngit push", reviewed]];
   for (const cmd of ["git push", "gh pr create", "gh pr merge 12"]) {
-    const command = `cd ../reviewed && git push & ${cmd}; wait`;
-    expect(matchGatedShellCommands(command).map(({ dirs }) => dirs)).toEqual([["../reviewed"], []]);
-    expect(remind(unreviewed, command).split(sha7)).toHaveLength(2);
-    bodies.length = 0;
-    handler!({ tool: "Bash", workspaceId: "workspace", input: { command } });
-    expect(bodies.join("").split(sha7)).toHaveLength(2);
     expect(remind(unreviewed, `cd ../reviewed && git push && ${cmd}`)).toBe("");
+    cases.push([`cd ../reviewed && git push & ${cmd}; wait`, unreviewed],
+      [`cd ../reviewed && (git push) &&\necho done & ${cmd}; wait`, unreviewed],
+      [`cd ../reviewed && (git push) ||\necho done & ${cmd}; wait`, unreviewed]);
+  }
+  for (const [command, cwd] of cases) {
+    const other = cwd === reviewed ? "../unreviewed" : "../reviewed";
+    expect(matchGatedShellCommands(command).map(({ dirs }) => dirs)).toEqual([[other], []]);
+    expect(remind(cwd, command).split(sha7)).toHaveLength(2);
+    bodies.length = 0;
+    handler!({ tool: "Bash", workspaceId: "workspace", input: { command, cwd } });
+    expect(bodies.join("").split(sha7)).toHaveLength(2);
   }
   for (const cmd of ["cd src || git push & git push", "cd src && (git push) & git push", "cd src &&\n git push & git push"]) {
     expect(matchGatedShellCommands(cmd).map(({ dirs }) => dirs)).toEqual([["src"], []]);

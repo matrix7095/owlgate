@@ -73,6 +73,17 @@ describe("force-push red line across checkouts", () => {
     if (denied) expect(res?.deny, `${dir}: ${command}`).toContain("L2");
     else expect(res, `${dir}: ${command}`).toBeUndefined();
   };
+  it("uses the original checkout for the foreground command and the launch checkout for heredocs", () => {
+    for (const [cwd, command] of [
+      [primary, "cd ../feature && (git status) &&\necho done & git push --force origin HEAD"],
+      [feature, "cd ../primary && bash <<'EOF' &\ngit push --force origin HEAD\nEOF\nwait"],
+    ] as const) {
+      expect(findForcePushTargets(command)[0]?.dirs).toEqual(cwd === feature ? ["../primary"] : []);
+      expectDenied(cwd, command, true);
+      expectDenied(cwd, command, true);
+    }
+  });
+
   const checkAll = () => {
     for (const push of ["push --force", "push --force origin HEAD", 'push --force origin "HEAD" 2>&1', "push origin +HEAD"]) {
       calls += 1;

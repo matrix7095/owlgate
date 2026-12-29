@@ -67,12 +67,13 @@ function closingParen(input: string, open: number): number {
 
 type ShellPart = { readonly kind: "command"; readonly text: string; readonly child: boolean } | { readonly kind: "script"; readonly text: string } | { readonly kind: "open" } | { readonly kind: "close" } | { readonly kind: "background" } | { readonly kind: "boundary" };
 
-interface Splitter { readonly input: string; readonly out: ShellPart[]; cur: string; quote: string; unclosed: boolean; piped: boolean; lineStart: number; tags: string[] }
+interface Splitter { readonly input: string; readonly out: ShellPart[]; cur: string; quote: string; unclosed: boolean; piped: boolean; lineStart: number; closedGroup: boolean; tags: { tag: string; index: number }[] }
 
 function endCommand(s: Splitter, separator = ""): void {
   if (s.cur.trim()) s.out.push({ kind: "command", text: s.cur, child: s.piped || separator === "|" || separator === "&" });
   if (separator === "&") s.out.push({ kind: "background" });
   else if (separator === ";") s.out.push({ kind: "boundary" });
+  s.closedGroup = false;
   s.piped = separator === "|";
   s.cur = "";
 }
@@ -91,12 +92,12 @@ function takeSubstitution(s: Splitter, at: number): number {
 
 /** Ends the line at `at` and takes the heredocs that it opened. Returns the last index. */
 function endLine(s: Splitter, at: number): number {
-  if (s.cur.trim() || s.out.at(-1)?.kind === "close") endCommand(s, ";");
+  if (s.cur.trim() || s.closedGroup) endCommand(s, ";");
   const run = s.tags.length > 0 && HEREDOC_SHELL_RE.test(s.input.slice(s.lineStart, at));
   let end = at;
-  for (const tag of s.tags) {
+  for (const { tag, index } of s.tags) {
     const body = heredocBody(s.input, end + 1, tag);
-    if (run) s.out.push({ kind: "script", text: body.text });
+    if (run) s.out[index] = { kind: "script", text: body.text };
     end = body.end;
   }
   s.tags = [];
@@ -109,16 +110,21 @@ const isSeparator = (input: string, at: number): boolean =>
 
 /** `child` marks pipeline members and background commands, which run in a child shell. Splits a script at unquoted separators and subshell parentheses. `$(...)` bodies and heredocs that a shell reads become child scripts. */
 function shellParts(input: string): ShellPart[] {
-  const s: Splitter = { input, out: [], cur: "", quote: "", unclosed: false, piped: false, lineStart: 0, tags: [] };
+  const s: Splitter = { input, out: [], cur: "", quote: "", unclosed: false, piped: false, closedGroup: false, lineStart: 0, tags: [] };
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i]!, next = input[i + 1] ?? "", heredoc = s.quote ? null : heredocTagAt(input, i), substituted = takeSubstitution(s, i);
     if (substituted >= 0) i = substituted;
     else if (isEscape(ch, next, s.quote)) { s.cur += ch + next; i += 1; }
     else if (s.quote || ch === "'" || ch === '"') { s.quote = !s.quote ? ch : ch === s.quote ? "" : s.quote; s.cur += ch; }
     else if (startsComment(input, i)) i = lineEndFrom(input, i) - 1;
-    else if (heredoc) { s.tags.push(heredoc.tag); s.cur += heredoc.text; i += heredoc.text.length - 1; }
+    else if (heredoc) {
+      // The body arrives later but runs in the directory of the command that reads it.
+      s.tags.push({ tag: heredoc.tag, index: s.out.length });
+      s.out.push({ kind: "script", text: "" });
+      s.cur += heredoc.text; i += heredoc.text.length - 1;
+    }
     else if (ch === "\n") i = endLine(s, i);
-    else if (ch === "(" || ch === ")") { endCommand(s); s.out.push({ kind: ch === "(" ? "open" : "close" }); }
+    else if (ch === "(" || ch === ")") { endCommand(s); s.closedGroup = ch === ")"; s.out.push({ kind: ch === "(" ? "open" : "close" }); }
     else if (isSeparator(input, i)) { endCommand(s, ch === next && ch !== ";" ? "" : ch); if (ch === next) i += 1; }
     else s.cur += ch;
   }
