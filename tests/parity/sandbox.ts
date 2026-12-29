@@ -19,11 +19,13 @@ export interface HostProfile {
   readonly worktrees?: readonly object[]; readonly projects?: readonly object[]; readonly worktreeAgents?: readonly object[]; readonly plugins?: readonly object[];
 }
 export interface WorkerAnswer {
-  readonly answer?: object | string; readonly start?: "failed" | "unknown"; readonly outcome?: string; readonly question?: string;
+  readonly answer?: object | string; readonly start?: "failed" | "unknown" | "mail"; readonly outcome?: string; readonly question?: string;
+  readonly receipt?: Readonly<Record<string, unknown>>;
   readonly duringCli?: readonly (readonly string[])[]; readonly duringSql?: string; readonly duringShell?: string;
 }
 export interface OrcaScript {
   readonly version: string; readonly hosts: Readonly<Record<string, HostProfile>>; readonly answers: Readonly<Record<string, readonly WorkerAnswer[]>>;
+  readonly supervised?: boolean;
   readonly unreachable?: readonly string[]; readonly foreignMessages?: readonly object[]; readonly garbled?: string;
 }
 export interface HttpRule { readonly method?: string; readonly url: string; readonly status?: number; readonly hangs?: boolean; readonly body?: unknown; readonly headers?: Record<string, string> }

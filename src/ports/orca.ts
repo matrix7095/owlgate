@@ -59,6 +59,8 @@ export interface OrcaWorktreeAgent {
 export interface OrcaWorkerStartRequest {
   readonly specPath: string;
   readonly agent: string;
+  /** Continue this settled assignment. The terminal and model fields identify the expected reviewer. */
+  readonly followUpOf?: { readonly dispatchId: string; readonly taskId: string };
   readonly model?: string;
   readonly effort?: OrcaEffort;
   readonly worktree?: string;

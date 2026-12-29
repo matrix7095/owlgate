@@ -5,7 +5,11 @@ import type { OrcaCheckMessagesRequest, OrcaSendMessageRequest, OrcaWorkerReadRe
 /** `--name value`, or nothing without a value. */
 const option = (name: string, value: string | number | undefined): string[] => (value === undefined || value === "" ? [] : [name, String(value)]);
 
-export const buildWorkerStartArgs = (req: OrcaWorkerStartRequest): string[] => [
+export const buildWorkerStartArgs = (req: OrcaWorkerStartRequest): string[] => req.followUpOf ? [
+  "orchestration", "send", "--environment", req.environment ?? "local", "--to", `dispatch:${req.followUpOf.dispatchId}`,
+  "--type", "handoff", "--subject", req.taskTitle ?? "Correct the reviewer conclusion", "--body-file", req.specPath,
+  ...option("--run", req.runId), ...option("--from", req.fromTerminal), ...option("--retry-request", req.retryRequestId), "--json",
+] : [
   "orchestration", "worker-start", "--environment", req.environment ?? "local",
   ...(req.terminal ? ["--terminal", req.terminal] : ["--worktree", req.worktree ?? "current", "--agent", req.agent, ...option("--model", req.model), ...option("--effort", req.effort)]),
   ...(req.taskId && req.retryOf ? ["--task", req.taskId, "--retry-of", req.retryOf] : ["--spec-file", req.specPath]),

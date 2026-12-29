@@ -55,7 +55,7 @@ function startReviewer(owned: OwnedReview, recovery: ReviewRecovery | null, work
   return runWorker<ReviewerConclusion>({
     orca: desk.orca, store: owned.store, repoRoot: desk.repoRoot, roundDir: caseRoundDir(desk.stateDir, caseId, round), retrySeed: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
     identity: { caseId, round, headSha: basis.headSha, trigger: "manual", ruleIndex: choice.ruleIndex, reason: choice.reason, pick: choice.pick, cliVersion: desk.ctx.cliVersion ?? null, promptHash: work.promptHash, startedAt: basis.startedAt },
-    from: desk.from, checkTamper: true, timeoutMinutes: basis.timeoutMinutes, deadlineMs, pollIntervalMs: desk.pollIntervalMs, label: "reviewer", title, keepOpen: false, timing: claim.timing, progress: desk.progress,
+    from: desk.from, checkTamper: true, timeoutMinutes: basis.timeoutMinutes, deadlineMs, pollIntervalMs: desk.pollIntervalMs, label: "reviewer", title, keepOpen: false, correctByDispatch: true, timing: claim.timing, progress: desk.progress,
     ...(action.kind === "dispatch_reuse" ? { resume: { terminal: action.terminalHandle, runId: lastRound?.orcaRunId ?? undefined, sessionId: lastRound?.sessionId ?? null } } : {}), ...(recovery ? { recovery } : {}),
     missing: (path) => `conclusion file missing at ${path}`, malformed: (error) => `conclusion file is not valid JSON: ${error}`, render: (path, retryErrors) => work.render(path, retryErrors),
     check: (parsed) => validateReviewerConclusionSemantics(hydratePriorBlockerAcceptanceCriteria(parsed, work.prior.blockers), basis.headSha),

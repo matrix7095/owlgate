@@ -76,6 +76,30 @@ as `ready`. If a `starting` receipt ever provides `dispatchId` without a
 `terminal` handle, OwlGate still refuses the start and defensively calls
 `workerStop({ dispatchId })` before returning `dispatch_failed`.
 
+## Correcting an invalid reviewer answer
+
+A supervised Orca worker can start a helper but cannot give that helper more
+work with `worker-start --terminal`. For the single correction allowed in a
+review round, `OrcaWorkerStartRequest.followUpOf` identifies the completed
+dispatch and task. The CLI sends the updated specification to
+`dispatch:<id>` with `orchestration send --type handoff --body-file`. The
+original specification and answer stay in the round directory. The correction
+uses a separate directory named for the request, so a late write to the
+original path cannot supply the answer.
+
+Orca must confirm `follow_up` on the same handle or `reopened` for the saved
+conversation. The receipt must name the original dispatch as its parent, the
+same run and a new task and dispatch. Reported agent, model and effort must
+agree with the review assignment. Plain mail, a fresh substitute or uncertain
+ownership gives no verdict. Inspect the request with
+`orca orchestration request-show --request <id> --environment local --json`.
+Do not replay a send with uncertain delivery.
+
+OwlGate observes a confirmed continuation, including one still starting,
+under the original deadline. The corrected file goes through the usual
+review checks on the pinned commit. Only owned dispatches participate in
+cleanup. The initial start, reuse across rounds and Oracle are unchanged.
+
 ## Finishing a reviewer question
 
 Answer in the original terminal. Run `owlgate review` as soon as the reviewer
