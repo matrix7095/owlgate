@@ -15,6 +15,8 @@ export type { RecoveredInterruptedRound } from "./round-owner.js";
 export { computeSchemaUserVersion } from "./schema.js";
 export interface SqliteV1StoreOptions { readonly readOnly?: boolean; }
 
+const rollbackKey = (caseId: string): string => `decision-rollback:${caseId}`;
+
 export interface CaseChange {
   /** The row the caller last read or wrote. Null means the case must not exist yet. */
   readonly expected: CaseRecord | null;
@@ -194,9 +196,37 @@ export class SqliteV1Store implements StorePort {
   listDelegationDecisions(filter: { readonly sinceIso?: string; readonly reviewStatus?: DelegationReviewStatus; readonly limit?: number } = {}): readonly DelegationDecisionRecord[] {
     return selectRecent(this.sql, "delegation_decisions", DECISIONS, [["review_status = ?", filter.reviewStatus]], { column: "created_at", since: filter.sinceIso }, filter.limit);
   }
+  getRollbackAttempt(caseId: string): string | null { return this.getSetting(rollbackKey(caseId)); }
+
+  /** Commit the intent before Git runs. Never replace an outstanding attempt. */
+  beginRollbackAttempt(caseId: string, intent: string): boolean {
+    return this.sql.run(
+      "INSERT INTO settings (key, value) SELECT ?, ? FROM delegation_decisions WHERE case_id = ? AND review_status <> 'rolled_back' ON CONFLICT(key) DO NOTHING",
+      rollbackKey(caseId), intent, caseId,
+    ) === 1;
+  }
+
+  /** Only a verified abort removes the intent here. A successful revert needs a separate durable receipt. */
+  finishRollbackAttempt(caseId: string, intent: string, receipt: string | null): void {
+    const key = rollbackKey(caseId);
+    const changed = receipt === null
+      ? this.sql.run("DELETE FROM settings WHERE key = ? AND value = ?", key, intent)
+      : this.sql.run("UPDATE settings SET value = ? WHERE key = ? AND value = ?", receipt, key, intent);
+    if (changed !== 1) throw new Error(`Could not record the Git rollback outcome for decision "${caseId}".`);
+  }
+
   updateDelegationDecisionReview(caseId: string, status: DelegationReviewStatus, reviewedAt: string): DelegationDecisionRecord | null {
-    this.sql.run("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?", status, reviewedAt, caseId);
-    return this.getDelegationDecision(caseId);
+    const update = () => {
+      this.sql.run("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?", status, reviewedAt, caseId);
+      return this.getDelegationDecision(caseId);
+    };
+    if (status !== "rolled_back") return update();
+    return this.sql.transaction(() => {
+      const decision = update();
+      if (decision?.reviewStatus !== "rolled_back") throw new Error(`Could not settle rollback for decision "${caseId}".`);
+      this.deleteSetting(rollbackKey(caseId));
+      return decision;
+    });
   }
 
   close(): void { try { this.owners.close(); } finally { this.sql.close(); } }

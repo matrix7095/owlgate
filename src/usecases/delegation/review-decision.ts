@@ -1,8 +1,8 @@
 import { loadBundledL2Rules } from "../../adapters/fs/policy.js";
-import { hasGitOperationInProgress, hasLocalChanges, isCommitAncestor, runGit } from "../../adapters/git/index.js";
+import { hasGitOperationInProgress, hasLocalChanges, isCommitAncestor, runGit, tryRunGit } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OracleCompensation } from "../../contracts/index.js";
-import { isObjectIdPrefix } from "../../kernel/git-output.js";
+import { isObjectId, isObjectIdPrefix } from "../../kernel/git-output.js";
 import { isPlainObject } from "../../kernel/utils.js";
 import type { CaseRecord, DelegationDecisionRecord } from "../../ports/store.js";
 import { resolveRepoContext } from "../repo.js";
@@ -13,7 +13,7 @@ type Failure = { readonly ok: false; readonly exitCode: number; readonly code: s
 export interface DecisionReviewData {
   readonly caseId: string; readonly reviewStatus: string; readonly decision?: DelegationDecisionRecord | null;
   readonly alreadyAccepted?: true; readonly alreadyRolledBack?: true;
-  /** False when the owner has to undo it by hand, for the reason given. The code and its values are for a translated text. */
+  /** True only when this call executed the Git rollback. The code and parameters let the panel translate a refusal. */
   readonly executed?: boolean; readonly manualRequired?: true; readonly reason?: string; readonly reasonCode?: string; readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly compensation?: OracleCompensation; readonly revertedCommits?: readonly string[]; readonly nextCommand?: string;
 }
@@ -21,9 +21,17 @@ export type DecisionReview = { readonly ok: true; readonly exitCode: 0 | 3; read
 
 interface Manual {
   readonly kind: "manual"; readonly reason: string; readonly code: string;
-  readonly params?: Readonly<Record<string, string | number>>; readonly beforeRetry?: string;
+  readonly params?: Readonly<Record<string, string | number>>; readonly instructions?: string; readonly retry?: true;
 }
 interface Rollback { readonly record: CaseRecord; readonly undo: OracleCompensation; readonly baseSha: string }
+interface Reverted {
+  readonly kind: "reverted"; readonly commits: readonly string[];
+  /** A retry has already stored the receipt. */
+  readonly newReceipt?: { readonly intent: string; readonly value: string };
+}
+interface RevertTarget extends Pick<CaseRecord, "caseId" | "repo" | "branch" | "worktreePath" | "createdAt"> {
+  readonly baseSha: string; readonly commits: readonly string[];
+}
 
 const failure = (code: string, message: string, exitCode: number, nextCommand?: string): Failure => ({ ok: false, code, message, exitCode, ...(nextCommand ? { nextCommand } : {}) });
 const manual = (code: string, reason: string, params?: Manual["params"]): Manual => ({ kind: "manual", code, reason, ...(params ? { params } : {}) });
@@ -54,17 +62,31 @@ function rollBack(store: SqliteV1Store, decision: DelegationDecisionRecord, reco
   const undo = parseCompensation(decision.compensationJson);
   if (!undo) return failure("NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
   const baseSha = record.baseSha?.trim() || undo.base_sha?.trim(), mayRevert = !isDoneByHand && undo.kind === "git_revert";
-  const outcome = mayRevert && isObjectIdPrefix(baseSha) ? revertCommits({ record, undo, baseSha }) : checkManualSteps(record, undo);
-  if (Array.isArray(outcome)) return done({ ...mark(store, caseId, "rolled_back"), executed: true, revertedCommits: outcome, compensation: undo });
+  const outcome = mayRevert && isObjectIdPrefix(baseSha) ? revertCommits(store, { record, undo, baseSha }) : checkManualSteps(record, undo);
   if (!("kind" in outcome)) return outcome;
-  const { reason, code: reasonCode, params } = outcome, why = { executed: false, manualRequired: true, reason, reasonCode, ...(params ? { reasonParams: params } : {}), compensation: undo } as const;
+  if (outcome.kind === "reverted") return recordRevert(store, caseId, undo, outcome);
+  const { reason, code: reasonCode, params } = outcome;
+  // A different checkout or missing attribution can stop a retry before we can verify the receipt.
+  const instructions = outcome.instructions ?? (mayRevert && store.getRollbackAttempt(caseId) !== null ? verifyRollback : undefined);
+  const compensation: OracleCompensation = instructions ? { kind: "manual_steps", summary: instructions } : undo;
+  const why = { executed: false, manualRequired: true, reason, reasonCode, ...(params ? { reasonParams: params } : {}), compensation } as const;
   if (isDoneByHand) return done({ ...mark(store, caseId, "rolled_back"), ...why });
   const retry = `owlgate decide-review ${caseId} --rollback`;
-  // The retry performs the saved undo steps. Show only the prerequisite until then.
-  if (outcome.beforeRetry) return done({
-    caseId, reviewStatus, ...why, compensation: { kind: "manual_steps", summary: outcome.beforeRetry }, nextCommand: retry,
-  }, 3);
-  return done({ caseId, reviewStatus, ...why, nextCommand: `${retry} --confirm-manual` }, 3);
+  return done({ caseId, reviewStatus, ...why, nextCommand: outcome.retry ? retry : `${retry} --confirm-manual` }, 3);
+}
+
+function recordRevert(store: SqliteV1Store, caseId: string, compensation: OracleCompensation, { commits, newReceipt }: Reverted): DecisionReview {
+  try {
+    // Save the Git result independently so that a failed settlement leaves it available on retry.
+    if (newReceipt) store.finishRollbackAttempt(caseId, newReceipt.intent, newReceipt.value);
+    return done({
+      ...mark(store, caseId, "rolled_back"), revertedCommits: commits, compensation,
+      ...(newReceipt ? { executed: true } : { executed: false, alreadyRolledBack: true }),
+    });
+  } catch (err) {
+    return failure("COMMAND_ERROR", `Git completed the rollback for ${caseId}. Could not record it in the ledger: ${messageOf(err)}`, 1,
+      `owlgate decide-review ${caseId} --rollback`);
+  }
 }
 
 /** A record that is not JSON is taken as the steps themselves. */
@@ -87,7 +109,7 @@ function checkManualSteps({ worktreePath }: CaseRecord, { command }: OracleCompe
 }
 
 /** Reverts the commits that name this decision, and no others. Returns their ids. */
-function revertCommits({ record, undo, baseSha }: Rollback): string[] | Manual | Failure {
+function revertCommits(store: SqliteV1Store, { record, undo, baseSha }: Rollback): Reverted | Manual | Failure {
   const { worktreePath: cwd, caseId } = record, git = (...args: string[]) => runGit(cwd, args), elsewhere = findOtherPlace(record, undo);
   if (elsewhere) return elsewhere;
   if (hasLocalChanges(cwd)) return failure("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
@@ -103,19 +125,62 @@ function revertCommits({ record, undo, baseSha }: Rollback): string[] | Manual |
   const busy = hasGitOperationInProgress(cwd);
   if (busy === null) return {
     ...manual("git_state_unverified", "Could not check for a Git operation in progress"),
-    beforeRetry: "Check the worktree's Git state before retrying automatic rollback",
+    instructions: "Check the worktree's Git state before retrying automatic rollback", retry: true,
   };
   if (busy) return {
     ...manual("git_operation_in_progress", "A Git operation is already in progress"),
-    beforeRetry: "Finish the existing Git operation before retrying automatic rollback",
+    instructions: "Finish the existing Git operation before retrying automatic rollback", retry: true,
   };
-  try { git("revert", "--no-edit", ...named); }
-  catch (err) {
-    try { git("revert", "--abort"); } catch {}
-    const commits = named.map(short).join(", "), detail = messageOf(err);
-    return manual("revert_conflict", `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${detail}`, { commits, detail });
+  const { repo, branch, worktreePath, createdAt } = record;
+  return applyOrRecover(store, { caseId, repo, branch, worktreePath, createdAt, baseSha, commits: named }, headSha);
+}
+
+const verifyRollback = "Inspect the decision's commits in the original worktree. Preserve later independent changes. Confirm only after verifying or completing the rollback.";
+const unverified = (): Manual => ({
+  ...manual("rollback_unverified", "Could not verify the outcome of an earlier Git rollback"),
+  instructions: verifyRollback,
+});
+
+/** A successful revert adds one commit per target, starting at the recorded HEAD. */
+function revertTip(cwd: string, before: string, count: number, tip = "HEAD"): string | null {
+  const [after, parent] = tryRunGit(cwd, ["rev-parse", tip, `${tip}~${count}`])?.split(/\r?\n/) ?? [];
+  return isObjectId(after) && parent === before ? after : null;
+}
+
+/** Only a receipt saved after Git returned success can settle a retry. Commit messages and file contents are not evidence. */
+function matchesRevert(raw: string, target: RevertTarget, head: string): boolean {
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return false; }
+  if (!isPlainObject(value)) return false;
+  const { before, after, commits } = value;
+  if (typeof before !== "string" || !isObjectId(before) || typeof after !== "string" || !isObjectId(after)) return false;
+  if (!Array.isArray(commits) || commits.length !== target.commits.length || !commits.every((id, i) => id === target.commits[i])) return false;
+  for (const key of ["caseId", "repo", "branch", "worktreePath", "createdAt", "baseSha"] as const) {
+    if (value[key] !== target[key]) return false;
   }
-  return named;
+  const cwd = target.worktreePath;
+  return revertTip(cwd, before, commits.length, after) === after && isCommitAncestor(cwd, after, head);
+}
+
+function applyOrRecover(store: SqliteV1Store, target: RevertTarget, before: string): Reverted | Manual {
+  const { caseId, worktreePath: cwd, commits } = target;
+  const existing = store.getRollbackAttempt(caseId);
+  if (existing !== null) return matchesRevert(existing, target, before)
+    ? { kind: "reverted", commits } : unverified();
+
+  const intent = JSON.stringify({ ...target, before });
+  if (!store.beginRollbackAttempt(caseId, intent)) return unverified();
+  try { runGit(cwd, ["revert", "--no-edit", ...commits]); }
+  catch (err) {
+    if (tryRunGit(cwd, ["revert", "--abort"]) === null || tryRunGit(cwd, ["rev-parse", "HEAD"]) !== before
+      || hasGitOperationInProgress(cwd) !== false || hasLocalChanges(cwd)) return unverified();
+    store.finishRollbackAttempt(caseId, intent, null);
+    const ids = commits.map(short).join(", "), detail = messageOf(err);
+    return manual("revert_conflict", `Automatic revert of attributed commit(s) (${ids}) hit a conflict and was aborted: ${detail}`, { commits: ids, detail });
+  }
+  const after = revertTip(cwd, before, commits.length);
+  if (!after) return unverified();
+  return { kind: "reverted", commits, newReceipt: { intent, value: JSON.stringify({ ...target, before, after }) } };
 }
 
 /** The checkout must still be the one in which the decision was taken. */
