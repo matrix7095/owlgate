@@ -1,5 +1,6 @@
 import type { OwlGatePolicy, PolicyRule } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
+import type { LineStat } from "./git-output.js";
 import { normalizeRepoPath } from "./utils.js";
 
 export type RiskTier = "L0" | "L1" | "L2";
@@ -234,6 +235,12 @@ export function formatRiskMatchesCompact(matches: readonly RiskRuleMatch[]): str
   return matches
     .map((m) => (m.matchedPaths.length > 0 ? `${m.id} (${m.matchedPaths.join(", ")})` : `${m.id}: ${m.reason}`))
     .join("; ");
+}
+
+/** A rename touches both paths for risk, but contributes only one file to line counts and ordinary policy rules. */
+export function assessFileRisk(files: readonly LineStat[], rules: L2RuleSet, glob: GlobMatcher, policyDiff?: PolicyRelaxationInput): RiskAssessment {
+  const changedPaths = files.flatMap(({ path, sourcePath }) => sourcePath ? [sourcePath, path] : path);
+  return assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, rules, glob);
 }
 
 export function assessRisk(input: RiskAssessmentInput, rules: L2RuleSet, glob: GlobMatcher): RiskAssessment {

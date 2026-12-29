@@ -55,7 +55,7 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     runRealGit(dir, ["mv", "src/x.md", "docs/x.md"]);
     runRealGit(dir, ["commit", "-m", "rename md"]);
     const headSha = runRealGit(dir, ["rev-parse", "HEAD"]);
-    expect(collectRangeChangedFiles(dir, baseSha, headSha)).toEqual([{ path: "docs/x.md", added: 0, deleted: 0 }]);
+    expect(collectRangeChangedFiles(dir, baseSha, headSha)).toEqual([{ path: "docs/x.md", sourcePath: "src/x.md", added: 0, deleted: 0 }]);
     const gate = evaluateLocalReviewGate({
       repoRoot: dir, event: "push", v1DbPath: join(dir, "missing.sqlite"),
       env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") },

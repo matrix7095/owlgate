@@ -4,7 +4,7 @@ import { collectRangeChangedFiles } from "../../adapters/git/diff.js";
 import { hasLocalChanges, isCommitAncestor, resolveHeadSha } from "../../adapters/git/index.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import { decide, resolveReviewConfig, type PolicyInput } from "../../kernel/policy.js";
-import { assessRisk, type L2RuleSet, type RiskAssessment } from "../../kernel/risk.js";
+import { assessFileRisk, type L2RuleSet, type RiskAssessment } from "../../kernel/risk.js";
 import type { ForgePort } from "../../ports/forge.js";
 import type { CaseRecord } from "../../ports/store.js";
 import { envOption, type Desk } from "../desk.js";
@@ -114,7 +114,7 @@ function readChange(desk: Desk, baseSha: string, headSha: string) {
   let l2Rules: L2RuleSet;
   try { l2Rules = loadBundledL2Rules(repoRoot); }
   catch (err) { return refuseReview("L2_RULES_INVALID", err instanceof Error ? err.message : String(err)); }
-  const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, new PicomatchGlobMatcher());
+  const risk = assessFileRisk(changedFiles, l2Rules, new PicomatchGlobMatcher(), policyDiff);
   return { changedFiles, changedPaths, trustedPolicy, generated: trustedPolicy ? resolveReviewConfig(trustedPolicy).generated_paths : [], l2Rules, risk };
 }
 

@@ -5,7 +5,7 @@ import { OrcaCliPort } from "../../../../adapters/orca-cli/index.js";
 import type { OwlGatePolicy } from "../../../../contracts/index.js";
 import { decide, inferAuthorFamily } from "../../../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots } from "../../../../kernel/quota.js";
-import { assessRisk, collectUniqueMatchedPaths } from "../../../../kernel/risk.js";
+import { assessFileRisk, collectUniqueMatchedPaths } from "../../../../kernel/risk.js";
 import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../../../ports/orca.js";
 import { resolvePolicyDiffForRange } from "../../../../usecases/evidence/policy-at-ref.js";
 import type { PolicyTestView } from "../../views/policy.js";
@@ -24,7 +24,7 @@ export async function testLocalPolicy(repoPath: string, sources: PolicyTestSourc
     const repoRoot = await resolveRepoRootAsync(repoPath), loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: false, error: loaded.error };
     const rules = loadBundledL2Rules(repoRoot), glob = new PicomatchGlobMatcher(), [change, available, author] = await Promise.all([readWorktreeChange(repoRoot), listAvailable(repoRoot, sources), findAuthor(sources)]);
-    const policyDiff = readPolicyDiff(repoRoot, loaded.policy, change), risk = assessRisk({ changedPaths: change.files.map(({ path }) => path), ...(policyDiff ? { policyDiff } : {}) }, rules, glob);
+    const policyDiff = readPolicyDiff(repoRoot, loaded.policy, change), risk = assessFileRisk(change.files, rules, glob, policyDiff);
     const decision = decide(loaded.policy, { event: "manual", changedFiles: change.files, risk: risk.tier, riskAssessment: risk, ...author, available, reviewState: null }, glob), { action, reason } = decision;
     const pick = action === "review" ? decision.pick : null, { matches } = risk;
     return {

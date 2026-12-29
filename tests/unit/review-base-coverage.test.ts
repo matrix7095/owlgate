@@ -1,6 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
+import { testLocalPolicy } from "../../src/apps/plugin/hosts/local/policy-test.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { planProject, planText, verdict } from "../helpers/plan-project.js";
 
@@ -31,6 +33,55 @@ async function push(p: Project, old: string, started: string[] = [], remote = ["
   expect(result.output.data?.["allowed"]).toBe(true);
   return result.output.data;
 }
+
+const rubric = ".owlgate/rubrics/guide.md", doc = "docs/guide.md";
+it.each([
+  [rubric, doc, true],
+  [doc, rubric, true],
+  [doc, "docs/moved.md", false],
+] as const)("checks rename risk from %s to %s before review and push", async (from, to, protectedMove) => {
+  const p = planProject(cleanup, { files: { [from]: "Guide\n" } }), base = p.git("rev-parse", "HEAD");
+  mkdirSync(dirname(join(p.root, to)), { recursive: true });
+  p.git("mv", from, to);
+  const head = p.commit({});
+  for (const renames of ["true", "false"]) {
+    p.git("config", "diff.renames", renames);
+    p.ctx.v1DbPath = join(p.box, `ledger-${renames}.sqlite`);
+    const preview = await p.run(["policy", "test"]);
+    expect(preview.data).toMatchObject(renames === "true" ? { changedFiles: [to], totalLinesChanged: 0 } : { changedFilesCount: 2, totalLinesChanged: 2 });
+    const gate = await push(p, base, [], []);
+    const review = await p.run(["review"]);
+    if (protectedMove) {
+      expect(preview.data).toMatchObject({ risk: "L2", action: "human", matchedFiles: [rubric] });
+      expect(gate).toMatchObject({ reason: "unreviewed_head", reminders: [{ code: "UNREVIEWED_HEAD", headSha: head }] });
+      expect(review).toMatchObject({ exit: 3, result: "ESCALATE_HUMAN", statuses: ["pending"], error: { details: { matchedFiles: [rubric] } } });
+    } else {
+      expect(preview.data).toMatchObject({ risk: "L0", action: "skip" });
+      expect(gate).toMatchObject({ reason: "policy_skip" });
+      expect(gate?.["reminders"]).toBeUndefined();
+      expect(review).toMatchObject({ exit: 0, result: "skipped" });
+    }
+    expect(p.starts).toHaveLength(0);
+  }
+});
+
+it("keeps a moved rubric visible to staged and committed previews and reminders without counting edits twice", async () => {
+  const body = "one\ntwo\nthree\nfour\nfive\nsix\n";
+  const p = planProject(cleanup, { files: { [rubric]: body } });
+  p.git("config", "diff.renames", "true");
+  mkdirSync(join(p.root, "docs"));
+  p.git("mv", rubric, doc);
+  writeFileSync(join(p.root, doc), body.replace("six", "seven\neight"));
+  p.git("add", doc);
+  for (const phase of ["staged", "committed"]) {
+    if (phase === "committed") p.commit({});
+    const expected = { risk: "L2", action: "human", matchedFiles: [rubric] };
+    expect((await p.run(["policy", "test"])).data).toMatchObject({ ...expected, changedFiles: [doc], totalLinesChanged: 3 });
+    expect(await testLocalPolicy(p.root, { availableModels: [], listWorktreeAgents: p.ctx.orca.listAgents! })).toMatchObject(expected);
+    const reminder = await runCli(["remind", "--client", "claude", "--event", "turn_start"], { ...p.ctx, stdinText: JSON.stringify({ session_id: phase }) });
+    expect(reminder.output.data).toMatchObject({ emitted: true, kind: "missing_plan" });
+  }
+});
 
 it.each(["trunk", "feature"])("refuses an unknown base on %s before reuse or publication", async (branch) => {
   const p = unknownDefault(branch), base = p.git("rev-parse", "HEAD");

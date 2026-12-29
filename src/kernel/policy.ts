@@ -1,6 +1,7 @@
 import { needsPlan } from "./plan-evidence.js";
 import type { OwlGatePolicy, PolicyRule, RuleCondition } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
+import type { LineStat } from "./git-output.js";
 import { formatPickNotes } from "./model-catalog.js";
 import { inferModelFamily } from "./model-family.js";
 import { normalizeFamily, selectByFamily, type AvailableModel, type CrossFamilyMode, type ModelPick, type ModelSearch } from "./model-pick.js";
@@ -13,7 +14,7 @@ export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
 export { pickModel, pickOracleModel, selectOracleModel, type AvailableModel, type CrossFamilyMode, type ModelPick, type OraclePickOptions } from "./model-pick.js";
 export interface ResolvedCrossFamilyConfig { readonly reviewer: CrossFamilyMode; readonly oracle: CrossFamilyMode; }
 export const DEFAULT_CROSS_FAMILY_CONFIG: ResolvedCrossFamilyConfig = { reviewer: "prefer_cross", oracle: "prefer_cross" };
-export interface ChangedFileStat { readonly path: string; readonly added: number; readonly deleted: number; }
+export type ChangedFileStat = LineStat;
 export interface ReviewSessionState {
   readonly round: number; readonly reviewerAlive: boolean; readonly totalTokens: number | null;
   readonly agent?: string | null; readonly model?: string | null;
