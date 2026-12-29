@@ -10,6 +10,7 @@ import type { TimelineContext } from "./context.js";
 import { OwnerQuestion } from "./owner-question.js";
 import { CopyCommand, PendingDecisions, RiskMatches, ScopeHeader, StaleLine, TotalsGrid } from "./parts.js";
 import { StepList } from "./step-list.js";
+import { INSET } from "../ui/surfaces.js";
 
 interface Props { readonly t: TimelineContext }
 
@@ -55,7 +56,7 @@ function ReviewPreview({ t: { locale, models, actions, snap: { cliMissing } }, p
     return riskWarnings.length > 0 ? m.timeline_empty_preview_review_warn({ reviewer }, lo) : m.timeline_empty_preview_review({ reviewer }, lo);
   };
   return (
-    <Box background="muted" radius="md" padding="sm" gap="xs">
+    <Box {...INSET}>
       <Text size="xs" weight="medium">{describe()}</Text>
       <SplitRow>
         <Grow><Text size="xs" muted truncate>{[ruleIndex != null ? m.timeline_rule_index({ index: ruleIndex }, lo) : "", reason].filter(Boolean).join(" · ")}</Text></Grow>

@@ -15,7 +15,7 @@ import type { TimelineScope } from "../timeline/scope.js";
 /** What the panel knows. Only this file makes atoms. The names are where Orca stores a value, so they cannot change. */
 
 export interface ActiveWorktreeView { readonly hostId: string; readonly workspaceId?: string | null; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null }
-export interface PanelCheckSeed { readonly leaseDrawerOpen?: boolean; readonly reviewDrawerOpen?: boolean; /** Draws the versions open, as after a press of the owner. */ readonly versionOpen?: boolean; readonly draftPatch?: Partial<Pick<DraftState, "arbitrateAfter" | "maxRounds" | "rotateRounds" | "rotateTokens">> }
+export interface PanelCheckSeed { readonly leaseDrawerOpen?: boolean; readonly reviewDrawerOpen?: boolean; /** Draws the versions open, as after a press of the owner. */ readonly versionOpen?: boolean; /** Draws this step open, as after a press. */ readonly stepOpen?: string; /** Draws the rubrics open, with the details of this one. */ readonly rubricOpen?: string; readonly draftPatch?: Partial<Pick<DraftState, "arbitrateAfter" | "maxRounds" | "rotateRounds" | "rotateTokens">> }
 const storage = { persist: "storage" } as const, plugin = { persist: "plugin" } as const;
 
 export const tabAtom = atom<string>("panelTab", "timeline", storage);

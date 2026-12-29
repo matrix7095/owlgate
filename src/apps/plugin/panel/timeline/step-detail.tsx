@@ -7,6 +7,7 @@ import { HRow } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
 import { DecisionReview, RiskMatches, StepJumpControl, WhyCommandRow } from "./parts.js";
 import { FindingSections, findingsOf } from "./step-findings.js";
+import { INSET } from "../ui/surfaces.js";
 
 /** The owner may want to know the reason of these. */
 const EXPLAINED: readonly StepVerdict[] = ["block", "revise", "human", "error", "tampered"];
@@ -29,7 +30,7 @@ export function StepDetail({ t, step, pipeline: { worktreePath, findings } }: { 
   const { locale, snap, actions } = t, { risk, summary, caseId, kind, attention } = step, matches = risk?.matches ?? [], isBlocking = Boolean(risk?.reviewBlocking), named = findingsOf(step, findings), decision = kind === "decide" ? t.decisionOf(caseId) : undefined;
   const isSaid = named.raised.length + named.remaining.length + named.resolved.length > 0 || (isBlocking && matches.length > 0), canJump = attention !== "reviewer_question" && (step.sessionId !== null || step.terminalHandle !== null);
   return (
-    <Box background="muted" radius="md" padding="sm" gap="xs">
+    <Box {...INSET}>
       <Trigger t={t} step={step} />
       <RiskMatches matches={matches} isBlocking={isBlocking} locale={locale} openFile={(file) => actions.openFile(worktreePath, file, null)} />
       <FindingSections t={t} step={step} worktreePath={worktreePath} findings={named} />

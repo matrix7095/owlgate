@@ -126,10 +126,12 @@ const delegationActive = (s: Sample) => scenario(s, timeline("host"), {
 
 const VIEWS = {
   timeline_worktree: (s: Sample) => scenario(s, timeline("worktree"), s.snap),
+  timeline_step_open: (s: Sample) => scenario(s, { ...timeline("worktree"), "panel.checkSeed": { stepOpen: "rev-001#2" } }, s.snap),
   timeline_worktree_empty: emptyWorktree,
   timeline_project: (s: Sample) => scenario(s, timeline("project"), s.snap),
   timeline_host: (s: Sample) => scenario(s, timeline("host"), s.snap),
   settings_policy: (s: Sample) => scenario(s, REVIEW_SETTINGS, { ...s.snap, policy: REPO_OVERRIDE_POLICY }),
+  settings_rubric_open: (s: Sample) => scenario(s, { ...REVIEW_SETTINGS, "panel.checkSeed": { rubricOpen: "owlgate/reviewer-lean-diff" } }, { ...s.snap, policy: REPO_OVERRIDE_POLICY }),
   settings_offline: settingsOffline,
   settings_system: (s: Sample) => scenario(s, SYSTEM_SETTINGS, s.snap),
   settings_system_ready: (s: Sample) => scenario(s, SYSTEM_SETTINGS, s.snap, {

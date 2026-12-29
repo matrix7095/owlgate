@@ -55,7 +55,7 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
             Separator
             Stack
               Stack
-                Box[background="muted" border radius="sm"]
+                Box[background="muted" border radius="md"]
                   List[label="Step Review R3"]
                     ListItem
                       Stack
@@ -64,7 +64,7 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
                             Row
                               Text[tone="neutral"] "●"
                               Box
-                                Text[weight="semibold"] "▸ Review R3"
+                                Text[weight="semibold"] "Review R3"
                               Box
                                 Text[muted truncate] "Codex · gpt-6.2-astra"
                           Box
@@ -87,7 +87,7 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="medium"] "▸ Review R2"
+                            Text[weight="medium"] "Review R2"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
@@ -104,7 +104,7 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
                         Row
                           Text[tone="neutral"] "●"
                           Box
-                            Text[weight="medium"] "▸ Review R1"
+                            Text[weight="medium"] "Review R1"
                           Box
                             Text[muted truncate] "Codex · gpt-6.2-astra"
                       Box
@@ -121,7 +121,7 @@ exports[`review diagnostics > has a button of its own, the existing scope, and a
                         Row
                           Text[tone="success"] "●"
                           Box
-                            Text[weight="medium"] "▸ Plan"
+                            Text[weight="medium"] "Plan"
                           Box
                             Text[muted truncate] "Claude · opus-5-5"
                       Box

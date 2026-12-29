@@ -3,6 +3,7 @@ import type { PipelineOwnerQuestionView, PipelineStepView } from "../../../../ke
 import { m } from "../../i18n/index.js";
 import { Chip, Grow, HRow, NoShrink, SplitRow } from "../ui/layout.js";
 import type { TimelineContext } from "./context.js";
+import { INSET } from "../ui/surfaces.js";
 
 const REASONS = new Map([
   ["scope_change", m.timeline_owner_why_scope_change], ["new_responsibility", m.timeline_owner_why_new_responsibility], ["user_cost", m.timeline_owner_why_user_cost],
@@ -13,7 +14,7 @@ interface QuestionProps { readonly t: TimelineContext; readonly step: PipelineSt
 function Option({ t: { locale, actions }, step: { caseId }, question: { recommendation }, option: { id, label, tradeoffs, reversible } }: QuestionProps & { readonly option: PipelineOwnerQuestionView["options"][number] }) {
   const lo = { locale };
   return (
-    <Box background="muted" radius="md" padding="sm" gap="xs">
+    <Box {...INSET}>
       <SplitRow align="start">
         <Grow><HRow wrap><Text size="sm" weight="medium">{label}</Text>{id === recommendation ? <Chip label={m.timeline_owner_recommended({}, lo)} background="card" /> : null}</HRow></Grow>
         <NoShrink><Button variant="outline" size="xs" icon="copy" onPress={() => actions.copyAnswer(m.timeline_owner_answer({ caseId, label, id }, lo))}>{m.timeline_owner_copy({}, lo)}</Button></NoShrink>

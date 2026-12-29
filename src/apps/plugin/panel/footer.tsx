@@ -10,9 +10,9 @@ import { leaseDrawerAtom } from "./state/atoms.js";
 import { curRepo } from "./state/reads.js";
 import type { TimelineScope } from "./timeline/scope.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, Segmented, SplitRow } from "./ui/layout.js";
+import { CARD } from "./ui/surfaces.js";
 import type { HostView } from "./view/host-view.js";
 
-const CARD = { direction: "column", gap: "xs", padding: "sm", radius: "md", background: "card", border: true } as const;
 const accentIf = (isPrimary: boolean) => (isPrimary ? { v: "solid", tone: "accent" } as const : { v: "outline" } as const);
 
 export interface SaveBarView { readonly canSave: boolean; /** Why the draft cannot be saved. */ readonly reason: string | null }

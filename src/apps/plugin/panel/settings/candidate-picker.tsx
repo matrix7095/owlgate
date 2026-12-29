@@ -5,7 +5,8 @@ import { loadModels } from "../flow/settings-data.js";
 import { agentLabel } from "../format/agents.js";
 import type { CandidateDraft, RoleKey } from "../policy/draft.js";
 import type { PickerState } from "../state/atoms.js";
-import { IconTitleRow, modelIconPath, PICKER_BOX } from "../ui/cards.js";
+import { IconTitleRow, modelIconPath } from "../ui/cards.js";
+import { CARD } from "../ui/surfaces.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, Segmented, SplitRow, StatusPill } from "../ui/layout.js";
 import type { SettingsView } from "../view/settings-view.js";
 import { type CandidateInfo, chooseModel, closePicker, findModels, isSameModel, issueOf, kindBadge, modelName, patchCandidate, patchPicker, pickerAgents } from "./candidates.js";
@@ -57,7 +58,7 @@ export function CandidatePicker(props: CandidateProps) {
   const { view, role, title, index, candidate, picker } = props, { host: { locale, isLocked }, models: { models, loading }, draft } = view, lo = { locale }, place = { role: title, index: String(index + 1) }, isSearch = picker.query.trim() !== "";
   const agent = picker.agent || candidate.agent, options = findModels(models, agent, picker.query);
   return (
-    <Box {...PICKER_BOX}>
+    <Box {...CARD}>
       <HRow>
         <Grow><Input type="search" label={m.settings_cand_search_aria(place, lo)} labelHidden value={picker.query} placeholder={m.settings_cand_search_placeholder({}, lo)} disabled={isLocked} onChange={(query: string) => patchPicker({ query })} /></Grow>
         <GhostIcon icon="refresh" label={m.settings_cand_refresh_models_aria({}, lo)} tooltip={m.settings_cand_refresh_models_tip({}, lo)} disabled={loading} onPress={() => void loadModels(true)} />

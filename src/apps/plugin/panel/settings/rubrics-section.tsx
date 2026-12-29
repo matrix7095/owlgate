@@ -7,8 +7,8 @@ import { createRubric, patchRubricsView, readRubricsView } from "../flow/rubrics
 import {
   computeRubricsBudgetSummary, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsBudgetHint, formatRubricsSectionSummary, getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, isRubricNameShared, type RubricEnforcement, rubricStageLabel,
 } from "../policy/rubrics.js";
-import { draftAtom, type RubricsView } from "../state/atoms.js";
-import { PICKER_BOX } from "../ui/cards.js";
+import { checkSeedAtom, draftAtom, type RubricsView } from "../state/atoms.js";
+import { CARD, disclosure } from "../ui/surfaces.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, Segmented, SplitRow } from "../ui/layout.js";
 import { isOverridden, type SettingsView } from "../view/settings-view.js";
 import { SourceReset } from "./source-reset.js";
@@ -18,7 +18,6 @@ const isBuiltIn = ({ namespace }: RubricCatalogItemView): boolean => namespace =
 const LEVELS: Readonly<Record<RubricEnforcement, typeof m.rubrics_enforcement_off>> = { off: m.rubrics_enforcement_off, blocking: m.rubrics_enforcement_blocking, advisory: m.rubrics_enforcement_advisory };
 const ORIGINS: Readonly<Record<string, typeof m.rubrics_source_repo>> = { owlgate: m.rubrics_source_builtin, user: m.rubrics_source_global };
 const originOf = ({ namespace }: RubricCatalogItemView, locale: SupportedLocale): string => (ORIGINS[namespace] ?? m.rubrics_source_repo)({}, { locale });
-const arrow = (isOpen: boolean): string => (isOpen ? "▾" : "▸");
 function setLevel(id: string, enforcement: RubricEnforcement): void {
   const { rubrics } = read(draftAtom);
   patchDraft({ rubrics: { ...rubrics, items: { ...rubrics.items, [id]: { ...rubrics.items[id], enforcement } } } });
@@ -34,7 +33,7 @@ function RubricDetails({ view, item }: RowProps) {
   const { host: { locale, hostId, isLocked: disabled }, edited: { isGlobal }, draft, repo } = view, lo = { locale }, { id, sourcePath, stages, preview } = item, level = getEffectiveRubricEnforcement(draft.rubrics, item), canOpen = hostId === "local" && repo?.path && sourcePath;
   const levels = (["advisory", "blocking"] as const).map((value) => ({ id: value, label: LEVELS[value]({}, lo), active: level === value, disabled, onPress: () => setLevel(id, value) }));
   return (
-    <Box {...PICKER_BOX}>
+    <Box {...CARD}>
       <Stack gap="xs">
         {level === "off" ? null : <SplitRow><Text size="xs">{m.rubrics_enforcement_label({}, lo)}</Text><Segmented items={levels} /></SplitRow>}
         <SplitRow><Grow><Code>{id}</Code></Grow>{isGlobal ? null : <NoShrink><SourceReset view={view} keys={[`rubrics.items.${id}`]} /></NoShrink>}</SplitRow>
@@ -55,7 +54,7 @@ function RubricRow(props: RowProps & { readonly shared: ReadonlySet<string> }) {
     <>
       <Switch label={title} checked={level !== "off"} disabled={isLocked} onChange={(isOn: boolean) => setLevel(id, !isOn ? "off" : defaultEnforcement === "off" ? "advisory" : defaultEnforcement)} />
       <List label={`rubric:${id}`}>
-        <ListItem current={isOpen} disabled={isLocked} onPress={() => patchRubricsView({ expandedId: isOpen ? null : id })}>
+        <ListItem icon={disclosure(isOpen)} current={isOpen} disabled={isLocked} onPress={() => patchRubricsView({ expandedId: isOpen ? null : id })}>
           <SplitRow align="start">
             <Grow><Text size="xs" muted>{description}</Text></Grow>
             <NoShrink>
@@ -63,7 +62,6 @@ function RubricRow(props: RowProps & { readonly shared: ReadonlySet<string> }) {
                 {isBuiltIn(item) || isNameShared ? null : <Muted>{originOf(item, locale)}</Muted>}
                 {isOverridden(view, `rubrics.items.${id}`) ? <Text size="xs" tone="accent">{m.rubrics_override_indicator({}, lo)}</Text> : null}
                 <Text size="xs" tone={isBlocking ? "accent" : "neutral"} muted={!isBlocking}>{LEVELS[level]({}, lo)}</Text>
-                <Text size="xs" muted>{arrow(isOpen)}</Text>
               </HRow>
             </NoShrink>
           </SplitRow>
@@ -106,10 +104,10 @@ function Usage({ budget, isOpen, locale }: { readonly budget: ReturnType<typeof 
   return (
     <>
       <List label={m.rubrics_usage({}, lo)}>
-        <ListItem current={isOpen} onPress={() => patchRubricsView({ usageOpen: !isOpen })}>
+        <ListItem icon={disclosure(isOpen)} current={isOpen} onPress={() => patchRubricsView({ usageOpen: !isOpen })}>
           <SplitRow wrap>
-            <Grow>{hint ? <Text size="xs" tone={overBudget ? "warning" : "neutral"} muted={!overBudget}>{hint}</Text> : null}</Grow>
-            <NoShrink><Muted>{m.rubrics_usage({}, lo)} {arrow(isOpen)}</Muted></NoShrink>
+            <NoShrink><Muted>{m.rubrics_usage({}, lo)}</Muted></NoShrink>
+            {hint ? <Text size="xs" tone={overBudget ? "warning" : "neutral"} muted={!overBudget}>{hint}</Text> : null}
           </SplitRow>
         </ListItem>
       </List>
@@ -141,7 +139,7 @@ export function RubricsSection({ view, canAccent }: { readonly view: SettingsVie
   const tabs = ([["reviewer", "Reviewer"], ["oracle", "Oracle"], ["shared", m.rubrics_shared({}, lo)]] as const).map(([id, label]) => ({ id, label, active: group === id, onPress: () => patchRubricsView({ group: id }) }));
   return (
     <>
-      <Collapsible title={m.rubrics_title({}, lo)} description={formatRubricsSectionSummary(budget.activeCount, draft.confirmPlans, locale)} defaultOpen={false}>
+      <Collapsible title={m.rubrics_title({}, lo)} description={formatRubricsSectionSummary(budget.activeCount, draft.confirmPlans, locale)} defaultOpen={Boolean(read(checkSeedAtom)?.rubricOpen)}>
         <Stack gap="xs">
           <Segmented columns={3} items={tabs} />
           {group === "oracle" ? <ConfirmPlans view={view} isHelpOpen={shown.helpOpen} /> : <Muted>{group === "shared" ? m.rubrics_group_shared({}, lo) : m.rubrics_group_reviewer({}, lo)}</Muted>}

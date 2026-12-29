@@ -5,8 +5,8 @@ import { unsetKeys } from "../flow/save-policy.js";
 import { chooseScope, openScope } from "../flow/tabs.js";
 import { GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
 import { pendingScopeAtom } from "../state/atoms.js";
-import { RESULT_BOX } from "../ui/cards.js";
 import { Btn, Muted, Segmented, SplitRow } from "../ui/layout.js";
+import { INSET } from "../ui/surfaces.js";
 import { isOverridden, type SettingsView } from "../view/settings-view.js";
 import { CandidateEditor } from "./candidate-editor.js";
 import { DelegationSection } from "./delegation-section.js";
@@ -51,7 +51,7 @@ function ScopeQuestion({ view: { host: { locale } } }: { readonly view: Settings
   const lo = { locale }, wanted = read(pendingScopeAtom);
   if (!wanted) return null;
   return (
-    <Box {...RESULT_BOX}>
+    <Box {...INSET}>
       <Text size="xs" weight="medium">{m.settings_discard_prompt({}, lo)}</Text>
       <Row gap="xs">
         <Btn v="outline" onPress={() => set(pendingScopeAtom, null)}>{m.common_cancel({}, lo)}</Btn>

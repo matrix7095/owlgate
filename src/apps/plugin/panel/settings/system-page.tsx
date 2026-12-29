@@ -20,7 +20,7 @@ function Diagnostics({ view: { host: { hostId, snap, locale }, models, edited: {
   const warns = (isShown ? report.warnCount : 0) + models.warnings.length + Number(Boolean(snap?.hostError)) + Number(Boolean(policy?.error));
   const summary = count > 0 || warns > 0 ? m.system_diag_desc({ count: String(count), warns: warns > 0 ? m.system_diag_desc_warns({ count: String(warns) }, lo) : "" }, lo) : m.system_diag_desc_empty({}, lo);
   return (
-    <SectionCard>
+    <SectionCard fold>
     <Collapsible title={m.system_diag_title({}, lo)} description={summary}>
       <Stack gap="xs">
         <HRow>
@@ -48,7 +48,7 @@ function Environment({ view }: Props) {
   const { host, models } = view, { hostId, snap, locale } = host, lo = { locale }, isLoaded = models.hostId === hostId && models.fetchedAt !== null;
   const { fetchedAt = null, count = 0, warningCount = 0 } = isLoaded ? { fetchedAt: models.fetchedAt, count: models.models.length, warningCount: models.warnings.length } : (snap?.modelCatalog ?? {}), time = fetchedAt === null ? null : ago(fetchedAt, host);
   return (
-    <SectionCard>
+    <SectionCard fold>
     <Collapsible title={m.system_env_title({}, lo)} description={fetchedAt === null ? m.system_env_desc_default({}, lo) : m.system_env_desc_counts({ count: String(count) }, lo)}>
       <Stack gap="xs">
         <CopyPathRow label={m.system_env_global_label({}, lo)} fullPath={snap?.policy?.layers?.global ?? null} emptyText={m.system_env_global_empty({}, lo)} copyLabel={m.system_env_global_copy_aria({}, lo)} onCopy={(path) => void copyText(path, m.system_env_global_copied({}, lo))} />

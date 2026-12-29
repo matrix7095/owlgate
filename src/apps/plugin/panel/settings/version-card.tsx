@@ -57,7 +57,7 @@ function Buttons({ versions: { update, auto }, view: { snap, cli, locale, isBusy
 export function VersionCard({ view, canAccent }: { readonly view: HostView; readonly canAccent: boolean }) {
   const versions = readVersionView(view), { text, badge, update, command, needsAttention } = versions, lo = { locale: view.locale };
   return (
-    <SectionCard>
+    <SectionCard fold>
     {/* The key opens the card again when a problem comes up. The line under the title stays when it is open, so the body does not say the versions again. */}
     <Collapsible key={`version:${view.hostId}:${needsAttention ? "attn" : "ok"}`} title={m.system_version_title({}, lo)} description={badge ? `${text} · ${badge.label}` : text} defaultOpen={needsAttention || Boolean(read(checkSeedAtom)?.versionOpen)}>
       <Stack gap="xs">

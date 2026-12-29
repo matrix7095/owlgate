@@ -9,6 +9,7 @@ import { snapshotCache } from "./state/caches.js";
 import { isGlobalSaving, isSaving } from "./state/pending-writes.js";
 import { curHost, isInSettings } from "./state/reads.js";
 import { Chip, GhostIcon, Grow, HRow, NoShrink, SplitRow } from "./ui/layout.js";
+import { INSET } from "./ui/surfaces.js";
 import { type HostView, readHeaderStatus } from "./view/host-view.js";
 
 /** Never a host id: those are `local` or `env:<name>`. */
@@ -69,7 +70,7 @@ export function HostQuestion({ view: { hosts, hostId, locale, isBusy }, scopeKey
   if (!target) return null;
   const confirm = () => { if (read(pendingHostAtom) === wanted && curHost() === hostId) pinHost(target.hostId); };
   return (
-    <Box background="muted" radius="sm" padding="sm" gap="xs" direction="column">
+    <Box {...INSET}>
       <Text size="xs">{m.settings_host_discard({ host: formatLocalHostLabel(target.hostId, target.label, locale, true) }, lo)}</Text>
       <HRow wrap>
         <Button size="xs" variant="outline" onPress={() => set(pendingHostAtom, null)}>{m.common_cancel({}, lo)}</Button>

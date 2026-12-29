@@ -26,24 +26,24 @@ function IssueCount({ totals, state, findings, steps, locale }: TotalsProps) {
   if (open > 0 && resolved > 0) {
     return (
       <HRow wrap>
-        <NoShrink><Text size="xs" weight="medium">{m.timeline_totals_issues_left_sep({ count: open }, lo)}</Text></NoShrink>
-        <Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>
+        <NoShrink><Text size="sm" weight="medium">{m.timeline_totals_issues_left_sep({ count: open }, lo)}</Text></NoShrink>
+        <Text size="sm" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>
       </HRow>
     );
   }
-  if (open > 0) return <Text size="xs" weight="medium">{m.timeline_totals_issues_left({ count: open }, lo)}</Text>;
-  if (blockers > 0) return <Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>;
+  if (open > 0) return <Text size="sm" weight="medium">{m.timeline_totals_issues_left({ count: open }, lo)}</Text>;
+  if (blockers > 0) return <Text size="sm" weight="medium" tone="success">{m.timeline_totals_issues_fixed({ count: resolved }, lo)}</Text>;
   if (advisories > 0) {
     return (
       <HRow wrap>
-        <NoShrink><Text size="xs" weight="medium" tone="success">{m.timeline_totals_issues_clean({}, lo)}</Text></NoShrink>
+        <NoShrink><Text size="sm" weight="medium" tone="success">{m.timeline_totals_issues_clean({}, lo)}</Text></NoShrink>
         <Text size="xs" muted>{m.timeline_totals_issues_tips({ count: advisories }, lo)}</Text>
       </HRow>
     );
   }
-  return state === "pass" ? <Text size="xs" weight="medium" tone="success">{m.common_none({}, lo)}</Text> : <Text size="xs" weight="medium">—</Text>;
+  return state === "pass" ? <Text size="sm" weight="medium" tone="success">{m.common_none({}, lo)}</Text> : <Text size="sm" weight="medium">—</Text>;
 }
-export const Figure = ({ label, value }: { readonly label: string; readonly value: string }) => <Stack gap="none"><Text size="xs" muted>{label}</Text><Text size="xs" weight="medium">{value}</Text></Stack>;
+export const Figure = ({ label, value }: { readonly label: string; readonly value: string }) => <Stack gap="none"><Text size="xs" muted>{label}</Text><Text size="sm" weight="medium">{value}</Text></Stack>;
 export const TotalsGrid = (props: TotalsProps) => {
   const { totals: { durationMs, tokens }, locale } = props, lo = { locale };
   return (
