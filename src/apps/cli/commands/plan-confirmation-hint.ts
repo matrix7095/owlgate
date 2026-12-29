@@ -12,7 +12,12 @@ export function recordedPlanRoot(worktreePath: string, commonDir: string | undef
   const primary = basename(commonDir) === ".git" ? dirname(commonDir) : null;
   const roots = primary ? [primary, ...readRegisteredLinkedWorktreePaths(primary)] : [worktreePath];
   const [root, ...others] = roots.filter(path => normalizePathFormat(path) === worktreePath);
-  if (!root || others.length) return null;
+  if (others.length) return null;
+  if (!root) {
+    // A separate Git directory can end in .git without owning the checkout above it.
+    const separate = readLinkedGitDirs(worktreePath);
+    return separate && isSameFsPath(separate.gitDir, commonDir) ? worktreePath : null;
+  }
   if (root === primary) return root;
   const linked = readLinkedGitDirs(root);
   return linked && isSameFsPath(linked.commonDir, commonDir) ? root : null;

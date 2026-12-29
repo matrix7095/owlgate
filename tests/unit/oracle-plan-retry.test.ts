@@ -31,11 +31,12 @@ function argumentsOf(command: string): string[] {
 
 describe("plan confirmation retry", () => {
   const quoted = process.platform === "win32" ? "feature owner's ‘$plan’.md" : "feature owner's \"$plan\".md";
-  const cases: [string, string][] = [["simple.md", ""], ["simple.md", "repo"], ["feature plan.md", "owner's repo"], [quoted, "owner's repo"]];
-  if (process.platform !== "win32") cases.push(["feature plan.md", "team\\repo"]);
-  it.each(cases)("keeps %s and its project from a different cwd (root '%s')", async (file, name) => {
+  const cases: [string, string, boolean?][] = [["simple.md", ""], ["simple.md", "repo"], ["feature plan.md", "owner's repo"], [quoted, "owner's repo"]];
+  if (process.platform !== "win32") cases.push(["feature plan.md", "team\\repo"], ["feature plan.md", "separate repo", true]);
+  it.each(cases)("keeps %s and its project from a different cwd (root '%s')", async (file, name, separateGitDir) => {
     const p = project(), repo = name ? join(p.box, name) : p.root;
     if (name) copyDirectoryRecursiveSync(p.root, repo);
+    if (separateGitDir) p.git("init", "-q", "--separate-git-dir", join(p.box, ".git"), repo);
     if (name.includes("\\")) copyDirectoryRecursiveSync(p.root, join(p.box, "team", "repo"));
     const path = join(p.root, file), elsewhere = { ...p.ctx, cwd: p.box, reviewProgress: () => {} };
     writeFileSync(path, plan);
