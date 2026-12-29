@@ -1,12 +1,14 @@
 import type { OwlGatePolicy } from "../../../contracts/index.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { isUnbornHead } from "../../../adapters/git/index.js";
 import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { grantBoundedDelegationLease, returnOnlineDelegation, revokeBoundedDelegationLeases } from "../../../usecases/delegation/lease.js";
 import { delegationScope, type DelegationScope } from "../../../usecases/delegation/scope.js";
-import { DEFAULT_EMPTY_POLICY, syncAndResolveDelegation } from "../../../usecases/delegation/state.js";
-import { tryResolveRepoContext } from "../../../usecases/repo.js";
+import { DEFAULT_EMPTY_POLICY, readForwardedDelegation, syncAndResolveDelegation, type DelegationStatusView } from "../../../usecases/delegation/state.js";
+import { describeRepo, repoSlugOf, tryResolveRepoRoot } from "../../../usecases/repo.js";
+import { readLedger } from "../../../usecases/status/ledger.js";
 import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { errorOutput, okOutput, type CommandResult } from "../output.js";
@@ -24,20 +26,29 @@ const shown = (data: Record<string, unknown>, plainText: string): CommandResult 
 const HANDLERS: Readonly<Record<string, Handler>> = { status: showStatus, show: showStatus, online: goOnline, revoke, delegate };
 
 export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
-  const sub = args.positionals[1]?.trim().toLowerCase() || "status", presence = readPresence(args, ctx);
+  const sub = args.positionals[1]?.trim().toLowerCase() || "status", handler = Object.hasOwn(HANDLERS, sub) ? HANDLERS[sub] : undefined;
+  const presence = readPresence(args, ctx, handler === showStatus);
+  if ("exitCode" in presence) return presence;
   if (sub === "test-script") return testScript(presence);
-  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), handler = Object.hasOwn(HANDLERS, sub) ? HANDLERS[sub] : undefined;
+  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
     return handler ? await handler(presence, store)
       : refused("INVALID_PRESENCE", "Usage: owlgate presence [status|online|revoke|delegate [--for 8h|--until HH:MM] [--repo|--global]|test-script]", "owlgate presence status");
   } finally { store.close(); }
 }
 
-function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext): Presence {
-  const cwd = stringFlag(flags, "repo-root") ?? ctx.cwd, env = ctx.env ? { env: ctx.env } : {}, place = tryResolveRepoContext(cwd);
-  const own = loadPolicy(cwd, { ...env, repoPolicyOverride: null }), here = place.ok ? loadPolicy(place.repoRoot, env) : own;
+function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext, status: boolean): Presence | CommandResult {
+  const cwd = stringFlag(flags, "repo-root") ?? ctx.cwd, env = ctx.env ? { env: ctx.env } : {}, root = tryResolveRepoRoot(cwd);
+  const own = loadPolicy(cwd, { ...env, repoPolicyOverride: null }), here = root.ok ? loadPolicy(root.repoRoot, env) : own;
   const [policy, policyError] = here.ok ? [here.policy, null] : [DEFAULT_EMPTY_POLICY, here.error], [globalPolicy, globalPolicyError] = own.ok ? [own.policy, null] : [DEFAULT_EMPTY_POLICY, own.error];
-  return { flags, env, ...delegationScope(place.ok ? place.repoRoot : null, place.ok ? place.repo : null), policy, globalPolicy, policyError, globalPolicyError };
+  if (status && root.ok && isUnbornHead(root.repoRoot)) {
+    // A known slug without a verified key blocks even global leases and availability scripts.
+    const slug = repoSlugOf(root.repoRoot);
+    const state = readLedger(ctx, store => readForwardedDelegation(store, policy, null, slug));
+    return formatStatus({ ...state, reason: `The current branch has no commits. ${state.reason}` });
+  }
+  const place = root.ok ? describeRepo(root.repoRoot) : null;
+  return { flags, env, ...delegationScope(place?.repoRoot, place?.repo ?? null), policy, globalPolicy, policyError, globalPolicyError };
 }
 
 async function testScript({ flags, env, slug: repo, policy }: Presence): Promise<CommandResult> {
@@ -57,7 +68,11 @@ async function testScript({ flags, env, slug: repo, policy }: Presence): Promise
 }
 
 async function showStatus({ policy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
-  const state = await syncAndResolveDelegation({ store, policy, repo, slug, ...env }), { activeLease: lease } = state;
+  return formatStatus(await syncAndResolveDelegation({ store, policy, repo, slug, ...env }));
+}
+
+function formatStatus(state: DelegationStatusView): CommandResult {
+  const { activeLease: lease } = state;
   const note = lease ? ` | lease=${lease.leaseId} (expires ${lease.expiresAt})` : "";
   return shown({ ...state }, `presence=${state.presence} | route=${state.route}${note}\n${state.reason}\n`);
 }

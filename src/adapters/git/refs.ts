@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isObjectId, type RefRow } from "../../kernel/git-output.js";
 import { findGitDirs, type GitDirs } from "./checkout.js";
-import { hasGitConfigEnv, readRefs, runGit, tryRunGit } from "./run.js";
+import { hasGitConfigEnv, readRefs, runGit, runGitWithStatus, tryRunGit } from "./run.js";
 
 /** What the files of a repository say about a ref. `unknown` means that Git has to answer: another storage format, a symbolic ref or a damaged file. */
 type RefLookup = { readonly state: "found"; readonly sha: string } | { readonly state: "absent" | "unknown" };
@@ -53,6 +53,16 @@ export const resolveHeadSha = (cwd: string): string => readHead(cwd)?.sha ?? run
 export function resolveCurrentBranch(cwd: string): string {
   const head = readHead(cwd);
   return head && !head.ambiguous ? head.branch ?? "HEAD" : runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
+
+/** A valid symbolic HEAD with an absent local branch, distinct from a broken ref. */
+export function isUnbornHead(cwd: string): boolean {
+  if (readHead(cwd)) return false;
+  const ref = tryRunGit(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (ref?.startsWith("refs/heads/") && runGitWithStatus(cwd, ["show-ref", "--verify", "--quiet", ref])?.status === 1) return true;
+  // Without --verify, rev-parse can accept a file named HEAD even when the ref is broken.
+  runGit(cwd, ["rev-parse", "--verify", "HEAD"]);
+  return false;
 }
 
 export function localBranchExists(repoRoot: string, branch: string): boolean {
