@@ -1,5 +1,12 @@
 # Changelog
 
+## 6.0.2
+
+### Patch Changes
+
+- 24f2b61: Show that automatic decisions are unavailable when OwlGate cannot load the policy. After the policy is fixed, an unexpired grant works again unless the owner revoked it.
+- 74e7160: Follow `owlgate why <case_id>` from the morning report to see the delegated choice, its rationale and whether it is pending review, accepted or rolled back. The CLI also shows recorded confidence and a compensation summary when available.
+
 ## 6.0.1
 
 ### Patch Changes

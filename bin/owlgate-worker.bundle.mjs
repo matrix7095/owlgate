@@ -8114,7 +8114,14 @@ function isLeaseLive(lease, nowMs) {
 var ONLINE = { presence: "online", route: "default_online", reason: "Online; L1 decisions require human confirmation.", reasonCode: "online_default" };
 function blockedRoute({ paused, pep, policy, unresolvedScope }, lease) {
   let presence = lease && !lease.requiresRenewal ? "resting" : "online";
-  return paused ? { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: !0 } : unresolvedScope ? { presence: "online", route: "pep_blocked", reason: "Cannot verify this repository\u2019s delegation scope.", reasonCode: "pep_blocked" } : pep && !pep.allowed ? { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: !0 } : resolveDelegationConfig(policy).enabled ? null : { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: !0 };
+  return paused ? { presence, route: "paused", reason: "OwlGate dispatch is paused.", reasonCode: "paused", showLease: !0 } : unresolvedScope ? { presence: "online", route: "pep_blocked", reason: "Cannot verify this repository\u2019s delegation scope.", reasonCode: "pep_blocked" } : policy === null ? {
+    presence: "online",
+    route: "pep_blocked",
+    reasonCode: "pep_blocked",
+    showLease: !0,
+    reason: "Cannot load the policy. Check the configuration with `owlgate config show`.",
+    params: { errorCode: "POLICY_CONFIG_ERROR" }
+  } : pep && !pep.allowed ? { presence, route: "pep_blocked", reason: pep.reason ?? "PEP rejected automatic delegation.", reasonCode: pep.reasonCode ?? "pep_blocked", params: pep.reasonParams, showLease: !0 } : resolveDelegationConfig(policy).enabled ? null : { presence: "online", route: "pep_blocked", reason: "Delegation is disabled in this repository (delegation.enabled = false).", reasonCode: "disabled_in_repo", showLease: !0 };
 }
 function leaseRoute(lease) {
   if (!lease) return null;
@@ -9762,8 +9769,13 @@ var sameVersion = (a, b) => a?.caseId === b?.caseId && a?.round === b?.round && 
     DECISIONS.upsert(this.sql, record);
   }
   getDelegationDecision(caseId) {
-    let row = this.sql.get("SELECT * FROM delegation_decisions WHERE case_id = ?", caseId);
-    return row ? DECISIONS.read(row) : null;
+    try {
+      let row = this.sql.get("SELECT * FROM delegation_decisions WHERE case_id = ?", caseId);
+      return row ? DECISIONS.read(row) : null;
+    } catch (error) {
+      if (error instanceof Error && error.message === "no such table: delegation_decisions") return null;
+      throw error;
+    }
   }
   listDelegationDecisions(filter = {}) {
     return selectRecent(this.sql, "delegation_decisions", DECISIONS, [["review_status = ?", filter.reviewStatus]], { column: "created_at", since: filter.sinceIso }, filter.limit);
@@ -13768,7 +13780,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14620,7 +14632,7 @@ function readOnlineOverride(store, nowMs, repo, slug, cleansUp) {
 function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now() }, readOnly = !1) {
   let unresolvedScope = repo === null && slug !== null, lookup = readOnly ? readLease2 : syncPresenceMirror;
   return {
-    policy: policy ?? DEFAULT_EMPTY_POLICY,
+    policy,
     nowMs,
     repo: slug,
     unresolvedScope,
@@ -14643,7 +14655,7 @@ function describe2(store, { policy, nowMs, isPaused, lease, override, unresolved
     ...r.reasonCode ? { reasonCode: r.reasonCode } : {},
     ...r.reasonParams ? { reasonParams: r.reasonParams } : {},
     allowOracleDecide: r.allowOracleDecide,
-    enabled: cfg.enabled,
+    enabled: policy !== null && cfg.enabled,
     activeLease: r.activeLease,
     remainingLeaseMs: r.remainingLeaseMs,
     ...r.onlineOverrideUntil ? { onlineOverrideUntil: r.onlineOverrideUntil } : {},
