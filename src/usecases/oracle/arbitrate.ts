@@ -82,9 +82,15 @@ export async function arbitrate(desk: Desk, request: ArbitrationRequest): Promis
   const { reviewCaseId } = request;
   if (desk.ledger.isPaused()) return failed(reviewCaseId, problem(2, PAUSED));
   const store = desk.ledger.openForWork(), record = store.getCase(reviewCaseId);
-  if (!record) return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" not found.`));
+  if (!record || record.role !== "reviewer" || record.kind !== "review") return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" not found.`));
   const latest = record.branch ? store.findLatestCase({ role: "reviewer", kind: "review", repo: record.repo, branch: record.branch }) : null;
   if (latest && latest.caseId !== reviewCaseId) return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" has been superseded by "${latest.caseId}".`));
+  if (record.status !== "block" && record.status !== "pass") {
+    const next = record.status === "human"
+      ? "The owner must resolve this case. If the reviewer asked a question, answer it in the original reviewer session."
+      : "Check the review with `owlgate status` and rerun `owlgate review` if needed.";
+    return failed(reviewCaseId, problem(2, `Cannot arbitrate review case "${reviewCaseId}" in state "${record.status}". ${next}`));
+  }
   const review = new DisputedReview(desk, store, request.forge, record), obstacle = review.findObstacle();
   if (obstacle) return failed(reviewCaseId, obstacle);
   const blockers = review.openBlockers();
