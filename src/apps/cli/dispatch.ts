@@ -29,7 +29,7 @@ import { validateCliInvocation } from "./validate.js";
 
 export { CLI_COMMANDS };
 export type CliExecutionResult = CommandResult;
-export const CLI_VERSION = "5.4.17";
+export const CLI_VERSION = "5.4.18";
 
 type Handler = (args: ParsedArgs, ctx: CliRuntimeContext & { readonly cliVersion: string }) => Promise<CommandResult> | CommandResult;
 const HANDLERS: Readonly<Record<string, Handler>> = {
