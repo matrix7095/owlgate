@@ -284,7 +284,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Stack
                 Row
                   Box
-                    Text[muted] "连续拦截 3 轮后交 Oracle 仲裁，最多 6 轮；每 3 轮或 400.0K Token 轮换会话。"
+                    Text[muted] "连续被拦截达到自动仲裁轮数后交 Oracle 仲裁，到轮数上限停止；到轮换间隔或轮换 Token 数后换新会话。"
                   Button[tone="accent" variant="ghost"] "仓库覆盖 ↺"
                 Box[columns=2]
                   Box
@@ -375,10 +375,11 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Select[label="Language"]
             Box[background="card" border radius="md"]
               Row
-                Button[variant="ghost"] "Agent Setup ▾"
+                Text[weight="semibold"] "Agent Setup"
                 Row
                   Box[background="warning" border="warning" radius="full"]
                     Text[tone="warning" weight="medium"] "1/4 ready"
+                  IconButton[variant="ghost" label="Hide agents"]
                   IconButton[variant="ghost" label="Refresh Agent setup status"]
               Stack
                 Row
@@ -433,72 +434,66 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Box
                   Switch[checked label="Worktree status badge"]
                 IconButton[variant="ghost" label="Worktree status badge help"]
-            Collapsible[title="Version"]
-              Stack
-                Row
-                  Box
-                    Text[truncate] "Plugin v1.10.5 · CLI v1.10.5"
-                  Box
-                    Box[background="success" border="success" radius="full"]
-                      Text[tone="success" weight="medium"] "Up to date"
-                Row
-                  Box
-                    Row
-                      Text[weight="medium" truncate] "Auto-update CLI"
-                      IconButton[variant="ghost" label="Auto-update CLI help"]
-                  Box
-                    Switch[checked label="On"]
-                Row
-                  Button[variant="outline"] "Check updates"
-                  Button[variant="ghost"] "Reinstall CLI"
-            Collapsible[title="Diagnostics"]
-              Stack
-                Row
-                  Button[variant="outline"] "Export"
-                  Button[variant="outline"] "Copy diagnostics"
-                  IconButton[variant="ghost" label="Refresh logs"]
-                  IconButton[variant="ghost" label="Clear logs"]
-                CodeView
-            Collapsible[title="Environment"]
-              Stack
-                Row
-                  Box
-                    Text[muted] "Global policy"
-                  Box
-                    Row
-                      Box
-                        Text[muted truncate] "Unset (built-in default)"
-                Row
-                  Box
-                    Text[muted] "Repo override"
-                  Box
-                    Row
-                      Box
-                        Text[muted truncate] "No override"
-                Row
-                  Box
-                    Text[muted] "CLI path"
-                  Box
-                    Row
-                      Box
-                        Text[truncate] "~/.local/bin/owlgate"
-                      IconButton[variant="ghost" label="Copy CLI path"]
-                Separator
-                Row
-                  Box
-                    Text[muted] "Models"
-                  Box
-                    Text[muted] "—"
-                Row
-                  Box
-                    Text[muted] "Last fetched"
-                  Box
-                    Text[muted] "—"
-                Row
-                  Box
-                    Text[muted] "Warnings"
-                  Box
-                    Text[truncate] "0"
+            Box[background="card" border radius="md"]
+              Collapsible[title="Version"]
+                Stack
+                  Row
+                    Box
+                      Switch[checked label="Auto-update CLI"]
+                    IconButton[variant="ghost" label="Auto-update CLI help"]
+                  Row
+                    Button[variant="outline"] "Check updates"
+                    Button[variant="ghost"] "Reinstall CLI"
+            Box[background="card" border radius="md"]
+              Collapsible[title="Diagnostics"]
+                Stack
+                  Row
+                    Button[variant="outline"] "Export"
+                    Button[variant="outline"] "Copy diagnostics"
+                    IconButton[variant="ghost" label="Refresh logs"]
+                    IconButton[variant="ghost" label="Clear logs"]
+                  CodeView
+            Box[background="card" border radius="md"]
+              Collapsible[title="Environment"]
+                Stack
+                  Row
+                    Box
+                      Text[muted] "Global policy"
+                    Box
+                      Row
+                        Box
+                          Text[muted truncate] "Unset (built-in default)"
+                  Row
+                    Box
+                      Text[muted] "Repo override"
+                    Box
+                      Row
+                        Box
+                          Text[muted truncate] "No override"
+                  Row
+                    Box
+                      Text[muted] "CLI path"
+                    Box
+                      Row
+                        Box
+                          Text[truncate] "~/.local/bin/owlgate"
+                        IconButton[variant="ghost" label="Copy CLI path"]
+                  Separator
+                  Row
+                    Box
+                      Text[muted] "Models"
+                    Box
+                      Text[muted] "—"
+                  Row
+                    Box
+                      Text[muted] "Last fetched"
+                    Box
+                      Text[muted] "—"
+                  Row
+                    Box
+                      Text[muted] "Warnings"
+                    Box
+                      Text[truncate] "0"
   Box
     Separator
     Row

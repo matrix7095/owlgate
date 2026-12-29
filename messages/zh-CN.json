@@ -47,8 +47,6 @@
   "common_local": "本地",
   "common_local_cli": "本机 CLI",
   "common_none": "无",
-  "common_off": "已关闭",
-  "common_on": "已开启",
   "common_operation_failed": "操作失败",
   "common_paired_env": "配对主机 {envName}",
   "common_refresh": "刷新",
@@ -434,7 +432,7 @@
   "settings_loading_policy": "加载策略配置",
   "settings_loading_title": "加载设置",
   "settings_loop_arb_label": "自动仲裁（轮）",
-  "settings_loop_desc": "连续拦截 {arb} 轮后交 Oracle 仲裁，最多 {max} 轮；每 {rotRounds} 轮或 {rotTokens} Token 轮换会话。",
+  "settings_loop_desc": "连续被拦截达到自动仲裁轮数后交 Oracle 仲裁，到轮数上限停止；到轮换间隔或轮换 Token 数后换新会话。",
   "settings_loop_max_label": "轮数上限（轮）",
   "settings_loop_rot_rounds_label": "轮换间隔（轮）",
   "settings_loop_rot_tokens_label": "轮换 Token",
@@ -918,5 +916,10 @@
   "rubrics_usage_note": "超过上限时，系统会保留阻断准则，部分提醒准则可能不生效。",
   "rubrics_builtin_behavior_title": "检查改动影响",
   "rubrics_builtin_behavior_desc": "检查改动会不会影响调用方",
-  "settings_confirm_plans_help": "方案确认说明"
+  "settings_confirm_plans_help": "方案确认说明",
+  "guidance_agents_show": "展开 Agent 名单",
+  "guidance_agents_hide": "收起 Agent 名单",
+  "system_cli_auto_update_waiting": "自动更新还没有把 CLI 升到 v{version}。可以点下面的升级按钮，失败原因记在排查日志里。",
+  "settings_loop_summary_invalid": "有填写错误",
+  "settings_save_blocked_fields": "先改好上面标红的输入框才能保存"
 }

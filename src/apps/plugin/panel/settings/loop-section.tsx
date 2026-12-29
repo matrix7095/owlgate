@@ -1,8 +1,6 @@
 import { Box, Collapsible, Field, Input, Stack } from "orca";
 import { m } from "../../i18n/index.js";
 import { patchDraft } from "../flow/draft.js";
-import { formatTokensCompact } from "../format/values.js";
-import { parsePositiveInt } from "../policy/validate.js";
 import { Grow, Muted, SplitRow } from "../ui/layout.js";
 import type { SettingsView } from "../view/settings-view.js";
 import { SourceReset } from "./source-reset.js";
@@ -25,12 +23,12 @@ function LimitField({ view, limit: { key, field, label: labelOf, usual } }: { re
   );
 }
 export function LoopSection({ view }: { readonly view: SettingsView }) {
-  const { host: { locale }, draft, check: { fieldErrors } } = view, lo = { locale }, valueOf = ({ field, usual }: Limit) => draft[field] || usual, arb = valueOf(ARBITRATE), max = valueOf(MAX), tokens = parsePositiveInt(draft.rotateTokens);
+  const { host: { locale }, draft, check: { fieldErrors } } = view, lo = { locale }, valueOf = ({ field, usual }: Limit) => draft[field] || usual, arb = valueOf(ARBITRATE), max = valueOf(MAX), hasError = KEYS.some((key) => fieldErrors[key]);
   return (
-    <Collapsible title={m.settings_loop_title({}, lo)} description={m.settings_loop_summary({ arb, max }, lo)} defaultOpen={KEYS.some((key) => fieldErrors[key])}>
+    <Collapsible title={m.settings_loop_title({}, lo)} description={hasError ? m.settings_loop_summary_invalid({}, lo) : m.settings_loop_summary({ arb, max }, lo)} defaultOpen={hasError}>
       <Stack gap="xs">
         <SplitRow>
-          <Grow><Muted>{m.settings_loop_desc({ arb, max, rotRounds: valueOf(ROTATE_ROUNDS), rotTokens: tokens ? formatTokensCompact(tokens) : draft.rotateTokens }, lo)}</Muted></Grow>
+          <Grow><Muted>{m.settings_loop_desc({}, lo)}</Muted></Grow>
           <SourceReset view={view} keys={KEYS} />
         </SplitRow>
         {ROWS.map((limits, index) => <Box key={index} columns={2} gap="xs">{limits.map((limit) => <LimitField key={limit.key} view={view} limit={limit} />)}</Box>)}

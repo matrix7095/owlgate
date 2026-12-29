@@ -718,7 +718,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
 
         const badgeSwitch = mustFind(
           tree,
-          (n) => n.type === "Switch" && n.props["label"] === m.common_on({}, lo),
+          (n) => n.type === "Switch" && n.props["label"] === m.settings_badge_title({}, lo),
           "Worktree badge Switch",
         );
         h.change(badgeSwitch, false);

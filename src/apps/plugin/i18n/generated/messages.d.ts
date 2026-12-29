@@ -14,8 +14,6 @@ export declare const m: {
   readonly common_local: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_local_cli: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_none: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly common_off: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly common_on: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_operation_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_paired_env: (params: { readonly envName: string | number }, opts?: I18nOptions) => string;
   readonly common_refresh: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -184,6 +182,8 @@ export declare const m: {
   readonly guidance_action_hint_needs_trust: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_action_hint_partial: (params: { readonly id: string | number }, opts?: I18nOptions) => string;
   readonly guidance_action_hint_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_agents_hide: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly guidance_agents_show: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_badge_active_ratio: (params: { readonly active: string | number; readonly supported: string | number }, opts?: I18nOptions) => string;
   readonly guidance_badge_loading: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_badge_not_installed: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -506,11 +506,12 @@ export declare const m: {
   readonly settings_loading_policy: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loading_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_arb_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly settings_loop_desc: (params: { readonly arb: string | number; readonly max: string | number; readonly rotRounds: string | number; readonly rotTokens: string | number }, opts?: I18nOptions) => string;
+  readonly settings_loop_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_max_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_rot_rounds_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_rot_tokens_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_summary: (params: { readonly arb: string | number; readonly max: string | number }, opts?: I18nOptions) => string;
+  readonly settings_loop_summary_invalid: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_loop_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_no_models_warn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_oracle_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -531,6 +532,7 @@ export declare const m: {
   readonly settings_repo_override_reset_dirty_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_repo_override_reset_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_reviewer_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_save_blocked_fields: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_scope_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_switch_repo: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly settings_tab_policy: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -608,6 +610,7 @@ export declare const m: {
   readonly system_cli_auto_update_syncing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_tripped: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_unmanaged: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_cli_auto_update_waiting: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
   readonly system_cli_newer_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_newer_text: (params: { readonly cli: string | number; readonly plugin: string | number }, opts?: I18nOptions) => string;
   readonly system_cli_not_installed: (params?: Record<string, never>, opts?: I18nOptions) => string;

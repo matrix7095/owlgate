@@ -1,4 +1,4 @@
-import { Badge, Box, Image, Row, Stack, Text, type OrcaNode } from "orca";
+import { Badge, Box, Image, Row, Stack, Switch, Text, type OrcaNode } from "orca";
 import type { Tone } from "../format/status.js";
 import { abbreviateHomePath } from "../format/values.js";
 import { GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow } from "./layout.js";
@@ -17,11 +17,27 @@ export const SysRow = ({ label, right }: { readonly label: string; readonly righ
     <Grow>{typeof right === "string" ? <Text size="xs" truncate>{right}</Text> : right}</Grow>
   </Row>
 );
+/** One block of the settings. Every block of a page has the same frame. */
+export const SectionCard = ({ children }: { readonly children?: OrcaNode }) => <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>{children}</Box>;
 export const SysCard = ({ title, right, children }: { readonly title: string; readonly right?: OrcaNode; readonly children?: OrcaNode }) => (
-  <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
+  <SectionCard>
     <SplitRow><Text size="sm" weight="semibold">{title}</Text>{right ? <NoShrink>{right}</NoShrink> : null}</SplitRow>
     {children}
-  </Box>
+  </SectionCard>
+);
+interface SwitchRowProps {
+  /** The name of the setting. The switch tells by itself whether it is on. */ readonly label: string; readonly checked: boolean; readonly disabled?: boolean; readonly onChange: (isOn: boolean) => void;
+  /** What the setting does: on the info button, and below the row when the owner opens it. */ readonly info?: { readonly label: string; readonly about: string; readonly isOpen: boolean; readonly onToggle: () => void };
+}
+/** A setting that is on or off: its name on the left, the switch on the right, then the info button. */
+export const SwitchRow = ({ label, checked, disabled, onChange, info }: SwitchRowProps) => (
+  <>
+    <HRow>
+      <Grow><Switch label={label} checked={checked} {...(disabled !== undefined ? { disabled } : {})} onChange={onChange} /></Grow>
+      {info ? <GhostIcon icon="info" label={info.label} tooltip={info.about} onPress={info.onToggle} /> : null}
+    </HRow>
+    {info?.isOpen ? <Muted>{info.about}</Muted> : null}
+  </>
 );
 
 interface IconTitleRowProps {

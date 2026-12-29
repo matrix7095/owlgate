@@ -47,8 +47,6 @@
   "common_local": "Local",
   "common_local_cli": "Local CLI",
   "common_none": "None",
-  "common_off": "Off",
-  "common_on": "On",
   "common_operation_failed": "Operation failed",
   "common_paired_env": "Paired host {envName}",
   "common_refresh": "Refresh",
@@ -434,7 +432,7 @@
   "settings_loading_policy": "Loading policy",
   "settings_loading_title": "Loading settings",
   "settings_loop_arb_label": "Auto-arbitrate (rounds)",
-  "settings_loop_desc": "Arbitrate via Oracle after {arb} consecutive blocks (max {max} rounds); rotate session every {rotRounds} rounds or {rotTokens} tokens.",
+  "settings_loop_desc": "After the arbitration rounds of consecutive blocks, Oracle decides; the review stops at the max rounds. The session rotates at the round interval or the token count.",
   "settings_loop_max_label": "Max rounds",
   "settings_loop_rot_rounds_label": "Rotate every (rounds)",
   "settings_loop_rot_tokens_label": "Rotate after (tokens)",
@@ -918,5 +916,10 @@
   "rubrics_usage_note": "Over the limit, advisory rubrics may be skipped. Blocking rubrics stay active.",
   "rubrics_builtin_behavior_title": "Check affected callers",
   "rubrics_builtin_behavior_desc": "Check how changes affect direct callers",
-  "settings_confirm_plans_help": "About plan confirmation"
+  "settings_confirm_plans_help": "About plan confirmation",
+  "guidance_agents_show": "Show agents",
+  "guidance_agents_hide": "Hide agents",
+  "system_cli_auto_update_waiting": "Auto-update has not brought this CLI to v{version} yet. Use the upgrade button below; any failure is in the troubleshooting log.",
+  "settings_loop_summary_invalid": "Has a value to fix",
+  "settings_save_blocked_fields": "Fix the marked fields above to save"
 }
