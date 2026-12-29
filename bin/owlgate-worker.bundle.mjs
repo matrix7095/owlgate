@@ -7015,7 +7015,7 @@ function collector(limit) {
 }
 function runAsync(file, args, options) {
   let { timeoutMs, cwd, env, input, signal, maxOutputBytes = MAX_OUTPUT_BYTES, killGraceMs = KILL_GRACE_MS } = options;
-  return new Promise((resolve15) => {
+  return new Promise((resolve16) => {
     let out = collector(maxOutputBytes), err = collector(maxOutputBytes), timedOut = !1, overflowed = !1, isStopping = !1, killTimer, child2 = spawn(file, [...args], { cwd, env, signal, windowsHide: !0, stdio: ["pipe", "pipe", "pipe"] }), dropOutput = () => {
       child2.stdout.destroy(), child2.stderr.destroy();
     }, stop = () => {
@@ -7024,7 +7024,7 @@ function runAsync(file, args, options) {
     }, deadline = setTimeout(() => {
       timedOut = !0, stop();
     }, timeoutMs), finish = (outcome) => {
-      clearTimeout(deadline), resolve15(outcome);
+      clearTimeout(deadline), resolve16(outcome);
     }, receive = (into) => (chunk) => {
       overflowed || into.take(chunk) || (overflowed = !0, stop());
     };
@@ -7560,14 +7560,14 @@ async function ask(channel, { root }, budgetMs, mayGoOn) {
   } catch (err) {
     let remainingMs = budgetMs - (Date.now() - startedMs), code = err.code ?? "";
     if (!mayGoOn() || remainingMs < MIN_RECONNECT_BUDGET_MS || !["ECONNREFUSED", "ECONNRESET", "EPIPE"].includes(code)) throw err;
-    return channel.agent.destroy(), await new Promise((resolve15) => {
-      setTimeout(resolve15, RECONNECT_MS);
+    return channel.agent.destroy(), await new Promise((resolve16) => {
+      setTimeout(resolve16, RECONNECT_MS);
     }), mayGoOn() ? query(channel, root, remainingMs - RECONNECT_MS) : null;
   }
 }
 function query({ base: last, agent, port }, root, budgetMs) {
   let base = last?.root === root ? last : void 0;
-  return new Promise((resolve15, reject) => {
+  return new Promise((resolve16, reject) => {
     let req = request2({
       agent,
       hostname: LOOPBACK,
@@ -7576,7 +7576,7 @@ function query({ base: last, agent, port }, root, budgetMs) {
       headers: base ? { [HAVE]: base.have, "if-none-match": base.etag } : {},
       signal: AbortSignal.timeout(budgetMs)
     }, (res) => {
-      readAnswer(res, base).then(resolve15, reject);
+      readAnswer(res, base).then(resolve16, reject);
     }), handshake = setTimeout(() => req.destroy(new ForwardError("handshake")), HANDSHAKE_MS), isConnected = () => clearTimeout(handshake);
     req.once("socket", (socket) => req.reusedSocket ? isConnected() : socket.once("secureConnect", isConnected)), req.once("close", isConnected), req.on("error", reject), req.end();
   });
@@ -8444,15 +8444,14 @@ function resolvePrimaryRepoRoot(repoRoot) {
 var NO_ROOTS = { linkedPrimary: null, effectivePrimary: null };
 function inspectCheckoutRoots(checkoutPath) {
   try {
-    let trimmed3 = checkoutPath.trim();
-    if (!trimmed3 || process.platform === "darwin" && /^\/home(?:\/|$)/.test(trimmed3)) return NO_ROOTS;
-    let dotGit = join6(trimmed3, ".git"), st = statSync3(dotGit, { throwIfNoEntry: !1 });
+    if (!checkoutPath.trim() || process.platform === "darwin" && /^\/home(?:\/|$)/.test(checkoutPath)) return NO_ROOTS;
+    let dotGit = join6(checkoutPath, ".git"), st = statSync3(dotGit, { throwIfNoEntry: !1 });
     if (st?.isFile()) {
-      let prim = resolvePrimaryRepoRoot(trimmed3);
+      let prim = resolvePrimaryRepoRoot(checkoutPath);
       return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
     }
-    if (st?.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed3))
-      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed3) };
+    if (st?.isDirectory() && isNonBarePrimaryGitDir(dotGit, checkoutPath))
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(checkoutPath) };
   } catch {
   }
   return NO_ROOTS;
@@ -11517,8 +11516,8 @@ import { setMaxListeners } from "node:events";
 
 // src/apps/plugin/hosts/wait.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var sleep = (ms, { unref = !1 } = {}) => new Promise((resolve15) => {
-  let timer = setTimeout(resolve15, ms);
+var sleep = (ms, { unref = !1 } = {}) => new Promise((resolve16) => {
+  let timer = setTimeout(resolve16, ms);
   unref && timer.unref();
 });
 async function withCallTimeout(work, timeoutMs, label) {
@@ -11663,8 +11662,8 @@ var CommandQueue = class {
     return this.running;
   }
   add(work, priority) {
-    return new Promise((resolve15, reject) => {
-      this.waiting[priority].push(() => Promise.resolve().then(work).then(resolve15, reject)), this.next();
+    return new Promise((resolve16, reject) => {
+      this.waiting[priority].push(() => Promise.resolve().then(work).then(resolve16, reject)), this.next();
     });
   }
   next() {
@@ -13848,7 +13847,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14749,17 +14748,16 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 // src/adapters/fs/project-path.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { realpathSync as realpathSync4 } from "node:fs";
-import { basename as basename3, dirname as dirname10, join as join18 } from "node:path";
+import { basename as basename3, dirname as dirname10, join as join18, resolve as resolve8 } from "node:path";
 var KEYS = new BoundedMap(2048), MAX_MISSING_PARENTS = 8;
-function canonicalProjectPathKey(raw) {
-  let path = typeof raw == "string" ? raw.trim() : "";
-  if (!path) return "";
+function canonicalProjectPathKey(path) {
+  if (!path?.trim()) return "";
   let known2 = KEYS.get(path);
   if (known2 !== void 0) return known2;
-  let key = normalizeWorktreePathKey(resolveLinks(path));
+  let resolved = resolveLinks(path), key = process.platform === "win32" || isWindowsPath(resolved) ? normalizeWorktreePathKey(resolved) : resolve8(resolved);
   return KEYS.set(path, key), key;
 }
-var cannotLookUp = (path) => process.platform === "darwin" ? path === "/home" || path.startsWith("/home/") || isWindowsPath(path) : process.platform !== "win32" && isWindowsPath(path), isWindowsPath = (path) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+var cannotLookUp = (path) => process.platform === "darwin" ? path === "/home" || path.startsWith("/home/") || isWindowsPath(path) : process.platform !== "win32" && isWindowsPath(path), isWindowsPath = (path) => /^(?:[A-Za-z]:[\\/]|\\\\|\/\/[^/])/.test(path);
 function resolveLinks(path) {
   if (cannotLookUp(path)) return path;
   let parent = path, missing = [];
@@ -15463,7 +15461,7 @@ import { join as join24 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml5 = __toESM(require_dist(), 1);
 import { existsSync as existsSync18, readFileSync as readFileSync17, realpathSync as realpathSync6 } from "node:fs";
-import { basename as basename4, dirname as dirname14, join as join23, resolve as resolve10 } from "node:path";
+import { basename as basename4, dirname as dirname14, join as join23, resolve as resolve11 } from "node:path";
 
 // src/kernel/policy-edit.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -15599,13 +15597,13 @@ function promoteFields(repoLayer, globalLayer, keys) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync3, copyFileSync, existsSync as existsSync15, mkdirSync as mkdirSync6, readFileSync as readFileSync14, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync10, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname13, resolve as resolve9 } from "node:path";
+import { dirname as dirname13, resolve as resolve10 } from "node:path";
 
 // src/adapters/fs/file-lock.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { closeSync, mkdirSync as mkdirSync5, openSync, readFileSync as readFileSync13, rmSync as rmSync2, statSync as statSync9, writeSync } from "node:fs";
-import { dirname as dirname12, resolve as resolve8 } from "node:path";
+import { dirname as dirname12, resolve as resolve9 } from "node:path";
 var HELD_POLICY_LOCKS = /* @__PURE__ */ new Set(), LOCK_STALE_MS = 3e4, LOCK_MAX_ATTEMPTS = 25, LOCK_RETRY_WAIT_MS = 20, SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4)), errMsg = (err) => err instanceof Error ? err.message : String(err), sleepSyncMs = (ms) => {
   try {
     Atomics.wait(SLEEP_BUF, 0, 0, ms);
@@ -15634,7 +15632,7 @@ var stampLock = (fd, text4) => {
   writeSync(fd, text4);
 };
 function withPolicyFileLocks(targetPaths, onTargetDirReady, fn, stamp = stampLock) {
-  let uniqueSorted = [...new Set(targetPaths.map((p) => resolve8(p)))].sort(), acquired = [];
+  let uniqueSorted = [...new Set(targetPaths.map((p) => resolve9(p)))].sort(), acquired = [];
   try {
     for (let target of uniqueSorted) {
       let lockPath = `${target}.lock`;
@@ -15705,7 +15703,7 @@ var tryChmod = (p, mode) => {
 };
 function ensureRepoBackupExcluded(repoRoot) {
   try {
-    let excludePath = resolve9(repoRoot, runGit(repoRoot, ["rev-parse", "--git-path", "info/exclude"]));
+    let excludePath = resolve10(repoRoot, runGit(repoRoot, ["rev-parse", "--git-path", "info/exclude"]));
     mkdirSync6(dirname13(excludePath), { recursive: !0 });
     let existing = existsSync15(excludePath) ? readFileSync14(excludePath, "utf8") : "", lines2 = new Set(existing.split(/\r?\n/).map((l) => l.trim())), missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines2.has(p));
     missing.length > 0 && writeFileSync4(excludePath, `${existing && !existing.endsWith(`
@@ -16004,7 +16002,7 @@ var isDelegationRelaxationOnlyError = (issues) => issues.length > 0 && issues.ev
 // src/adapters/fs/policy-writer.ts
 var fail = (code, error) => ({ ok: !1, code, error });
 function canonicalPath(filePath, platform = process.platform) {
-  let existing = resolve10(filePath), missing = [];
+  let existing = resolve11(filePath), missing = [];
   for (; !existsSync18(existing) && dirname14(existing) !== existing; )
     missing.unshift(basename4(existing)), existing = dirname14(existing);
   try {
@@ -16066,7 +16064,7 @@ function commitLayer(target, { overlay, yaml }) {
 }
 function withLocks(targets, run2) {
   let repo = targets.find((t) => t.repoRoot), locked = withPolicyFileLocks(targets.map((t) => t.path), repo ? (path) => {
-    path === resolve10(repo.path) && ensureRepoBackupExcluded(repo.repoRoot);
+    path === resolve11(repo.path) && ensureRepoBackupExcluded(repo.repoRoot);
   } : void 0, run2);
   return locked.ok ? locked.value : locked;
 }
@@ -16310,7 +16308,7 @@ function parseCodexUsageTokens(filePath, size) {
 // src/adapters/fs/transcript-files.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import fs from "node:fs";
-import { basename as basename5, join as join25, resolve as resolve11 } from "node:path";
+import { basename as basename5, join as join25, resolve as resolve12 } from "node:path";
 var LIST_TTL_MS = 2e3, HEAD_BYTES = 16384, HEADERS = new StatCache(2048), LISTS = new BoundedMap(128);
 function loadTranscript({ id, headBytes, parse }, path) {
   try {
@@ -16354,13 +16352,13 @@ var listJsonl = (format, dir, scan2) => listFolder(format, dir, scan2, (name) =>
   return Number.isFinite(startMs) ? { path, startMs, mtimeMs, ...optional(sessionId, cwdNorm), ...needsCwd ? { needsCwd } : {} } : null;
 } }), PI = pi(!1), PI_SHARED = pi(!0), ANTIGRAVITY_LOG = [".system_generated", "logs", "transcript.jsonl"], ANTIGRAVITY = { id: "antigravity", headBytes: 512, parse: (path, { birthtimeMs, mtimeMs }, head) => {
   let created = timeIn(head, "created_at") ?? Number.NaN;
-  return { path, startMs: Number.isFinite(created) ? created : birthtimeMs > 0 ? birthtimeMs : mtimeMs, mtimeMs, sessionId: basename5(resolve11(path, "../../..")) };
+  return { path, startMs: Number.isFinite(created) ? created : birthtimeMs > 0 ? birthtimeMs : mtimeMs, mtimeMs, sessionId: basename5(resolve12(path, "../../..")) };
 } }, listClaude = ({ homeDir }, worktreePath, scan2) => listJsonl(CLAUDE, join25(homeDir, ".claude", "projects", worktreePath.replace(/[^a-zA-Z0-9-]/g, "-")), scan2), listCodex = ({ homeDir }, aroundMs, scan2) => [0, -864e5, 864e5].flatMap((shift) => {
   let day = new Date(aroundMs + shift), pad = (n) => String(n).padStart(2, "0");
   return listJsonl(CODEX, join25(homeDir, ".codex", "sessions", `${day.getFullYear()}/${pad(day.getMonth() + 1)}/${pad(day.getDate())}`), scan2);
 });
 function listPi({ homeDir, env }, worktreePath, scan2) {
-  let isAbsolutePath = /^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/"), root = isAbsolutePath ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve11(worktreePath), folder = join25("sessions", `--${root.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`), dirFrom = (name) => env[name]?.trim() ? expandLeadingTilde(env[name], homeDir) : null, agentDir = dirFrom("PI_CODING_AGENT_DIR"), shared = dirFrom("PI_CODING_AGENT_SESSION_DIR"), own = [...agentDir ? [join25(agentDir, folder)] : [], join25(homeDir, ".pi", "agent", folder)], listed = [.../* @__PURE__ */ new Set([...shared ? [shared] : [], ...own])].flatMap((dir) => listJsonl(own.includes(dir) ? PI : PI_SHARED, dir, scan2)), seen = /* @__PURE__ */ new Set();
+  let isAbsolutePath = /^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/"), root = isAbsolutePath ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve12(worktreePath), folder = join25("sessions", `--${root.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`), dirFrom = (name) => env[name]?.trim() ? expandLeadingTilde(env[name], homeDir) : null, agentDir = dirFrom("PI_CODING_AGENT_DIR"), shared = dirFrom("PI_CODING_AGENT_SESSION_DIR"), own = [...agentDir ? [join25(agentDir, folder)] : [], join25(homeDir, ".pi", "agent", folder)], listed = [.../* @__PURE__ */ new Set([...shared ? [shared] : [], ...own])].flatMap((dir) => listJsonl(own.includes(dir) ? PI : PI_SHARED, dir, scan2)), seen = /* @__PURE__ */ new Set();
   return listed.filter(({ path }) => !seen.has(path) && seen.add(path));
 }
 var antigravityRoot = ({ homeDir }) => join25(homeDir, ".gemini", "antigravity-cli", "brain"), hasAntigravitySession = (home, sessionId) => fs.existsSync(join25(antigravityRoot(home), sessionId, ...ANTIGRAVITY_LOG)), listAntigravity = (home, scan2) => listFolder(ANTIGRAVITY, antigravityRoot(home), scan2, (name) => name.startsWith(".") ? null : join25(antigravityRoot(home), name, ...ANTIGRAVITY_LOG)).toSorted((a, b) => b.startMs - a.startMs);
@@ -18838,7 +18836,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes5 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync24, mkdirSync as mkdirSync8, readdirSync as readdirSync5, readFileSync as readFileSync21, realpathSync as realpathSync11, renameSync as renameSync3, statSync as statSync15, unlinkSync, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir12 } from "node:os";
-import { dirname as dirname19, join as join33, resolve as resolve13 } from "node:path";
+import { dirname as dirname19, join as join33, resolve as resolve14 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18930,9 +18928,9 @@ async function openCodexAppServerSession(opts) {
     let error = message.error;
     error ? request3.reject(new Error(String(error.message ?? "codex app-server returned an error"))) : request3.resolve(message.result);
   }, lines2 = openLineSession(opts.codexPath, ["app-server"], { cwd: opts.codexHome, env: { ...opts.env, CODEX_HOME: opts.codexHome }, timeoutMs: opts.timeoutMs }, { line: receive, end }), session = {
-    request: (method, params) => ended ? Promise.reject(ended) : new Promise((resolve15, reject) => {
+    request: (method, params) => ended ? Promise.reject(ended) : new Promise((resolve16, reject) => {
       let id = ++nextId;
-      waiting.set(id, { resolve: resolve15, reject }), lines2.send(JSON.stringify({ id, method, params }));
+      waiting.set(id, { resolve: resolve16, reject }), lines2.send(JSON.stringify({ id, method, params }));
     }),
     close: lines2.close
   };
@@ -18952,7 +18950,7 @@ import { dirname as dirname16, join as join30 } from "node:path";
 // src/adapters/fs/trusted-executables.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync23, realpathSync as realpathSync9, statSync as statSync14 } from "node:fs";
-import { delimiter, dirname as dirname15, isAbsolute as isAbsolute2, join as join29, resolve as resolve12 } from "node:path";
+import { delimiter, dirname as dirname15, isAbsolute as isAbsolute2, join as join29, resolve as resolve13 } from "node:path";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], realPathOf = (path) => {
   try {
     return realpathSync9(path);
@@ -18977,11 +18975,11 @@ function realExecutable(path) {
   }
 }
 function defaultTrustedGitRoots(homeDir, extraRoots = []) {
-  let roots = [...HOMEBREW_GIT_ROOTS, join29(homeDir, ".nvm"), join29(homeDir, ".asdf"), join29(homeDir, ".linuxbrew", "Homebrew"), ...extraRoots].filter((r) => r && isAbsolute2(r)).map((r) => resolve12(r));
+  let roots = [...HOMEBREW_GIT_ROOTS, join29(homeDir, ".nvm"), join29(homeDir, ".asdf"), join29(homeDir, ".linuxbrew", "Homebrew"), ...extraRoots].filter((r) => r && isAbsolute2(r)).map((r) => resolve13(r));
   return new Set(roots.flatMap((root) => [root, realPathOf(root) ?? root]));
 }
 function findUntrustedGitRoot(start, trusted) {
-  for (let dir = resolve12(start), parent = dirname15(dir); ; dir = parent, parent = dirname15(dir)) {
+  for (let dir = resolve13(start), parent = dirname15(dir); ; dir = parent, parent = dirname15(dir)) {
     if (existsSync23(join29(dir, ".git")) && !trusted?.has(dir) && !trusted?.has(realPathOf(dir) ?? dir)) return dir;
     if (parent === dir) return null;
   }
@@ -19708,7 +19706,7 @@ function resolveOrcaUserDataDir(opts) {
 function dedupePaths(paths) {
   let seen = /* @__PURE__ */ new Set(), out = [];
   for (let p of paths) {
-    let key = resolve13(p);
+    let key = resolve14(p);
     try {
       existsSync24(p) && (key = realpathSync11(p));
     } catch {
@@ -19739,7 +19737,7 @@ function discoverClaudeSettingsPaths(opts) {
   return dedupePaths(candidates);
 }
 function discoverCodexHookLocations(opts) {
-  let codexHome = resolve13(resolveEnv(opts).CODEX_HOME?.trim() || join33(resolveHome(opts), ".codex"));
+  let codexHome = resolve14(resolveEnv(opts).CODEX_HOME?.trim() || join33(resolveHome(opts), ".codex"));
   return { hooksJsonPath: join33(codexHome, "hooks.json"), configTomlPath: join33(codexHome, "config.toml"), present: existsSync24(codexHome) || !!opts?.agentInstalled };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
@@ -22060,7 +22058,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync32 } from "node:fs";
 import { homedir as homedir14 } from "node:os";
-import { basename as basename8, dirname as dirname21, isAbsolute as isAbsolute3, resolve as resolve14 } from "node:path";
+import { basename as basename8, dirname as dirname21, isAbsolute as isAbsolute3, resolve as resolve15 } from "node:path";
 
 // src/kernel/hook-match.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -23106,7 +23104,7 @@ var envOf = ({ env }) => env ? { env } : {};
 // src/apps/plugin/hook.ts
 var FORCE_PUSH_DENY = "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
 function targetFolder(dirs, cwd) {
-  let paths = [...cwd ? [cwd] : [], ...dirs.map((dir) => expandLeadingTilde(dir, homedir14()))], target = paths.some((path) => isAbsolute3(path)) ? resolve14(...paths) : null;
+  let paths = [...cwd ? [cwd] : [], ...dirs.map((dir) => expandLeadingTilde(dir, homedir14()))], target = paths.some((path) => isAbsolute3(path)) ? resolve15(...paths) : null;
   return !target || !existsSync32(target) ? null : basename8(target) === ".git" ? dirname21(target) : target;
 }
 function pushedCheckout(dirs, cwd) {
