@@ -99,7 +99,7 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult> {
-    return workerStartResult(await this.run(buildWorkerStartArgs(req), { cwd: req.cwd, timeoutMs: req.timeoutMs ?? START_TIMEOUT_MS }));
+    return workerStartResult(await this.run(buildWorkerStartArgs(req), { cwd: req.cwd, timeoutMs: req.timeoutMs ?? START_TIMEOUT_MS }), req);
   }
 
   async workerSucceeded(dispatchId: string): Promise<boolean> {

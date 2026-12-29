@@ -5,7 +5,7 @@ import { deriveRetryRequestUUID, OrcaCliPort } from "../../adapters/orca-cli/ind
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle } from "../../kernel/orca-handle.js";
 import type { ModelPick } from "../../kernel/policy.js";
-import type { OrcaPort } from "../../ports/orca.js";
+import type { OrcaPort, OrcaWorkerStartRequest } from "../../ports/orca.js";
 import type { RoundRecord } from "../../ports/store.js";
 import { makeRoundRecord } from "../records.js";
 import { drainOwnedRunInbox, watchCompletion } from "./mail.js";
@@ -29,6 +29,7 @@ export interface WorkerJob<T> {
   readonly identity: RoundIdentity; readonly retrySeed: string; readonly from: string | undefined;
   readonly checkTamper: boolean; readonly timeoutMinutes: number; readonly deadlineMs: number; readonly pollIntervalMs: number;
   readonly label: string; readonly title?: string; readonly keepOpen: boolean;
+  readonly correctByDispatch?: boolean;
   /** An earlier session that this round continues. */
   readonly resume?: { readonly terminal: string | null; readonly runId?: string | undefined; readonly sessionId?: string | null };
   readonly recovery?: ReviewRecovery; readonly timing?: ReviewTiming; readonly progress?: (line: string) => void;
@@ -51,8 +52,9 @@ export type WorkerSessionResult<T> = Answered<T> | Unstarted | Stopped;
 
 /** The session as it goes on over retries. */
 interface Thread { terminal: string | null; runId: string | undefined; sessionId: string | null; worktreePath: string | null; readonly owned: string[] }
-interface Attempt { readonly base: SessionBase; readonly rendered: string }
-type Retry = { readonly retry: readonly string[] | undefined };
+interface Attempt { readonly base: SessionBase; readonly rendered: string; readonly answerPath: string; readonly correction: boolean }
+type AttemptInput = Pick<OrcaWorkerStartRequest, "followUpOf"> & { readonly errors?: readonly string[] };
+type Retry = { readonly retry: AttemptInput };
 
 const left = (job: WorkerJob<unknown>): number => job.deadlineMs - Date.now();
 const conclusionPath = (job: WorkerJob<unknown>): string => join(job.roundDir, "conclusion.json");
@@ -65,20 +67,20 @@ export async function runWorker<T>(job: WorkerJob<T>): Promise<WorkerSessionResu
   const recovered = await recover(job);
   if (recovered) return recovered;
   const thread: Thread = { terminal: job.resume?.terminal ?? null, runId: job.resume?.runId, sessionId: job.resume?.sessionId ?? null, worktreePath: null, owned: [] };
-  let errors: readonly string[] | undefined, last: SessionBase | undefined;
+  let next: AttemptInput = {}, last: SessionBase | undefined;
   for (let retries = 0; ; retries += 1) {
-    const refused = refuseAttempt(job, last, errors);
+    const refused = refuseAttempt(job, last, next.errors);
     if (refused) return refused;
-    const started = await start(job, thread, retries, errors);
+    const started = await start(job, thread, retries, next);
     if ("ok" in started) return started;
     const poll = await wait(job, thread, started, retries);
     if (!poll) return { ok: false, kind: "timeout", ...started.base };
     // Before anything slow: Orca reminds the caller of this mail about two seconds after it arrived (ADR 0013).
     if (poll.kind === "settled") await drain(job, thread);
     last = identifySession(job, thread, started.base);
-    const result = await judge(job, thread, last, poll, retries);
+    const result = await judge(job, thread, { ...started, base: last }, poll, retries);
     if (!("retry" in result)) return result;
-    errors = result.retry ?? errors;
+    next = result.retry;
   }
 }
 
@@ -103,24 +105,37 @@ function refuseAttempt(job: WorkerJob<unknown>, last: SessionBase | undefined, e
   return errors ? { ok: false, kind: "invalid", errors: [...errors, PAUSED], ...last } : { ok: false, kind: "worker_failed", failure: "failed", ...last };
 }
 
-async function start(job: WorkerJob<unknown>, t: Thread, retries: number, errors: readonly string[] | undefined): Promise<Attempt | Unstarted> {
-  const { agent, model, effort } = job.identity.pick, specPath = join(job.roundDir, "spec.md");
-  rmSync(conclusionPath(job), { force: true });
-  const rendered = job.render(conclusionPath(job), errors);
+function prepareAttempt(job: WorkerJob<unknown>, t: Thread, retries: number, { errors, followUpOf }: AttemptInput) {
+  const { agent, model, effort } = job.identity.pick;
+  const retryRequestId = deriveRetryRequestUUID(retries ? `${job.retrySeed}:retry${retries}` : job.retrySeed);
+  // A late write by the original reviewer must never stand in for the corrected answer.
+  const dir = followUpOf ? join(job.roundDir, `correction-${retryRequestId}`) : job.roundDir;
+  const specPath = join(dir, "spec.md"), answerPath = join(dir, "conclusion.json");
+  if (followUpOf) mkdirSync(dir);
+  else rmSync(answerPath, { force: true });
+  const rendered = job.render(answerPath, errors);
   writeFileSync(specPath, rendered, "utf8");
-  job.progress?.(errors ? "Retrying an invalid response in the same round" : `Starting ${job.label}`);
-  job.timing?.enter("start");
-  const res = await job.orca.workerStart({
+  const request: OrcaWorkerStartRequest = {
     specPath, agent, ...(t.terminal ? { terminal: t.terminal } : { worktree: "current", model, effort }),
+    ...(followUpOf ? { followUpOf, model, effort } : {}),
     ...(job.title ? { taskTitle: job.title } : {}), ...(t.runId ? { runId: t.runId } : {}), ...(job.from ? { fromTerminal: job.from } : {}),
-    retryRequestId: deriveRetryRequestUUID(retries ? `${job.retrySeed}:retry${retries}` : job.retrySeed), keepOpen: job.keepOpen, cwd: job.repoRoot,
-  });
+    retryRequestId, keepOpen: job.keepOpen, cwd: job.repoRoot,
+  };
+  return { request, rendered, answerPath };
+}
+
+async function start(job: WorkerJob<unknown>, t: Thread, retries: number, input: AttemptInput): Promise<Attempt | Unstarted> {
+  const { request, rendered, answerPath } = prepareAttempt(job, t, retries, input);
+  job.progress?.(input.errors ? "Retrying an invalid response in the same round" : `Starting ${job.label}`);
+  job.timing?.enter("start");
+  const res = await job.orca.workerStart(request);
   if (!(res.status === "ready" || res.status === "starting" || res.recoverableStartUnknown) || !res.dispatchId || !res.terminal) {
     if (res.status === "starting" && res.dispatchId) await job.orca.workerStop?.({ dispatchId: res.dispatchId }).catch(() => {});
     if (t.owned.length > 0) await drain(job, t);
     job.store.closeRound(job.identity, " [retry dispatch failed]");
     return { ok: false, kind: "dispatch_failed", errorMessage: res.errorMessage, notes: res.notes };
   }
+  if (input.followUpOf && t.terminal !== res.terminal) t.sessionId = t.worktreePath = null;
   t.terminal = res.terminal;
   t.runId = res.runId ?? t.runId;
   if (!t.owned.includes(res.dispatchId)) t.owned.push(res.dispatchId);
@@ -134,7 +149,8 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, errors
     ...job.identity, ...job.identity.pick, orcaRunId: t.runId ?? null, orcaTaskId: res.taskId ?? null, orcaDispatchId: res.dispatchId, terminalHandle: res.terminal, sessionId: t.sessionId,
   });
   job.store.upsertRound(roundRecord);
-  return { rendered, base: { terminalHandle: res.terminal, roundRecord, dispatchId: res.dispatchId, ownedDispatchIds: [...t.owned], runId: t.runId } };
+  const base = { terminalHandle: res.terminal, roundRecord, dispatchId: res.dispatchId, ownedDispatchIds: [...t.owned], runId: t.runId };
+  return { rendered, answerPath, correction: Boolean(input.followUpOf), base };
 }
 
 async function nameAndInspect(job: WorkerJob<unknown>, t: Thread, terminal: string): Promise<void> {
@@ -178,16 +194,17 @@ function identifySession(job: WorkerJob<unknown>, t: Thread, base: SessionBase):
   return { ...base, roundRecord: { ...roundRecord, sessionId: t.sessionId } };
 }
 
-async function judge<T>(job: WorkerJob<T>, t: Thread, base: SessionBase, poll: PollWorkerOutcome, retries: number): Promise<Answered<T> | Stopped | Retry> {
+async function judge<T>(job: WorkerJob<T>, t: Thread, { base, answerPath, correction }: Attempt, poll: PollWorkerOutcome, retries: number): Promise<Answered<T> | Stopped | Retry> {
   const { headSha } = base.roundRecord;
   if (job.checkTamper && headSha && (poll.kind === "tampered" || isWorktreeTampered(job.repoRoot, headSha))) return { ok: false, kind: "tampered", ...base };
   if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
   if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
   const failure = poll.read && workerFailure(poll.read);
-  if (failure) return !retries && await releaseUnanswered(job, t, base, poll) ? { retry: undefined } : { ok: false, kind: "worker_failed", failure, ...base };
+  if (failure) return !retries && await releaseUnanswered(job, t, base, poll) ? { retry: {} } : { ok: false, kind: "worker_failed", failure, ...base };
 
   job.progress?.(`Validating ${job.label} response`);
-  const checked = readConclusion(job);
+  const checked = readConclusion(job, answerPath);
+  if (correction && left(job) <= 0) return { ok: false, kind: "timeout", ...base };
   if (!checked.ok && job.mayRetry(retries, checked.errors)) return awaitCorrection(job, base, checked.errors);
   await drain(job, t);
   return checked.ok ? { ok: true, conclusion: checked.conclusion, sessionId: t.sessionId, ...base } : { ok: false, kind: "invalid", errors: checked.errors, ...base };
@@ -202,11 +219,14 @@ async function awaitCorrection(job: WorkerJob<unknown>, base: SessionBase, error
     pollIntervalMs: job.pollIntervalMs, repoRoot: job.repoRoot, headSha: base.roundRecord.headSha, checkTamper: job.checkTamper,
   });
   if (turn === "tampered") return { ok: false, kind: "tampered", ...base };
-  return left(job) <= 0 ? timeout : { retry: errors };
+  if (left(job) <= 0) return timeout;
+  if (!job.correctByDispatch) return { retry: { errors } };
+  const taskId = base.roundRecord.orcaTaskId;
+  if (!taskId || !base.runId) return { ok: false, kind: "invalid", ...base, errors: [...errors, "Missing Orca run or task ID for the correction."] };
+  return { retry: { errors, followUpOf: { dispatchId: base.dispatchId, taskId } } };
 }
 
-function readConclusion<T>(job: WorkerJob<T>): Checked<T> {
-  const path = conclusionPath(job);
+function readConclusion<T>(job: WorkerJob<T>, path: string): Checked<T> {
   if (!existsSync(path)) return { ok: false, errors: [job.missing(path)] };
   let parsed: unknown;
   try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch (err) { return { ok: false, errors: [job.malformed(messageOf(err))] }; }

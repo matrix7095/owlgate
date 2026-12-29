@@ -26,11 +26,14 @@ function finish(body, code = 0) {
 }
 const stdin = () => readFileSync(0, "utf8");
 
-function startWorker() {
+function startWorker(previous) {
+  if (script.supervised && (flag("on") || flag("terminal"))) {
+    return refuse("invalid_argument", "A worker starts helpers in a new agent on this host; omit --on and --terminal. No effects were applied.", { effectsApplied: false });
+  }
   const n = existsSync(join(box, "dispatches")) ? readJson(join(box, "dispatches", "count.json")) + 1 : 1;
   mkdirSync(join(box, "dispatches"), { recursive: true });
   writeFileSync(join(box, "dispatches", "count.json"), String(n));
-  const spec = readFileSync(flag("spec-file"), "utf8"), conclusion = /conclusion_path:\s*`([^`]+)`/.exec(spec)?.[1];
+  const spec = readFileSync(flag(previous ? "body-file" : "spec-file"), "utf8"), conclusion = /conclusion_path:\s*`([^`]+)`/.exec(spec)?.[1];
   entry.spec = spec;
   const kind = spec.includes("Review Task Metadata") ? "review" : spec.includes("## Arbitration Task") ? "arbitrate" : "oracle";
   const queue = script.answers[kind] ?? [], used = join(box, "dispatches", `${kind}.used`);
@@ -41,12 +44,14 @@ function startWorker() {
   if (conclusion && step.answer !== undefined) {
     writeFileSync(conclusion, typeof step.answer === "string" ? step.answer : JSON.stringify(step.answer).replaceAll("<HEAD>", head));
   }
+  if (step.start === "mail") return reply({ messageId: "msg_sent" });
   for (const args of step.duringCli ?? []) execFileSync(process.execPath, [process.env.PARITY_CLI, ...args], { stdio: "ignore" });
   if (step.duringSql) { const db = new DatabaseSync(join(process.env.HOME, ".local/state/owlgate/owlgate.v1.sqlite")); db.exec(step.duringSql); db.close(); }
   if (step.duringShell) execFileSync("bash", ["-c", step.duringShell]);
-  const id = `dispatch_${n}`, run = flag("run") ?? `run_${n}`, terminal = flag("terminal") ?? `term_worker_${n}`;
+  const id = `dispatch_${n}`, run = previous?.run ?? flag("run") ?? `run_${n}`, terminal = previous?.terminal ?? flag("terminal") ?? `term_worker_${n}`;
   writeFileSync(dispatchFile(id), JSON.stringify({ id, run, task: `task_${n}`, terminal, outcome: step.outcome ?? "succeeded", question: step.question ?? null, collected: false, released: false }));
-  reply({ runId: run, taskId: `task_${n}`, dispatchId: id, terminal, state: step.start === "unknown" ? "start_unknown" : "ready", keptOpen: true });
+  reply({ runId: run, taskId: `task_${n}`, dispatchId: id, terminal, state: step.start === "unknown" ? "start_unknown" : "ready", keptOpen: true,
+    ...(previous ? { delivery: "follow_up", followUpOf: previous.id } : {}), ...step.receipt });
 }
 
 function workerStatus(id) {
@@ -106,7 +111,12 @@ const handlers = {
     }
     reply({ deliveryId: "delivery", messages: pending.map(visible) });
   },
-  "orchestration send": () => { entry.body = stdin(); reply({ messageId: "msg_sent" }); },
+  "orchestration send": () => {
+    const target = /^dispatch:(.+)$/.exec(flag("to"))?.[1];
+    if (target && flag("body-file") !== "-") return startWorker(readJson(dispatchFile(target)));
+    entry.body = stdin();
+    reply({ messageId: "msg_sent" });
+  },
 };
 const paired = () => Object.entries(script.hosts).filter(([name]) => name !== "local").map(([name, h]) => ({ name, id: h.envId ?? `env-${name}`, runtimeId: h.runtimeId ?? `runtime-${name}` }));
 

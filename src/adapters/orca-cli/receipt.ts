@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { compact, textOf } from "../../kernel/compact.js";
 import { isPlainObject } from "../../kernel/utils.js";
-import type { OrcaReceiptStatus, OrcaWorkerStartResult } from "../../ports/orca.js";
+import type { OrcaReceiptStatus, OrcaWorkerStartRequest, OrcaWorkerStartResult } from "../../ports/orca.js";
 
-/** What a `worker-start` receipt proves. A start that may have happened is `unknown` and never `failed`, because a second start would run the task twice. */
+/** What a worker start or follow-up receipt proves. A start that may have happened is `unknown` and never `failed`, because a second start would run the task twice. */
 
 export interface RawProcessOutcome {
   readonly exitCode: number | string | null; readonly signal?: NodeJS.Signals | null;
@@ -70,14 +70,37 @@ export function isRecoverableStartUnknown(start: StartOutcomeLike | null | undef
   return { runId, taskId, dispatchId, terminal, state: typeof state === "string" ? state : "start_unknown" };
 }
 
-export function workerStartResult(ended: Required<RawProcessOutcome>): OrcaWorkerStartResult {
+/** A send can be plain mail, or continue newer work that raced us. Neither gives us a dispatch to manage. */
+function isContinuation(req: OrcaWorkerStartRequest, result: Fields | null): boolean {
+  const prior = req.followUpOf;
+  if (!prior || !hasRequiredIds(result) || result["runId"] !== req.runId || result["followUpOf"] !== prior.dispatchId) return false;
+  if (textOf(result["dispatchId"]) === prior.dispatchId || textOf(result["taskId"]) === prior.taskId || !textOf(result["terminal"])) return false;
+  for (const key of ["agent", "model", "effort"] as const) {
+    if (result[key] !== undefined && result[key] !== req[key]) return false;
+  }
+  return result["delivery"] === "reopened" || (result["delivery"] === "follow_up" && result["terminal"] === req.terminal);
+}
+
+function unconfirmedCorrection(req: OrcaWorkerStartRequest, { status, notes }: ClassifiedReceipt, message: string | undefined): OrcaWorkerStartResult {
+  const detail = message ?? "Orca did not confirm a follow-up with the original reviewer.";
+  const inspect = req.retryRequestId
+    ? `Inspect delivery with \`orca orchestration request-show --request ${req.retryRequestId} --environment local --json\`.`
+    : "Inspect the original dispatch in Orca.";
+  return { status: status === "failed" ? "failed" : "unknown", recoverableStartUnknown: false, notes, errorMessage: `${detail} Do not resend the correction. ${inspect}` };
+}
+
+export function workerStartResult(ended: Required<RawProcessOutcome>, req?: OrcaWorkerStartRequest): OrcaWorkerStartResult {
   const classification = classifyReceipt(ended), { receipt, result, status, notes } = classification, error = isPlainObject(receipt?.["error"]) ? receipt["error"] : null;
   const known = isRecoverableStartUnknown({ timedOut: ended.timedOut, classification, receipt, process: { exit_code: ended.exitCode, timed_out: ended.timedOut, signal: ended.signal } });
+  const errorMessage = textOf(error?.["message"]) ?? textOf(result?.["lastError"]);
+  if (req?.followUpOf && (!(status === "ready" || status === "starting" || known) || !isContinuation(req, result))) {
+    return unconfirmedCorrection(req, classification, errorMessage);
+  }
   const field = (key: keyof RecoverableStartUnknown) => known?.[key] ?? textOf(result?.[key]), keptOpen = result?.["keptOpen"];
   return compact({
     status, recoverableStartUnknown: known !== null, runId: field("runId"), taskId: field("taskId"), dispatchId: field("dispatchId"), terminal: field("terminal"),
     workspace: textOf(result?.["workspace"]), state: field("state"), blockedReason: textOf(result?.["blockedReason"]), keptOpen: typeof keptOpen === "boolean" ? keptOpen : undefined,
-    errorCode: textOf(error?.["code"]), errorMessage: textOf(error?.["message"]) ?? textOf(result?.["lastError"]) ?? textOf(ended.stderr), notes,
+    errorCode: textOf(error?.["code"]), errorMessage: errorMessage ?? textOf(ended.stderr), notes,
   });
 }
 
