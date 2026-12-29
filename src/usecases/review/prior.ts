@@ -7,7 +7,7 @@ import type { Desk } from "../desk.js";
 import { findNamedPlan, planStillHolds } from "../evidence/plan-approval.js";
 import { isRenamedWorktreeLineage } from "../evidence/lineage.js";
 import { judgedUnderScope } from "../evidence/project-scope.js";
-import type { ReviewBasis } from "./basis.js";
+import { isUnavailableBlock, type ReviewBasis } from "./basis.js";
 import type { ReviewClaim } from "./queue.js";
 
 /** What earlier rounds and plans tell the reviewer. */
@@ -52,7 +52,10 @@ function collectOverruled(desk: Desk, basis: ReviewBasis, own: readonly Overrule
   const here = store.listCases({ ...reviews, branch }), known = new Set(here.map((c) => c.caseId)), changed = new Set(basis.changedPaths.map(normalizeRepoPath).filter(Boolean));
   const renamed = store.listCases({ ...reviews, worktreePath }).filter((c) => !known.has(c.caseId) && isRenamedWorktreeLineage(repoRoot, c, headSha)), found = new Map<string, OverruledFindingContext>();
   const isAboutChange = (f: FindingRecord) => { const path = findingPath(repoRoot, f.file); return path === null || changed.has(path); };
-  const others = [...here, ...renamed].filter((c) => c.caseId !== rework?.caseId && isComparable(desk, basis, c)).flatMap((c) => store.listFindings(c.caseId, "overruled").filter(isAboutChange).map(toOverruled));
+  const others = [...here, ...renamed].filter(c => c.caseId !== rework?.caseId).flatMap(c => {
+    const findings = store.listFindings(c.caseId, "overruled").filter(isAboutChange);
+    return findings.length && isComparable(desk, basis, c) && !isUnavailableBlock(repoRoot, c) ? findings.map(toOverruled) : [];
+  });
   for (const finding of [...own, ...others]) {
     const key = `${findingPath(repoRoot, finding.file) ?? ""}::${finding.claim.trim().toLowerCase()}`;
     if (!found.has(key)) found.set(key, finding);
