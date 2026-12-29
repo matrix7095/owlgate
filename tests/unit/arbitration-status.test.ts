@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
@@ -15,7 +16,7 @@ afterEach(() => {
   for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(arbitrateAfter: number) {
+function setup(arbitrateAfter: number, interruption?: "failed" | "waiting") {
   const repo = mkdtempSync(join(tmpdir(), "owlgate-arb-status-repo-"));
   const stateDir = mkdtempSync(join(tmpdir(), "owlgate-arb-status-state-"));
   cleanups.push(repo, stateDir);
@@ -75,13 +76,18 @@ function setup(arbitrateAfter: number) {
             id: "F2", severity: "major", file: "app.ts", line: 1, claim: "Naming suggestion", evidence: "Line 1", repro: null,
             acceptance_criteria: null, prior_id: null }] }
         : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "False positive" }] };
-      writeFileSync(conclusionPath, JSON.stringify(answer), "utf8");
+      if (!interruption) writeFileSync(conclusionPath, JSON.stringify(answer), "utf8");
       return {
         status: "ready", recoverableStartUnknown: false, runId: req.runId ?? `run_${starts.length}`, taskId: `task_${starts.length}`,
         dispatchId: `d_${starts.length}`, terminal: req.terminal ?? `term_${starts.length}`, state: "ready", keptOpen: true, notes: [],
       };
     },
-    workerRead: async (req) => ({ ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] }),
+    readInbox: async () => interruption === "waiting" ? [{ id: "q1", type: "question", body: "Clarify the expected value?" }] : [],
+    workerRead: async ({ dispatchId }) => {
+      if (interruption === "failed") return { ok: true, dispatchId, workerState: "failed", dispatchState: "failed", outcome: "failed", attention: [] };
+      if (interruption === "waiting") return { ok: true, dispatchId, workerState: "waiting", attention: ["input"] };
+      return { ok: true, dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
+    },
   };
   const ctx = {
     cwd: repo, env: { OWLGATE_GLOBAL_POLICY_PATH: join(stateDir, "global-policy.yaml") },
@@ -91,6 +97,57 @@ function setup(arbitrateAfter: number) {
 }
 
 const NOT_PUBLISHED = "Commit status not published.";
+
+function snapshot({ ctx, starts, forge }: ReturnType<typeof setup>, caseId: string) {
+  const store = new SqliteV1Store(ctx.v1DbPath);
+  try {
+    return { review: store.getCase(caseId), rounds: store.listRounds(caseId), cases: store.listCases().length, starts: starts.length, writes: forge.statuses.length };
+  } finally { store.close(); }
+}
+
+describe("manual arbitration requires a review verdict", () => {
+  it.each([
+    ["failed", 10, "ORCA_WORKER_FAILED", "error"],
+    ["waiting", 3, "REVIEWER_QUESTION", "human"],
+  ] as const)("refuses a %s reviewer without changing the case", async (state, exit, code, status) => {
+    const fixture = setup(5, state);
+    const review = await runCli(["review", "--json"], fixture.ctx);
+    expect(review).toMatchObject({ exitCode: exit, output: { error: { code } } });
+    const id = String(review.output.error?.details?.["caseId"]);
+    const before = snapshot(fixture, id);
+    expect(before.review).toMatchObject({ status, lastReviewedSha: null });
+    if (state === "waiting") {
+      expect(review.output.error?.message).toContain("Clarify the expected value?");
+      expect(before.rounds[0]?.result).toContain("reviewer_question");
+    }
+
+    const result = await runCli(["oracle", "arbitrate", id, "--json"], fixture.ctx);
+    expect(snapshot(fixture, id)).toEqual(before);
+    expect(result.output.data).toBeUndefined();
+    expect(result.exitCode).toBe(2);
+    expect(result.output).toMatchObject({ ok: false, error: { code: "ARBITRATION_ERROR", message: expect.stringContaining(status) } });
+  });
+
+  it("distinguishes a missing case from a settled PASS without starting another arbitration", async () => {
+    const fixture = setup(5);
+    const blocked = await runCli(["review", "--json"], fixture.ctx);
+    expect(blocked.exitCode).toBe(1);
+    const id = String(blocked.output.data?.["caseId"]);
+    const before = snapshot(fixture, id);
+    expect(before.review?.status).toBe("block");
+    const arbitrate = (target: string) => runCli(["oracle", "arbitrate", target, "--json"], fixture.ctx);
+    expect(await arbitrate("rev-missing")).toMatchObject({ exitCode: 2, output: { error: { code: "ARBITRATION_ERROR", message: expect.stringContaining("not found") } } });
+    expect(snapshot(fixture, id)).toEqual(before);
+    fixture.forge.pushed = true;
+    const pass = { exitCode: 0, output: { ok: true, data: { outcome: "pass_by_arbitration" } } };
+    expect(await arbitrate(id)).toMatchObject(pass);
+    const after = snapshot(fixture, id);
+    expect(after).toMatchObject({ review: { status: "pass" }, starts: before.starts + 1, writes: before.writes + 1 });
+    expect(fixture.forge.statuses.at(-1)?.state).toBe("success");
+    expect(await arbitrate(id)).toMatchObject(pass);
+    expect(snapshot(fixture, id)).toEqual(after);
+  });
+});
 
 describe("a PASS reached by Oracle arbitration reports its commit status", () => {
   it("says so when review's own arbitration cannot publish, and a plain review publishes it without a new review", async () => {
