@@ -501,18 +501,35 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(dirtyRb.exitCode).toBe(2);
       rmSync(join(repoDir, "dirty.txt"));
 
-      const cleanRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
-      expect(cleanRb.exitCode).toBe(0);
-      expect(cleanRb.output.data?.["executed"]).toBe(true);
-      expect(readFileSync(join(repoDir, "src.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1;\n");
-      expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const keep = true;\n");
+      const trace = join(stateDir, "git-trace.json"), previousTrace = process.env["GIT_TRACE2_EVENT"];
+      const head = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+      const store = new SqliteV1Store(dbPath);
+      try {
+        process.env["GIT_TRACE2_EVENT"] = trace;
+        const cleanRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
+        expect(cleanRb.exitCode).toBe(0);
+        expect(cleanRb.output.data?.["executed"]).toBe(true);
+        expect(readFileSync(trace, "utf8")).toContain('"revert"');
+        expect(readFileSync(join(repoDir, "src.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1;\n");
+        expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const keep = true;\n");
 
-      const headAfterRb = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
-      const repeatRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
-      expect(repeatRb.exitCode).toBe(0);
-      expect(repeatRb.output.data?.["alreadyRolledBack"]).toBe(true);
-      expect(repeatRb.output.data?.["executed"]).toBe(false);
-      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim()).toBe(headAfterRb);
+        const headAfterRb = head(), decision = store.getDelegationDecision(decidedCaseId);
+        expect(decision).toMatchObject({ reviewStatus: "rolled_back", reviewedAt: expect.any(String) });
+        for (const action of ["--rollback", "--accept", "--rollback"]) {
+          writeFileSync(trace, "");
+          const result = await runCli(["decide-review", decidedCaseId, action], { cwd: repoDir, v1DbPath: dbPath });
+          expect(result.exitCode).toBe(0);
+          expect(result.output.data).toEqual({ caseId: decidedCaseId, reviewStatus: "rolled_back", alreadyRolledBack: true, executed: false, decision });
+          expect(result.plainText).toBe(`Decision ${decidedCaseId} is already rolled back; no action taken.\n`);
+          expect(store.getDelegationDecision(decidedCaseId)).toEqual(decision);
+          expect(readFileSync(trace, "utf8")).toBe("");
+          expect(head()).toBe(headAfterRb);
+        }
+      } finally {
+        if (previousTrace === undefined) delete process.env["GIT_TRACE2_EVENT"];
+        else process.env["GIT_TRACE2_EVENT"] = previousTrace;
+        store.close();
+      }
 
       const decideRes2 = await runCli(["oracle", "decide", okOptionsPath], {
         cwd: repoDir,
