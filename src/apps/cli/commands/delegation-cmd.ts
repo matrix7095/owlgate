@@ -6,7 +6,7 @@ import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.j
 import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { grantBoundedDelegationLease, returnOnlineDelegation, revokeBoundedDelegationLeases } from "../../../usecases/delegation/lease.js";
 import { delegationScope, type DelegationScope } from "../../../usecases/delegation/scope.js";
-import { DEFAULT_EMPTY_POLICY, readForwardedDelegation, syncAndResolveDelegation, type DelegationStatusView } from "../../../usecases/delegation/state.js";
+import { readForwardedDelegation, syncAndResolveDelegation, type DelegationStatusView } from "../../../usecases/delegation/state.js";
 import { describeRepo, repoSlugOf, tryResolveRepoRoot } from "../../../usecases/repo.js";
 import { readLedger } from "../../../usecases/status/ledger.js";
 import { boolFlag, stringFlag, type ParsedArgs } from "../args.js";
@@ -16,7 +16,7 @@ import { errorOutput, okOutput, type CommandResult } from "../output.js";
 /** `owlgate presence`: whether the owner is away, and for how long Oracle decides for them. */
 interface Presence extends DelegationScope {
   readonly flags: ParsedArgs["flags"]; readonly env: { readonly env?: NodeJS.ProcessEnv };
-  readonly policy: OwlGatePolicy; readonly globalPolicy: OwlGatePolicy; readonly policyError: string | null; readonly globalPolicyError: string | null;
+  readonly policy: OwlGatePolicy | null; readonly globalPolicy: OwlGatePolicy | null; readonly policyError: string | null; readonly globalPolicyError: string | null;
 }
 type Handler = (p: Presence, store: SqliteV1Store) => Promise<CommandResult> | CommandResult;
 
@@ -40,7 +40,8 @@ export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext)
 function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext, status: boolean): Presence | CommandResult {
   const cwd = stringFlag(flags, "repo-root") ?? ctx.cwd, env = ctx.env ? { env: ctx.env } : {}, root = tryResolveRepoRoot(cwd);
   const own = loadPolicy(cwd, { ...env, repoPolicyOverride: null }), here = root.ok ? loadPolicy(root.repoRoot, env) : own;
-  const [policy, policyError] = here.ok ? [here.policy, null] : [DEFAULT_EMPTY_POLICY, here.error], [globalPolicy, globalPolicyError] = own.ok ? [own.policy, null] : [DEFAULT_EMPTY_POLICY, own.error];
+  const [policy, policyError] = here.ok ? [here.policy, null] : [null, here.error];
+  const [globalPolicy, globalPolicyError] = own.ok ? [own.policy, null] : [null, own.error];
   if (status && root.ok && isUnbornHead(root.repoRoot)) {
     // A known slug without a verified key blocks even global leases and availability scripts.
     const slug = repoSlugOf(root.repoRoot);
@@ -100,7 +101,7 @@ async function revoke({ flags, policy, repo, slug, env }: Presence, store: Sqlit
 
 function delegate({ flags, repo, ...p }: Presence, store: SqliteV1Store): CommandResult {
   const isRepo = boolFlag(flags, "repo"), broken = isRepo ? p.policyError : p.globalPolicyError;
-  if (broken) return refused("POLICY_CONFIG_ERROR", broken, "owlgate config show");
+  if (broken !== null) return refused("POLICY_CONFIG_ERROR", broken, "owlgate config show");
   const granted = grantBoundedDelegationLease({ store, policy: isRepo ? p.policy : p.globalPolicy, scopeType: isRepo ? "repo" : "global", repo, ...readTime(flags) });
   if (!granted.ok) return refused("INVALID_LEASE_ARGS", granted.error);
   const { lease } = granted;

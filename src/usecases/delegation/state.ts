@@ -17,7 +17,7 @@ export interface DelegationStatusView {
   readonly pendingDecisions: readonly DelegationDecisionRecord[]; readonly recentDecisions?: readonly DelegationDecisionRecord[];
 }
 
-/** Stands for a policy that cannot be read. It delegates nothing. */
+/** Empty settings for owner operations that remain available when policy loading fails. */
 export const DEFAULT_EMPTY_POLICY: OwlGatePolicy = { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] };
 
 export const toLeaseView = ({ revokedAt: _revoked, ...lease }: DelegationLeaseRecord): ActiveDelegationLeaseView => lease;
@@ -47,7 +47,7 @@ function readOnlineOverride(store: StorePort, nowMs: number, repo: string | null
 
 interface Facts {
   readonly unresolvedScope: boolean;
-  readonly policy: OwlGatePolicy; readonly nowMs: number; readonly repo: string | null; readonly isPaused: boolean;
+  readonly policy: OwlGatePolicy | null; readonly nowMs: number; readonly repo: string | null; readonly isPaused: boolean;
   readonly lease: ActiveDelegationLeaseView | null; readonly override: OnlineOverrideView | null;
 }
 export interface DelegationQuery { readonly store: StorePort; readonly policy: OwlGatePolicy | null; readonly repo?: string | null; readonly slug?: string | null; readonly nowMs?: number; readonly bypassScriptCache?: boolean; readonly env?: NodeJS.ProcessEnv }
@@ -56,7 +56,7 @@ function gatherFacts({ store, policy, repo = null, slug = repo, nowMs = Date.now
   const unresolvedScope = repo === null && slug !== null;
   const lookup = readOnly ? readLease : syncPresenceMirror;
   return {
-    policy: policy ?? DEFAULT_EMPTY_POLICY, nowMs, repo: slug, unresolvedScope, isPaused: store.getSetting("paused") === "1",
+    policy, nowMs, repo: slug, unresolvedScope, isPaused: store.getSetting("paused") === "1",
     lease: unresolvedScope ? null : lookup(store, nowMs, repo),
     override: unresolvedScope ? null : readOnlineOverride(store, nowMs, repo, slug, !readOnly),
   };
@@ -75,7 +75,7 @@ function describe(store: StorePort, { policy, nowMs, isPaused, lease, override, 
   const cfg = resolveDelegationConfig(policy), r = resolveDelegationRoute({ policy, nowMs, unresolvedScope, paused: isPaused, activeLease: lease, onlineOverride: override, scriptProbe, pep });
   return {
     presence: r.presence, route: r.route, reason: r.reason, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.reasonParams ? { reasonParams: r.reasonParams } : {}),
-    allowOracleDecide: r.allowOracleDecide, enabled: cfg.enabled, activeLease: r.activeLease, remainingLeaseMs: r.remainingLeaseMs,
+    allowOracleDecide: r.allowOracleDecide, enabled: policy !== null && cfg.enabled, activeLease: r.activeLease, remainingLeaseMs: r.remainingLeaseMs,
     ...(r.onlineOverrideUntil ? { onlineOverrideUntil: r.onlineOverrideUntil } : {}), quietWindow: cfg.quiet_window, script: cfg.script, scriptProbe,
     pendingDecisions: store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 }), recentDecisions: store.listDelegationDecisions({ limit: 30 }),
   };

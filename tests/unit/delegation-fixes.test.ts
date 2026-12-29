@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it, vi } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
+import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { clearDelegationProbeCache } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -219,10 +220,12 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
         expect(store.getActiveDelegationLease(new Date().toISOString(), "acme/alpha")?.repo).toBe("acme/alpha");
 
         // Forwarded delegation read for repoB must stay online.
-        const fwdB = readForwardedDelegation(store, null, "acme/beta");
+        const loaded = loadPolicy(repoA, { env });
+        if (!loaded.ok) throw new Error(loaded.error);
+        const fwdB = readForwardedDelegation(store, loaded.policy, "acme/beta");
         expect(fwdB.presence).toBe("online");
         expect(fwdB.activeLease).toBeNull();
-        const fwdA = readForwardedDelegation(store, null, "acme/alpha");
+        const fwdA = readForwardedDelegation(store, loaded.policy, "acme/alpha");
         expect(fwdA.presence).toBe("resting");
         expect(fwdA.activeLease?.repo).toBe("acme/alpha");
       } finally {
