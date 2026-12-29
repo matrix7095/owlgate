@@ -9159,6 +9159,26 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { hostname } from "node:os";
 
+// src/kernel/review-loop.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
+  let ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return !1;
+  let ageMs = nowMs - ts;
+  return ageMs >= -6e4 && ageMs <= maxAgeMs;
+}
+function canInitiateGate(env, opts) {
+  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
+    allowed: !1,
+    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
+  } : { allowed: !0 };
+}
+function isWithinSessionRotationBounds(inp) {
+  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+}
+
 // src/adapters/sqlite/tables.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var columnOf = (property) => property.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
@@ -9273,10 +9293,18 @@ function parseOwner(value) {
     return null;
   }
 }
-var ownerAgent = (value) => {
-  let agent = parseOwner(value)?.agent;
-  return typeof agent == "string" && agent.trim() ? agent.trim().toLowerCase() : null;
-};
+function matchingOwner(c, value) {
+  let owner = parseOwner(value);
+  return owner?.caseId === c.caseId && owner.round === c.round && owner.updatedAt === c.updatedAt ? owner : null;
+}
+function lastCheck(owner, now) {
+  let at = owner?.confirmedAt;
+  return typeof at == "number" && Number.isFinite(at) && at <= now ? at : void 0;
+}
+function runningSlot(c, value, recent, now) {
+  let owner = matchingOwner(c, value), deadline = owner?.deadlineMs, checked = lastCheck(owner, now);
+  return { active: typeof deadline == "number" && Number.isSafeInteger(deadline) && deadline >= Date.parse(c.updatedAt) ? now <= deadline + DEFAULT_WORKER_LIVENESS_MARGIN_MS : recent || checked !== void 0 && now - checked < UNCONFIRMED_AFTER_MS, agent: typeof owner?.agent == "string" ? owner.agent.trim().toLowerCase() : null };
+}
 function isGone(pid) {
   try {
     return process.kill(pid, 0), !1;
@@ -9295,12 +9323,21 @@ var isCompleteOwner = (o) => Number.isSafeInteger(o?.pid) && o.pid > 0 && Number
     return typeof value == "string" ? value : null;
   }
   /** Opens a round: marks the case running with this process as its owner, unless `refuse` finds a reason not to. */
-  claim(record, agent, refuse3) {
+  claim(record, agent, refuse3, deadlineMs) {
     let { caseId, round, updatedAt } = record, key = keyOf(caseId), value = "", refused = this.sql.transaction(() => {
       let reason = refuse3();
       if (reason) return reason;
       let row = round > 1 ? this.sql.get("SELECT * FROM cases WHERE case_id = ?", caseId) : void 0;
-      return value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...agent ? { agent } : {}, previous: row ? CASES.read(row) : null }), writeCase(this.sql, record), this.sql.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value), null;
+      return value = JSON.stringify({
+        caseId,
+        round,
+        updatedAt,
+        host: hostname(),
+        pid: process.pid,
+        previous: row ? CASES.read(row) : null,
+        ...agent ? { agent } : {},
+        ...deadlineMs !== void 0 ? { deadlineMs } : {}
+      }), writeCase(this.sql, record), this.sql.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value), null;
     });
     return refused || (this.owned.size === 0 && process.once("exit", this.finishAll), this.owned.set(key, value), null);
   }
@@ -9328,16 +9365,16 @@ var isCompleteOwner = (o) => Number.isSafeInteger(o?.pid) && o.pid > 0 && Number
     });
   }
   /** Notes that the worker of an own round was seen alive, at most once a minute. */
-  recordCheck(caseId, round, at) {
+  recordCheck(caseId, round, at, deadlineMs) {
     let key = keyOf(caseId), stored = this.owned.get(key), owner = parseOwner(stored ?? null);
     if (!stored || !owner || owner.round !== round || at - (owner.confirmedAt ?? 0) < CHECK_INTERVAL_MS) return;
-    let value = JSON.stringify({ ...owner, confirmedAt: at });
+    let value = JSON.stringify({ ...owner, confirmedAt: at, ...deadlineMs !== void 0 ? { deadlineMs } : {} });
     this.sql.run("UPDATE settings SET value=? WHERE key=? AND value=?", value, key, stored) > 0 && this.owned.set(key, value);
   }
   /** Since when nothing has confirmed that a running case still runs. Undefined while it is recent. */
   unconfirmedSince(c, now) {
     if (c.status !== "running") return;
-    let owner = parseOwner(this.read(keyOf(c.caseId))), checked = owner?.caseId === c.caseId && owner.round === c.round && owner.updatedAt === c.updatedAt && Number.isFinite(owner.confirmedAt) && owner.confirmedAt <= now ? owner.confirmedAt : 0, last = Math.max(Date.parse(c.updatedAt), checked);
+    let owner = matchingOwner(c, this.read(keyOf(c.caseId))), last = Math.max(Date.parse(c.updatedAt), lastCheck(owner, now) ?? 0);
     return now - last >= UNCONFIRMED_AFTER_MS ? new Date(last).toISOString() : void 0;
   }
   close() {
@@ -9380,16 +9417,24 @@ function findByCommit(sql, ref, repo) {
   let [row] = matches;
   return row ? { caseId: String(row.case_id), round: row.round } : null;
 }
-function countRunningAgents(sql, freshCutoffIso, excludeCaseId) {
-  let rows = sql.all(
-    "SELECT c.case_id, r.agent AS round_agent, s.value AS owner_json FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id) WHERE c.status = 'running' AND julianday(c.updated_at) >= julianday(?)",
-    freshCutoffIso
-  ), counts = /* @__PURE__ */ new Map();
+function runningSlots(sql, freshCutoffIso, excludeCaseId, worktree) {
+  let now = Date.now(), path = worktree && normalizeWorktreePath(worktree.worktreePath), rows = sql.all(`
+    SELECT c.*, r.agent AS round_agent, s.value AS owner_json, julianday(c.updated_at) >= julianday(?) AS recent
+    FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+    LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id)
+    WHERE c.status = 'running' AND c.case_id IN (
+      SELECT case_id FROM cases WHERE status = 'running' AND julianday(updated_at) >= julianday(?)
+      UNION ALL
+      SELECT substr(key, length('round-owner:') + 1) FROM settings WHERE key GLOB 'round-owner:*'
+    ) ORDER BY julianday(c.updated_at) DESC, c.rowid DESC`, freshCutoffIso, freshCutoffIso), counts = /* @__PURE__ */ new Map(), busyCaseId;
   for (let row of rows) {
-    let agent = String(row.round_agent ?? "").trim().toLowerCase() || ownerAgent(row.owner_json);
-    agent && row.case_id !== excludeCaseId && counts.set(agent, (counts.get(agent) ?? 0) + 1);
+    let c = CASES.read(row), slot = runningSlot(c, row.owner_json, row.recent === 1, now);
+    if (!slot.active) continue;
+    worktree && c.kind === worktree.kind && c.repo === worktree.repo && c.branch === worktree.branch && c.worktreePath === path && (busyCaseId ??= c.caseId);
+    let agent = String(row.round_agent ?? "").trim().toLowerCase() || slot.agent;
+    agent && c.caseId !== excludeCaseId && counts.set(agent, (counts.get(agent) ?? 0) + 1);
   }
-  return counts;
+  return { counts, busyCaseId };
 }
 
 // src/adapters/sqlite/delegation-ledger.ts
@@ -9597,8 +9642,8 @@ var rollbackKey = (caseId) => `decision-rollback:${caseId}`, sameVersion = (a, b
   get db() {
     return this.sql.db;
   }
-  recordWorkerCheck(caseId, round, at) {
-    this.owners.recordCheck(caseId, round, at);
+  recordWorkerCheck(caseId, round, at, deadlineMs) {
+    this.owners.recordCheck(caseId, round, at, deadlineMs);
   }
   unconfirmedSince(c, now = Date.now()) {
     return this.owners.unconfirmedSince(c, now);
@@ -9607,7 +9652,7 @@ var rollbackKey = (caseId) => `decision-rollback:${caseId}`, sameVersion = (a, b
     return this.owners.recover();
   }
   countActiveRunningAgents(freshCutoffIso, excludeCaseId) {
-    return countRunningAgents(this.sql, freshCutoffIso, excludeCaseId);
+    return runningSlots(this.sql, freshCutoffIso, excludeCaseId).counts;
   }
   /** Returns the case that is in the way. With `observed`, that is also this case once another run has changed it. */
   beginRunningCase(record, opts) {
@@ -9621,15 +9666,14 @@ var rollbackKey = (caseId) => `decision-rollback:${caseId}`, sameVersion = (a, b
   tryBeginRunningCaseWithSlot(record, opts) {
     let agent = opts.agent.trim().toLowerCase(), limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), { kind, repo, branch, worktreePath } = record;
     return this.owners.claim(record, agent, () => {
-      let activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, record.caseId).get(agent) ?? 0, full = { acquired: !1, activeCount, limit };
+      let { counts, busyCaseId } = runningSlots(this.sql, opts.freshCutoffIso, record.caseId, record), activeCount = counts.get(agent) ?? 0, full = { acquired: !1, activeCount, limit };
       if (kind === "review" && repo && branch && worktreePath) {
-        let same2 = { kind, repo, branch, worktreePath }, busy = this.findLatestCase({ ...same2, status: "running", sinceIso: opts.freshCutoffIso });
-        if (busy) return { ...full, busyCaseId: busy.caseId };
-        let latest = opts.observed === void 0 ? null : this.findLatestCase(same2);
+        if (busyCaseId) return { ...full, busyCaseId };
+        let latest = opts.observed === void 0 ? null : this.findLatestCase({ kind, repo, branch, worktreePath });
         if (latest && !sameVersion(latest, opts.observed)) return { ...full, changedCaseId: latest.caseId };
       }
       return activeCount >= limit ? full : null;
-    }) ?? { acquired: !0 };
+    }, opts.deadlineMs) ?? { acquired: !0 };
   }
   upsertCase(record) {
     writeCase(this.sql, record);
@@ -13295,26 +13339,6 @@ function selectByFamily(search, want) {
   return { ok: !1, branch: author === null ? "unknown_author" : mode, notes: notes.filter(Boolean).join("; ") };
 }
 
-// src/kernel/review-loop.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
-function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
-  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
-  let ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return !1;
-  let ageMs = nowMs - ts;
-  return ageMs >= -6e4 && ageMs <= maxAgeMs;
-}
-function canInitiateGate(env, opts) {
-  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
-    allowed: !1,
-    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
-  } : { allowed: !0 };
-}
-function isWithinSessionRotationBounds(inp) {
-  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
-}
-
 // src/kernel/policy.ts
 var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cross" }, DEFAULT_REVIEW_CONFIG = {
   arbitrate_after: 3,
@@ -13847,7 +13871,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.8", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
