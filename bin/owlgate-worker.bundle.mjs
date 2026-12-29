@@ -8305,6 +8305,22 @@ function readRefs(cwd, names) {
 var CONFIG_ENV = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"], hasGitConfigEnv = (includeWorkTree = !1) => CONFIG_ENV.some((k) => process.env[k]) || !!(includeWorkTree && process.env.GIT_WORK_TREE) || Object.keys(process.env).some((k) => k.startsWith("GIT_CONFIG_KEY_"));
 
 // src/adapters/git/checkout.ts
+function hasGitOperationInProgress(cwd) {
+  try {
+    let gitDir = dirname2(resolve2(cwd, runGit(cwd, ["rev-parse", "--git-path", "sequencer"]))), entries = new Set(readdirSync(gitDir));
+    if (["sequencer", "MERGE_HEAD", "rebase-merge", "rebase-apply", "BISECT_START"].some((name) => entries.has(name))) return !0;
+    for (let ref of ["REVERT_HEAD", "CHERRY_PICK_HEAD"]) {
+      if (entries.has(ref)) return !0;
+      if (!entries.has("reftable")) continue;
+      let status = runGitWithStatus(cwd, ["show-ref", "--exists", ref])?.status;
+      if (status === 0) return !0;
+      if (status !== 2) return null;
+    }
+    return !1;
+  } catch {
+    return null;
+  }
+}
 var canonicalDiskPath = (p) => {
   try {
     return realpathSync2.native(p);
@@ -8559,6 +8575,7 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
 }
 
 // src/adapters/git/dirty.ts
+var hasLocalChanges = (repoRoot) => runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain"]).trim().length > 0;
 function countLines(bytes) {
   if (bytes.length === 0 || bytes.includes(0)) return 0;
   let newlines = 0;
@@ -13811,7 +13828,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.4", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.5", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18654,7 +18671,15 @@ function rollBack(store, decision, record, isDoneByHand) {
   if (Array.isArray(outcome)) return done({ ...mark(store, caseId, "rolled_back"), executed: !0, revertedCommits: outcome, compensation: undo });
   if (!("kind" in outcome)) return outcome;
   let { reason, code: reasonCode, params } = outcome, why = { executed: !1, manualRequired: !0, reason, reasonCode, ...params ? { reasonParams: params } : {}, compensation: undo };
-  return isDoneByHand ? done({ ...mark(store, caseId, "rolled_back"), ...why }) : done({ caseId, reviewStatus, ...why, nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual` }, 3);
+  if (isDoneByHand) return done({ ...mark(store, caseId, "rolled_back"), ...why });
+  let retry = `owlgate decide-review ${caseId} --rollback`;
+  return outcome.beforeRetry ? done({
+    caseId,
+    reviewStatus,
+    ...why,
+    compensation: { kind: "manual_steps", summary: outcome.beforeRetry },
+    nextCommand: retry
+  }, 3) : done({ caseId, reviewStatus, ...why, nextCommand: `${retry} --confirm-manual` }, 3);
 }
 function parseCompensation(raw) {
   if (!raw?.trim()) return null;
@@ -18681,7 +18706,7 @@ function checkManualSteps({ worktreePath }, { command }) {
 function revertCommits({ record, undo, baseSha }) {
   let { worktreePath: cwd, caseId } = record, git2 = (...args) => runGit(cwd, args), elsewhere = findOtherPlace(record, undo);
   if (elsewhere) return elsewhere;
-  if (git2("status", "--porcelain")) return failure2("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
+  if (hasLocalChanges(cwd)) return failure2("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
   let headSha = git2("rev-parse", "HEAD"), base7 = short(baseSha);
   if (headSha.startsWith(baseSha)) return failure2("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`, 2);
   if (!isCommitAncestor(cwd, baseSha, "HEAD")) return failure2("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`, 2);
@@ -18693,6 +18718,15 @@ function revertCommits({ record, undo, baseSha }) {
   });
   if (named.length === 0)
     return manual("missing_attribution_trailer", `None of the ${count2} commit(s) in ${base7}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`, { count: count2, baseSha7: base7, caseId });
+  let busy = hasGitOperationInProgress(cwd);
+  if (busy === null) return {
+    ...manual("git_state_unverified", "Could not check for a Git operation in progress"),
+    beforeRetry: "Check the worktree's Git state before retrying automatic rollback"
+  };
+  if (busy) return {
+    ...manual("git_operation_in_progress", "A Git operation is already in progress"),
+    beforeRetry: "Finish the existing Git operation before retrying automatic rollback"
+  };
   try {
     git2("revert", "--no-edit", ...named);
   } catch (err) {
