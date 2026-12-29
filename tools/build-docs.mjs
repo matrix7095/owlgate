@@ -175,5 +175,5 @@ for(const [name,html] of pages) {
   }
   writeFileSync(resolve(out,name),html);
 }
-writeFileSync(resolve(out,'sitemap.xml'),'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+[...pages.keys()].map(x=>'<url><loc>'+url+x+'</loc></url>').join('')+'</urlset>');
+writeFileSync(resolve(out,'sitemap.xml'),'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+Object.keys(titles).map(file).map(x=>'<url><loc>'+url+x+'</loc></url>').join('')+'</urlset>');
 console.log('Built and checked '+pages.size+' pages.');
