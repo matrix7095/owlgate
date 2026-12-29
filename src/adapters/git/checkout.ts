@@ -165,17 +165,16 @@ const NO_ROOTS: CheckoutRootInspection = { linkedPrimary: null, effectivePrimary
 
 export function inspectCheckoutRoots(checkoutPath: string): CheckoutRootInspection {
   try {
-    const trimmed = checkoutPath.trim();
     // On macOS a look at /home can wait for the automounter.
-    if (!trimmed || (process.platform === "darwin" && /^\/home(?:\/|$)/.test(trimmed))) return NO_ROOTS;
-    const dotGit = join(trimmed, ".git");
+    if (!checkoutPath.trim() || (process.platform === "darwin" && /^\/home(?:\/|$)/.test(checkoutPath))) return NO_ROOTS;
+    const dotGit = join(checkoutPath, ".git");
     const st = statSync(dotGit, { throwIfNoEntry: false });
     if (st?.isFile()) {
-      const prim = resolvePrimaryRepoRoot(trimmed);
+      const prim = resolvePrimaryRepoRoot(checkoutPath);
       return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
     }
-    if (st?.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed)) {
-      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) };
+    if (st?.isDirectory() && isNonBarePrimaryGitDir(dotGit, checkoutPath)) {
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(checkoutPath) };
     }
   } catch {}
   return NO_ROOTS;

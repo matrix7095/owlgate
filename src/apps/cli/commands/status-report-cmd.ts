@@ -62,10 +62,10 @@ function readLimit(raw = ""): number | "all" | null {
 }
 
 export function handleV1Report({ flags }: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {}): CommandResult {
-  const refuse = (code: string, message: string) => errorOutput("report", code, message, 2), since = stringFlag(flags, "since"), rawDays = stringFlag(flags, "days"), dir = stringFlag(flags, "repo-root")?.trim();
+  const refuse = (code: string, message: string) => errorOutput("report", code, message, 2), since = stringFlag(flags, "since"), rawDays = stringFlag(flags, "days"), dir = stringFlag(flags, "repo-root");
   if (since && rawDays) return refuse("INVALID_ARGUMENT", "Cannot combine --since and --days.");
   if (rawDays !== undefined && !(/^[1-9]\d*$/.test(rawDays.trim()) && Number(rawDays) <= MAX_DAYS)) return refuse("INVALID_DAYS", `Invalid --days "${rawDays}" (expected integer 1..${MAX_DAYS}).`);
-  if (flags.has("repo-root") && !dir) return refuse("INVALID_REPO_ROOT", "Expected a directory path after --repo-root.");
+  if (flags.has("repo-root") && !dir?.trim()) return refuse("INVALID_REPO_ROOT", "Expected a directory path after --repo-root.");
   const isForProject = Boolean(dir) || boolFlag(flags, "project"), target = resolveTarget(ctx.cwd, dir), host = { ...REAL_HOST, ...deps }, project = isForProject ? locateReportProject(target, host) : null;
   if (isForProject && !project) return refuse("INVALID_REPO_ROOT", `Cannot resolve Git repository at "${target}".`);
   const days = rawDays !== undefined ? Number(rawDays) : isForProject && !since ? 30 : null, sinceMs = since !== undefined ? parseIsoCutoff(since) : Date.now() - (days ?? 1) * DAY_MS;

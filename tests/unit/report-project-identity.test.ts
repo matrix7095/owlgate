@@ -1,10 +1,13 @@
-import { join } from "node:path";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { expect, it } from "vitest";
+import { canonicalProjectPathKey } from "../../src/adapters/fs/project-path.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { encodeConfirmedPlan } from "../../src/kernel/round-outcome.js";
-import { createGitRepoTemplate } from "../helpers/git-template.js";
+import { cloneGitRepoTemplate, createGitRepoTemplate } from "../helpers/git-template.js";
 
 const since = "2026-12-01T00:00:00Z";
 const origin = "https://gitlab.com/group-a/team/app.git";
@@ -20,6 +23,51 @@ function record(db: SqliteV1Store, worktreePath: string, caseId: string, status:
     sessionId: null, cliVersion: null, promptHash: null, startedAt, endedAt,
     result: status === "error" ? null : JSON.stringify({ verdict: status.toUpperCase() }) });
 }
+
+it.skipIf(process.platform === "win32")("keeps trailing spaces in project roots and groups linked checkouts", async () => {
+  const template = createGitRepoTemplate({ files: { "file.txt": "initial" } });
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-report-")));
+  const v1DbPath = join(base, "history.db"), db = new SqliteV1Store(v1DbPath);
+  try {
+    const checkout = (name: string) => cloneGitRepoTemplate(template, join(base, name));
+    const app = checkout("app"), spaced = checkout("app "), other = checkout("other");
+    const linked = join(base, "linked"), alias = join(base, "alias");
+    runGit(app, ["worktree", "add", "--detach", linked]);
+    symlinkSync(spaced, alias, "dir");
+    record(db, app, "rev-app", "pass", "local/app");
+    record(db, spaced, "rev-spaced", "block", "local/app ");
+    record(db, other, "rev-other", "block", "local/other");
+    record(db, linked, "rev-linked", "pass", "local/app");
+    const report = async (cwd: string, ...flags: string[]) =>
+      (await runCli(["report", "--since", since, ...flags], { cwd, v1DbPath })).output.data;
+    for (const [path, repoRoot, passed, blocked] of [
+      [app, app, 2, 0], [spaced, spaced, 0, 1], [other, other, 0, 1], [linked, app, 2, 0],
+    ] as const) {
+      const expected = {
+        scope: { repoRoot, repo: "local/" + basename(repoRoot) }, reviews: { passed, blocked },
+        quality: { reviewedCases: passed + blocked }, activity: { dispatchedReviewerRounds: passed + blocked },
+      };
+      expect(await report(path, "--project")).toMatchObject(expected);
+      expect(await report(base, "--repo-root", path)).toMatchObject(expected);
+    }
+    expect(await report(base, "--repo-root", alias)).toMatchObject({
+      scope: { repoRoot: spaced }, reviews: { passed: 0, blocked: 1 },
+    });
+    expect(canonicalProjectPathKey("//" + alias + "/")).toBe(spaced);
+    expect(await report(base)).toMatchObject({ totalCases: 4, reviews: { passed: 2, blocked: 2 } });
+  } finally {
+    db.close();
+    template.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")("keeps literal POSIX backslashes distinct from Windows separators", () => {
+  const key = canonicalProjectPathKey;
+  expect(key("/work/app\\name")).not.toBe(key("/work/app/name"));
+  expect(key("\\\\?\\C:\\Work\\App\\")).toBe(key("c:/work/app"));
+  expect(key("\\\\?\\UNC\\Server\\Share\\App\\")).toBe(key("//server/share/app"));
+});
 
 it("keeps matching clones and separates namespaces and hosts even with identical short names", async () => {
   const root = createGitRepoTemplate(), cwd = root.dir, v1DbPath = join(cwd, "history.db");
