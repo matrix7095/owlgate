@@ -48,16 +48,19 @@ export interface GuidanceChange {
   readonly warnings: readonly string[]; readonly codexTrust?: CodexTrustReceipt; readonly status: GuidanceStatusPayload;
 }
 
-/** Installs or removes the hooks and the skill for one agent, or for all. The first installation also switches the reminders on. */
+/** Installing hooks for a new agent also switches reminders on. */
 export async function changeGuidance(action: "install" | "uninstall", agent: string | undefined, given: GuidanceRuntimeOptions): Promise<GuidanceChange | { readonly unsupported: string }> {
   const named = agent === undefined ? null : normalizeGuidanceAgentId(agent);
   if (named !== null && !isSupportedGuidanceAgent(named)) return { unsupported: `Unsupported agent "${agent}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")} (alias: agy).` };
   const agents = named === null ? findInstalledAgents(given) : null, isInstall = action === "install", targets = agents ? agents.map((a) => a.id).filter(isSupportedGuidanceAgent) : [named!];
-  const isHooked = (id: GuidanceAgentId) => inspectClientGuidanceHooks(id, given).some((p) => p.installed), isNew = isInstall && targets.some((id) => !isHooked(id));
+  const isHooked = (id: GuidanceAgentId) => inspectClientGuidanceHooks(id, given).some((p) => p.installed);
   const updatedPaths: string[] = [], warnings: string[] = [];
+  let addedHooks = false;
   let preservedInertSlots = 0, codexTrust: CodexTrustReceipt | undefined;
   for (const id of targets) {
+    const isNew = isInstall && !isHooked(id);
     const hooks = isInstall ? installClientGuidanceHooks(id, given) : uninstallClientGuidanceHooks(id, given);
+    if (isNew && hooks.updatedPaths.length > 0) addedHooks = true;
     if (hooks.codexPending) codexTrust = await trustInstalledCodexHooks(hooks.codexPending, given);
     // Two agents can share one copy of the skill, so it stays while another one still uses it.
     const skill = isInstall ? installAgentSkill(id, given) : uninstallAgentSkill(id, SUPPORTED_GUIDANCE_AGENTS.filter((other) => other !== id && isHooked(other)), given);
@@ -66,6 +69,6 @@ export async function changeGuidance(action: "install" | "uninstall", agent: str
     preservedInertSlots += hooks.preservedInertSlots;
   }
   if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${isInstall ? "written" : "modified"}.`);
-  if (isNew) switchGuidance(given, true);
+  if (addedHooks) switchGuidance(given, true);
   return { targets, updatedPaths, preservedInertSlots, warnings, ...(codexTrust ? { codexTrust } : {}), status: buildGuidanceStatus(agents ? { ...given, installedAgents: agents } : given) };
 }

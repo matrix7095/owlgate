@@ -180,6 +180,43 @@ describe("agent skill install", () => {
     expect(skillState("claude")).toBe("ready");
     expect(buildGuidanceStatus(options()).enabled).toBe(false);
   });
+
+  it.each([
+    { target: "Antigravity", agent: "antigravity" },
+    { target: "all agents", agent: undefined },
+  ])("keeps reminders paused when installing $target adds no new hooks", async ({ agent }) => {
+    const opts = options(undefined, ["claude", "antigravity"]);
+    const hooks = join(home, ".gemini", "config", "hooks.json");
+    mkdirSync(dirname(hooks), { recursive: true });
+    writeFileSync(hooks, "{ invalid json");
+    await run("install", "claude", opts);
+    await run("off", undefined, opts);
+    const paused = {
+      enabled: false,
+      agents: [{ id: "claude", state: "paused_by_switch" }, { id: "antigravity", state: "not_installed" }],
+    };
+    expect(buildGuidanceStatus(opts)).toMatchObject(paused);
+
+    const result = await run("install", agent, opts);
+    expect(result.output.warnings?.join()).toContain("not valid JSON");
+    expect(readFileSync(hooks, "utf8")).toBe("{ invalid json");
+    expect(result.output.data).toMatchObject(paused);
+    expect(buildGuidanceStatus(opts)).toMatchObject(paused);
+  });
+
+  it("resumes reminders for new hooks but leaves them paused on reinstall", async () => {
+    const opts = options(undefined, ["claude", "antigravity"]);
+    await run("install", "claude", opts);
+    await run("off", undefined, opts);
+    await run("install", "claude", opts);
+    expect(buildGuidanceStatus(opts).enabled).toBe(false);
+
+    await run("install", "antigravity", opts);
+    expect(buildGuidanceStatus(opts)).toMatchObject({
+      enabled: true,
+      agents: [{ id: "claude", state: "active" }, { id: "antigravity", state: "active" }],
+    });
+  });
 });
 
 describe("session_start skill refresh", () => {
