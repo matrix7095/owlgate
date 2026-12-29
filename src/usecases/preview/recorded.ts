@@ -1,7 +1,7 @@
 import { resolveHeadSha } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { isOpen } from "../../kernel/pipeline/blockers.js";
-import { decodeRoundOutcome, type RoundOutcome } from "../../kernel/round-outcome.js";
+import { decodeRoundOutcome, nonEmptyString, parseStored, type RoundOutcome } from "../../kernel/round-outcome.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../evidence/plan-gate.js";
 import { resolveRepoContext, type RepoContext } from "../repo.js";
@@ -20,6 +20,7 @@ export interface RecordedCase {
   /** Set when Oracle stopped the plan. */
   readonly isStopped: boolean;
   readonly openBlockers: readonly FindingRecord[];
+  readonly delegationDecision?: ReturnType<typeof readDelegationDecision>;
 }
 export type Recorded =
   | RecordedCase
@@ -29,7 +30,10 @@ export type Recorded =
 
 export const findRecorded = (target: string, dir: string | undefined, ctx: RuntimeContext): Recorded => readLedger(ctx, (store) => {
   const record = store.getCase(target);
-  if (record) return describeCase(record, store.listRounds(target).at(-1) ?? null, true, listOpenBlockers(store, record));
+  if (record) return {
+    ...describeCase(record, store.listRounds(target).at(-1) ?? null, true, listOpenBlockers(store, record)),
+    delegationDecision: readDelegationDecision(store, record),
+  };
   const at = tryLocate(target, dir ?? ctx.cwd);
   if (!at && (target === "HEAD" || dir)) return { kind: "unresolved" };
   const found = store.findByCommit(at?.headSha ?? target, at?.repo);
@@ -37,6 +41,14 @@ export const findRecorded = (target: string, dir: string | undefined, ctx: Runti
   if (found) return describeCase(found.caseRecord, found.round, false, []);
   return (at?.headSha && describePlanGate(at.repoRoot, at.headSha)) || { kind: "none" };
 });
+
+function readDelegationDecision(store: SqliteV1Store, { caseId, role, kind, status }: CaseRecord) {
+  if (role !== "oracle" || kind !== "decide" || status !== "decided") return null;
+  const decision = store.getDelegationDecision(caseId);
+  if (!decision) return null;
+  const { optionId, rationale, reviewStatus, confidence, compensationJson } = decision;
+  return { optionId, rationale, reviewStatus, confidence, compensationSummary: nonEmptyString(parseStored(compensationJson)?.["summary"]) };
+}
 
 /** Null outside a repository, and for `HEAD` on a branch without commits. */
 function tryLocate(target: string, dir: string): (RepoContext & { readonly headSha: string | null }) | null {

@@ -182,8 +182,14 @@ export class SqliteV1Store implements StorePort {
   settleDelegatedDecisionAtomically(input: DecisionSettlement): DecisionSettled { return settleDecision(this.sql, (key) => this.getSetting(key), input); }
   upsertDelegationDecision(record: DelegationDecisionRecord): void { DECISIONS.upsert(this.sql, record); }
   getDelegationDecision(caseId: string): DelegationDecisionRecord | null {
-    const row = this.sql.get("SELECT * FROM delegation_decisions WHERE case_id = ?", caseId);
-    return row ? DECISIONS.read(row) : null;
+    try {
+      const row = this.sql.get("SELECT * FROM delegation_decisions WHERE case_id = ?", caseId);
+      return row ? DECISIONS.read(row) : null;
+    } catch (error) {
+      // Read-only ledgers can contain decide cases from before delegation was recorded separately.
+      if (error instanceof Error && error.message === "no such table: delegation_decisions") return null;
+      throw error;
+    }
   }
   listDelegationDecisions(filter: { readonly sinceIso?: string; readonly reviewStatus?: DelegationReviewStatus; readonly limit?: number } = {}): readonly DelegationDecisionRecord[] {
     return selectRecent(this.sql, "delegation_decisions", DECISIONS, [["review_status = ?", filter.reviewStatus]], { column: "created_at", since: filter.sinceIso }, filter.limit);

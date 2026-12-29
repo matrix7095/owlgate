@@ -75,7 +75,7 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
     ],
   },
   why: {
-    syntax: "why [ref|case_id]", group: "Plan & Policy", summary: "Explain which policy rule matched and why a model was chosen, and show a question that waits for the owner",
+    syntax: "why [ref|case_id]", group: "Plan & Policy", summary: "Explain a policy match, model selection or delegated choice, or show a question waiting for the owner",
     usage: "owlgate why [HEAD | <sha> | <case_id>] [--event <push|pr_create|pr_merge|manual>] [--repo-root <dir>] [--json]",
     examples: ["owlgate why HEAD", "owlgate why rev-1a2b3c4d", "owlgate policy test --json | owlgate why"],
     flags: [option("event", "<push|pr_create|pr_merge|manual>", "Event to evaluate when previewing workspace policy"), REPO_ROOT],
