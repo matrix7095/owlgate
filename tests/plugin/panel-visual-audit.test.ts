@@ -6,6 +6,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { resolvePrimaryRepoName } from "../../src/adapters/git/index.js";
 import { assertCleanMountedPanel } from "../../tools/orca-smoke-assert.mjs";
+import { PANEL_PARTS, resolveChangedPanelTargets } from "../../tools/resolve-changed-panel-views.mjs";
 
 const REQUIRE_ORCA_CHECK = process.env["OWLGATE_REQUIRE_ORCA_CHECK"] === "1";
 
@@ -117,6 +118,16 @@ describe("Orca plugin visual & UX contracts", () => {
       expect(resolvePrimaryRepoName(wtDir)).toBe("my-real-repo");
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("emits both registered locales for every mapped desktop view", () => {
+    const registered = extractExportedPanelCheckScenarios(join(process.cwd(), "src/apps/plugin/panel.check.ts"));
+    for (const [part, bases] of PANEL_PARTS) {
+      const expected = bases.flatMap((base) => [base, `${base}_en`]);
+      const { views } = resolveChangedPanelTargets([part]);
+      expect(views, part).toEqual(expect.arrayContaining(expected));
+      expect(registered, part).toEqual(expect.arrayContaining(views));
     }
   });
 

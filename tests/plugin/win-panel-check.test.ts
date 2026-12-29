@@ -583,6 +583,36 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
 });
 
 describe("tools/resolve-changed-panel-views.mjs selective visual regression mapping", () => {
+  it("selects the bilingual delegation countdown for its formatter and skips documentation alone", () => {
+    const formatter = ["src/kernel/delegation-time.ts"];
+    expect(resolveChangedPanelTargets(formatter)).toMatchObject({
+      skip: false,
+      fullRebuild: false,
+      views: ["delegation_active", "delegation_active_en"],
+    });
+    expect(resolveChangedPanelTargets(formatter, { locale: "zh-CN" }).views).toEqual(["delegation_active"]);
+    expect(resolveChangedPanelTargets(formatter, { locale: "en" }).views).toEqual(["delegation_active_en"]);
+    expect(resolveChangedPanelTargets(["docs/guide/maintainer-workflow.md"])).toMatchObject({
+      skip: true,
+      fullRebuild: false,
+      views: [],
+    });
+  });
+
+  it("keeps expanded details in the selection alongside shared panel changes", () => {
+    const step = "src/apps/plugin/panel/timeline/step-detail.tsx";
+    const rubric = "src/apps/plugin/panel/settings/rubrics-section.tsx";
+    const shared = "src/apps/plugin/panel/ui/surfaces.ts";
+    const expanded = ["timeline_step_open", "timeline_step_open_en", "settings_rubric_open", "settings_rubric_open_en"];
+    const fallback = resolveChangedPanelTargets([shared]);
+    expect(fallback.fullRebuild).toBe(true);
+    expect(fallback.views).toHaveLength(22);
+    expect(fallback.views.filter((name) => expanded.includes(name))).toEqual([]);
+    const mixed = resolveChangedPanelTargets([step, rubric, shared]);
+    expect(mixed.fullRebuild).toBe(true);
+    expect(mixed.views).toEqual(expect.arrayContaining([...fallback.views, ...expanded]));
+  });
+
   it("maps narrow sub-modules to targeted scenarios, skips non-UI edits, and fails closed on shared plugin files", () => {
     expect(resolveChangedPanelTargets(["docs/guide/foo.md", "src/apps/cli/commands/status-report-cmd.ts"])).toMatchObject({
       skip: true,
@@ -613,12 +643,18 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
 
     for (const file of ["attention.ts", "blockers.ts"]) expect(resolveChangedPanelTargets([`src/kernel/pipeline/${file}`]).views, file).toEqual(timelineOnly.views);
 
-    const withDecisions = [...timelineOnly.views, "delegation_active", "delegation_active_en"];
-    for (const file of ["view.tsx", "parts.tsx", "host-scope.tsx"]) expect(resolveChangedPanelTargets([`src/apps/plugin/panel/timeline/${file}`]).views, file).toEqual(withDecisions);
+    const timelineViews = [...timelineOnly.views, "delegation_active", "delegation_active_en", "timeline_step_open", "timeline_step_open_en"];
+    for (const file of ["view.tsx", "parts.tsx", "host-scope.tsx", "step-list.tsx", "step-detail.tsx", "step-findings.tsx"]) {
+      expect(resolveChangedPanelTargets([`src/apps/plugin/panel/timeline/${file}`]).views, file).toEqual(timelineViews);
+    }
     expect(resolveChangedPanelTargets(["src/apps/plugin/panel/policy/compensation.ts"]).views).toEqual(["delegation_active", "delegation_active_en"]);
 
     const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/policy/rubrics.ts"], { locale: "en" });
-    expect(rubricsEn.views).toEqual(["settings_policy_en"]);
+    expect(rubricsEn.views).toEqual(["settings_policy_en", "settings_rubric_open_en"]);
+    expect(resolveChangedPanelTargets(["src/apps/plugin/panel/settings/rubrics-section.tsx"]).views).toEqual([
+      "settings_policy", "settings_policy_en", "settings_policy_dirty", "settings_policy_dirty_en",
+      "settings_rubric_open", "settings_rubric_open_en",
+    ]);
 
     for (const [part] of PANEL_PARTS) expect(existsSync(join(REPO_ROOT, part)), part).toBe(true);
 
@@ -732,7 +768,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     return m ? m[1]!.split(",").filter(Boolean) : [];
   }
 
-  it("fails closed to full coverage when git base ref is unavailable or has no merge-base, while skipping clean empty diffs (F1)", () => {
+  it("falls back to representative desktop views when Git discovery fails and skips clean diffs (F1)", () => {
     const repo = makeTempGitPluginRepo();
     const resolverPath = join(REPO_ROOT, "tools/resolve-changed-panel-views.mjs");
     try {
@@ -757,7 +793,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
         { cwd: REPO_ROOT, encoding: "utf8" },
       );
       expect(missingRes.status).toBe(0);
-      expect(missingRes.stderr).toContain("falling back to full coverage");
+      expect(missingRes.stderr).toContain("falling back to representative desktop views");
       const missingJson = JSON.parse(missingRes.stdout) as { skip: boolean; fullRebuild: boolean; discoveryFailed: boolean; views: string[] };
       expect(missingJson.skip).toBe(false);
       expect(missingJson.fullRebuild).toBe(true);
@@ -783,7 +819,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
         { cwd: REPO_ROOT, encoding: "utf8" },
       );
       expect(noMergeBaseRes.status).toBe(0);
-      expect(noMergeBaseRes.stderr).toContain("falling back to full coverage");
+      expect(noMergeBaseRes.stderr).toContain("falling back to representative desktop views");
       const orphanJson = JSON.parse(noMergeBaseRes.stdout) as { skip: boolean; fullRebuild: boolean; discoveryFailed: boolean; views: string[] };
       expect(orphanJson.skip).toBe(false);
       expect(orphanJson.fullRebuild).toBe(true);
@@ -794,7 +830,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     }
   });
 
-  it.skipIf(!CAN_RUN_BASH)("passes resolved delegation_active/_en views and full-coverage fallback into win-panel-check.sh --shots --changed (F1/F3)", () => {
+  it.skipIf(!CAN_RUN_BASH)("passes resolved delegation_active/_en views and the representative fallback into win-panel-check.sh --shots --changed (F1/F3)", () => {
     const repo = makeTempGitPluginRepo();
     const fixture = makeFixtureTarball({
       "delegation_active-dark-360.png": "FAKE-PNG",
