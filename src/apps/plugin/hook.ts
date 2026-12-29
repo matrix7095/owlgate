@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import type { OrcaToolBeforeEvent } from "orca/worker";
-import { expandLeadingTilde } from "../../adapters/fs/path.js";
-import { resolveCurrentBranch } from "../../adapters/git/index.js";
-import { findForcePushTargets, matchGatedShellCommand } from "../../kernel/hook-match.js";
+import { expandLeadingTilde, normalizeWorktreePath } from "../../adapters/fs/path.js";
+import { resolveCurrentBranch, resolveRepoRoot } from "../../adapters/git/index.js";
+import { findForcePushTargets, matchGatedShellCommands } from "../../kernel/hook-match.js";
+import type { PolicyEvent } from "../../kernel/policy.js";
 import { evaluateLocalReviewGate, type ReviewGateResult } from "../../usecases/push/gate.js";
 import { type GateNoticeItem } from "../../usecases/push/notices.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
@@ -12,13 +13,28 @@ import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 const FORCE_PUSH_DENY =
   "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
 
+/** The folder that a command works in after its directory changes. Null when that is unknown or missing. */
+function targetFolder(dirs: readonly string[], cwd: string | null): string | null {
+  const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
+  const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
+  if (!target || !existsSync(target)) return null;
+  // A linked checkout has a .git file, while the primary checkout has a directory.
+  return basename(target) === ".git" ? dirname(target) : target;
+}
+
+/** The checkout that a command pushes, or the caller's own when the command does not lead to another one. */
+function pushedCheckout(dirs: readonly string[], cwd: string): string {
+  for (const folder of [targetFolder(dirs, cwd), cwd]) {
+    try { if (folder) return resolveRepoRoot(folder); } catch { /* Not in a checkout. */ }
+  }
+  return cwd;
+}
+
 /** Red line, separate from review reminders: an agent never force-pushes main/master. */
 function forcePushesDefaultBranch(command: string, cwd: string | null): boolean {
   return findForcePushTargets(command).some(({ dirs, branch }) => {
     if (branch === "default") return true;
-    const paths = [...(cwd ? [cwd] : []), ...dirs.map((dir) => expandLeadingTilde(dir, homedir()))];
-    const target = paths.some((path) => isAbsolute(path)) ? resolve(...paths) : null;
-    const checkout = target && existsSync(target) ? target : cwd;
+    const checkout = targetFolder(dirs, cwd) ?? cwd;
     if (!checkout) return false;
     try { return /^(?:main|master)$/.test(resolveCurrentBranch(checkout)); } catch { return false; }
   });
@@ -169,6 +185,16 @@ function extractRepoPathFromEvent(event: OrcaToolBeforeEvent, options?: ToolBefo
   return null;
 }
 
+/** Tells the owner what the review record says about the commit checked out there. */
+function remindAboutCheckout(repoRoot: string, event: PolicyEvent, options?: ToolBeforeHookOptions): void {
+  const gate = evaluateLocalReviewGate({ repoRoot, event, ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}) });
+  const locale = options?.locale ?? DEFAULT_LOCALE, localized = formatGateNotification(gate, locale);
+  if (gate.decision === "deny") {
+    const body = formatReviewReminder(gate, locale);
+    options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }), localized && gate.reason !== "policy_config_error" ? `${body}\n${localized.body}` : body);
+  } else if (localized) options?.onNotify?.(localized.title, localized.body);
+}
+
 export function evaluateToolBeforeHook(
   event: OrcaToolBeforeEvent,
   options?: ToolBeforeHookOptions,
@@ -182,21 +208,15 @@ export function evaluateToolBeforeHook(
           : "";
     if (!cmdText) return undefined;
     const repoRoot = extractRepoPathFromEvent(event, options);
-    const matched = matchGatedShellCommand(cmdText);
-    if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
-    if (repoRoot && matched) {
-      const gate = evaluateLocalReviewGate({
-        repoRoot,
-        event: matched.event,
-        ...(options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}),
-      });
-      const locale = options?.locale ?? DEFAULT_LOCALE;
-      const localized = formatGateNotification(gate, locale);
-      if (gate.decision === "deny") {
-        const body = formatReviewReminder(gate, locale);
-        options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }),
-          localized && gate.reason !== "policy_config_error" ? `${body}\n${localized.body}` : body);
-      } else if (localized) options?.onNotify?.(localized.title, localized.body);
+    const matched = matchGatedShellCommands(cmdText);
+    if (matched.length > 0 && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
+    if (!repoRoot) return undefined;
+    // One reminder for each checkout, however the line spells its path.
+    const checked = new Set<string>();
+    for (const [first] of Map.groupBy(matched, ({ dirs }) => JSON.stringify(dirs)).values()) {
+      const { event: policyEvent, dirs } = first!, checkout = pushedCheckout(dirs, repoRoot), key = normalizeWorktreePath(checkout);
+      if (!checked.has(key)) remindAboutCheckout(checkout, policyEvent, options);
+      checked.add(key);
     }
     return undefined;
   } catch {

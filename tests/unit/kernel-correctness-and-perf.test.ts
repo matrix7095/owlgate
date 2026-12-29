@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
 import { isValidIanaTimezone, parseUntilMs } from "../../src/kernel/delegation.js";
-import { matchGatedShellCommand } from "../../src/kernel/hook-match.js";
+import { matchGatedShellCommands } from "../../src/kernel/hook-match.js";
 import { validateOracleConclusionSemantics } from "../../src/kernel/oracle-check.js";
 import { parsePlanMarkdownSections } from "../../src/kernel/plan-sections.js";
 import { decide, isGeneratedArtifactPath, pickOracleModel } from "../../src/kernel/policy.js";
@@ -22,8 +22,8 @@ describe("Kernel PR 1: correctness, generated-path safety, and delegation/policy
       ["gh --repo matrix7095/owlgate pr create --fill", "pr_create", "gh pr create"],
       ["gh --hostname ghe.corp -R o/r pr -R o/r2 merge 7", "pr_merge", "gh pr merge"],
       ["gh --repo=o/r pr create", "pr_create", "gh pr create"],
-    ] as const) expect(matchGatedShellCommand(cmd)).toEqual({ event, matched });
-    for (const cmd of ["gh -R o/r issue create", "gh -R", 'echo "gh -R o/r pr merge 1"']) expect(matchGatedShellCommand(cmd)).toBeNull();
+    ] as const) expect(matchGatedShellCommands(cmd)).toEqual([{ event, matched, dirs: [] }]);
+    for (const cmd of ["gh -R o/r issue create", "gh -R", 'echo "gh -R o/r pr merge 1"']) expect(matchGatedShellCommands(cmd)).toEqual([]);
   });
 
   it("keeps kernel isGeneratedArtifactPath repo-agnostic while check-pr-governance excludes OwlGate repo dirs", () => {

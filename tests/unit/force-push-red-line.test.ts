@@ -73,6 +73,17 @@ describe("force-push red line across checkouts", () => {
     if (denied) expect(res?.deny, `${dir}: ${command}`).toContain("L2");
     else expect(res, `${dir}: ${command}`).toBeUndefined();
   };
+  it("uses the original checkout for the foreground command and the launch checkout for heredocs", () => {
+    for (const [cwd, command] of [
+      [primary, "cd ../feature && (git status) &&\necho done & git push --force origin HEAD"],
+      [feature, "cd ../primary && bash <<'EOF' &\ngit push --force origin HEAD\nEOF\nwait"],
+    ] as const) {
+      expect(findForcePushTargets(command)[0]?.dirs).toEqual(cwd === feature ? ["../primary"] : []);
+      expectDenied(cwd, command, true);
+      expectDenied(cwd, command, true);
+    }
+  });
+
   const checkAll = () => {
     for (const push of ["push --force", "push --force origin HEAD", 'push --force origin "HEAD" 2>&1', "push origin +HEAD"]) {
       calls += 1;
@@ -81,6 +92,9 @@ describe("force-push red line across checkouts", () => {
       expectDenied(feature, `git -C ../primary ${push}`, true);
       expectDenied(feature, `git -C .. -C primary ${push}`, true);
       expectDenied(feature, `git --git-dir=../primary/.git ${push}`, true);
+      expectDenied(primary, `cd ../feature && git status & git ${push}`, true);
+      expectDenied(feature, `git --git-dir=.git -C ../primary ${push}`, true);
+      expectDenied(primary, `git -C ../feature --git-dir=.git ${push}`, false);
       expectDenied(feature, `cd ../primary && git ${push}`, true);
       expectDenied(primary, `git -C ../feature ${push}`, false);
       expectDenied(primary, `git -C "${feature}" ${push}`, false);
