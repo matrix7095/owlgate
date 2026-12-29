@@ -20,6 +20,7 @@ import {
   MACOS_CHECK,
   rerunFailedWorkflowRun,
   type QuietWindowInput,
+  type ReleaseCheckEntry,
   type ReleasePullRequestInfo,
 } from "../../tools/release-window.js";
 import { cloneGitRepoTemplate, copyDirectoryRecursiveSync, createGitRepoTemplate } from "../helpers/git-template.js";
@@ -245,6 +246,81 @@ describe("evaluateQuietWindowMerge", () => {
         }),
       ),
     ).toMatchObject({ shouldMerge: false, code: "CHECK_FAILED" });
+  });
+
+  describe("same-head PR Governance edits", () => {
+    const pr = makeBasePr();
+    const name = "PR Governance (ADR & Changeset)";
+    const others = pr.statusCheckRollup.filter((check) => check.name !== name);
+    const run = (runNumber: number, conclusion: string | null) => ({
+      name, status: conclusion === null ? "QUEUED" : "COMPLETED", conclusion,
+      checkSuite: {
+        app: { slug: "github-actions" },
+        commit: { oid: pr.headRefOid },
+        matchingPullRequests: { nodes: [{ number: pr.number }] },
+        workflowRun: {
+          event: "pull_request", runNumber,
+          file: { path: ".github/workflows/pr-governance.yml" },
+          workflow: { id: "workflow-1" },
+        },
+      },
+    });
+    const decide = (...checks: ReleaseCheckEntry[]) => evaluateQuietWindowMerge(
+      makeBaseInput({ pr: { ...pr, statusCheckRollup: [...others, ...checks] } }),
+    );
+
+    it("uses the workflow run number across edits even when the rollup is out of order", () => {
+      const first = run(1, "SUCCESS");
+      const failed = run(2, "FAILURE");
+      const restored = run(3, "SUCCESS");
+      expect(decide(failed, first, restored).shouldMerge).toBe(true);
+      expect(decide(restored, failed, first).shouldMerge).toBe(true);
+      expect(decide(restored, run(2, "CANCELLED")).shouldMerge).toBe(true);
+      expect(decide(failed, first)).toMatchObject({ shouldMerge: false, code: "CHECK_FAILED" });
+      expect(decide(first, run(2, null))).toMatchObject({ shouldMerge: false, code: "CHECK_PENDING" });
+      expect(decide({ ...run(2, null), status: "IN_PROGRESS" }, first)).toMatchObject({
+        shouldMerge: false, code: "CHECK_PENDING",
+      });
+      expect(decide(run(2, "CANCELLED"), first)).toMatchObject({ shouldMerge: false, code: "CHECK_FAILED" });
+      expect(decide(first, run(2, "SKIPPED"))).toMatchObject({ shouldMerge: false, code: "MISSING_REQUIRED_CHECK" });
+    });
+
+    it("preserves unrelated failures even with another pass for the same name", () => {
+      const failed = { name: "Verify (ubuntu-latest · Node 24)", status: "COMPLETED", conclusion: "FAILURE" };
+      expect(decide(run(1, "FAILURE"), failed, run(2, "SUCCESS"))).toMatchObject({
+        shouldMerge: false, code: "CHECK_FAILED", reason: expect.stringContaining(failed.name),
+      });
+      expect(decide(run(1, "FAILURE"), run(2, "SUCCESS"), { context: "review", state: "ERROR" }))
+        .toMatchObject({ shouldMerge: false, code: "CHECK_FAILED", reason: expect.stringContaining("review") });
+    });
+
+    it("withholds a pass when the run order or the identity of a duplicate is ambiguous", () => {
+      const first = run(1, "SUCCESS");
+      const suite = first.checkSuite;
+      const workflow = suite.workflowRun;
+      const ambiguous: ReleaseCheckEntry[] = [
+        { context: name, state: "SUCCESS" },
+        { name, status: "COMPLETED", conclusion: "SUCCESS" },
+        run(2, "SUCCESS"), run(0, "SUCCESS"), run(1.5, "SUCCESS"),
+        ...[
+          { workflowRun: null },
+          { app: { slug: "another-app" } },
+          { commit: { oid: "b".repeat(40) } },
+          { matchingPullRequests: { nodes: [{ number: pr.number + 1 }] } },
+          { matchingPullRequests: { nodes: [{ number: pr.number }, { number: pr.number + 1 }] } },
+          { workflowRun: { ...workflow, event: "push" } },
+          { workflowRun: { ...workflow, file: { path: ".github/workflows/ci.yml" } } },
+          { workflowRun: { ...workflow, workflow: { id: "workflow-2" } } },
+        ].map((change) => ({ ...first, checkSuite: { ...suite, ...change } })),
+      ];
+      for (const check of ambiguous) {
+        expect(decide(check, run(2, "SUCCESS"))).toMatchObject({ shouldMerge: false, code: "CHECK_NOT_PASSED" });
+      }
+      const unidentified = (n: number) => ({
+        ...first, checkSuite: { ...suite, workflowRun: { ...workflow, runNumber: n, workflow: { id: " " } } },
+      });
+      expect(decide(unidentified(1), unidentified(2))).toMatchObject({ shouldMerge: false, code: "CHECK_NOT_PASSED" });
+    });
   });
 
   it("blocks when PR is behind main, release workflow is active, or quiet window has not elapsed", () => {

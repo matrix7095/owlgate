@@ -9,6 +9,17 @@ export interface ReleaseCheckEntry {
   readonly status?: string;
   readonly conclusion?: string | null;
   readonly state?: string;
+  readonly checkSuite?: {
+    readonly app: { readonly slug: string } | null;
+    readonly commit: { readonly oid: string };
+    readonly matchingPullRequests: { readonly nodes: readonly { readonly number: number }[] } | null;
+    readonly workflowRun: {
+      readonly event: string;
+      readonly runNumber: number;
+      readonly file: { readonly path: string } | null;
+      readonly workflow: { readonly id: string };
+    } | null;
+  } | null;
 }
 
 export interface ReleasePullRequestInfo {
@@ -214,11 +225,13 @@ export function handleFailedReleaseCiCheck(
   };
 }
 
+const GOVERNANCE_CHECK = "PR Governance (ADR & Changeset)";
+
 export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
   "Verify (ubuntu-latest · Node 24)",
   "Verify (ubuntu-latest · Node 26)",
   "verify-release (windows-latest)",
-  "PR Governance (ADR & Changeset)",
+  GOVERNANCE_CHECK,
 ];
 
 /** Not required, because GitHub often has no macOS machine free and then cancels the job. */
@@ -263,6 +276,38 @@ function normalizeState(value: string | null | undefined): string {
 
 function checkLabel(check: ReleaseCheckEntry): string {
   return check.name ?? check.context ?? "unknown";
+}
+
+// Each PR edit creates a new suite on the same commit. Run numbers increase within
+// one workflow and stay fixed on rerun, even when older jobs start or finish later.
+function currentReleaseChecks(pr: ReleasePullRequestInfo): readonly ReleaseCheckEntry[] | null {
+  const checks = pr.statusCheckRollup;
+  const governance = checks.filter((check) => checkLabel(check) === GOVERNANCE_CHECK);
+  if (governance.length < 2) return checks;
+
+  const workflowId = governance[0]?.checkSuite?.workflowRun?.workflow?.id;
+  if (typeof workflowId !== "string" || !workflowId.trim()) return null;
+  const seen = new Set<number>();
+  let latest: ReleaseCheckEntry | undefined;
+  let highest = 0;
+  for (const check of governance) {
+    const suite = check.checkSuite;
+    const matches = suite?.matchingPullRequests?.nodes;
+    const run = suite?.workflowRun;
+    if (
+      check.name !== GOVERNANCE_CHECK || suite?.app?.slug !== "github-actions" ||
+      suite.commit?.oid !== pr.headRefOid || matches?.length !== 1 || matches[0]?.number !== pr.number ||
+      run?.event !== "pull_request" || run.file?.path !== ".github/workflows/pr-governance.yml" ||
+      run.workflow?.id !== workflowId || !Number.isSafeInteger(run.runNumber) ||
+      run.runNumber < 1 || seen.has(run.runNumber)
+    ) return null;
+    seen.add(run.runNumber);
+    if (run.runNumber > highest) {
+      latest = check;
+      highest = run.runNumber;
+    }
+  }
+  return checks.filter((check) => checkLabel(check) !== GOVERNANCE_CHECK || check === latest);
 }
 
 export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDecision {
@@ -327,8 +372,16 @@ export function evaluateQuietWindowMerge(input: QuietWindowInput): QuietWindowDe
     };
   }
 
+  const checks = currentReleaseChecks(input.pr);
+  if (!checks) {
+    return {
+      shouldMerge: false,
+      code: "CHECK_NOT_PASSED",
+      reason: `Cannot identify the latest "${GOVERNANCE_CHECK}" run on Release PR #${input.pr.number}.`,
+    };
+  }
   const passedCheckNames: string[] = [];
-  for (const check of input.pr.statusCheckRollup) {
+  for (const check of checks) {
     const label = checkLabel(check);
     const conclusion = normalizeState(check.conclusion);
     const status = normalizeState(check.status);
@@ -464,7 +517,6 @@ interface RawGhPullRequest {
   readonly isCrossRepository: boolean;
   readonly headRepository?: { readonly name?: string } | null;
   readonly headRepositoryOwner?: { readonly login?: string } | null;
-  readonly statusCheckRollup?: readonly ReleaseCheckEntry[] | null;
 }
 
 function ghJson<T>(args: readonly string[]): T {
@@ -486,7 +538,45 @@ function writeGithubOutput(key: string, value: string): void {
   }
 }
 
-function normalizePullRequest(raw: RawGhPullRequest): ReleasePullRequestInfo {
+// gh pr list flattens the rollup and omits the workflow run number. Read the
+// contexts directly on the same head SHA that the eventual merge must match.
+export function readReleaseChecks(repo: string, headRefOid: string): readonly ReleaseCheckEntry[] {
+  const [owner, name] = repo.split("/");
+  const query = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+    repository(owner: $owner, name: $name) {
+      object(oid: $sha) {
+        ... on Commit {
+          statusCheckRollup {
+            contexts(first: 100) {
+              pageInfo { hasNextPage }
+              nodes {
+                ... on StatusContext { context state }
+                ... on CheckRun {
+                  name status conclusion
+                  checkSuite {
+                    app { slug }
+                    commit { oid }
+                    matchingPullRequests(first: 2) { nodes { number } }
+                    workflowRun { event runNumber file { path } workflow { id } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }`;
+  const page = ghJson<{ nodes: ReleaseCheckEntry[]; pageInfo: { hasNextPage: boolean } } | null>([
+    "api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`,
+    "-f", `sha=${headRefOid}`, "--jq", ".data.repository.object.statusCheckRollup.contexts",
+  ]);
+  if (!page) return [];
+  if (page.pageInfo?.hasNextPage !== false) throw new Error("Incomplete release check rollup.");
+  return page.nodes;
+}
+
+function normalizePullRequest(raw: RawGhPullRequest): Omit<ReleasePullRequestInfo, "statusCheckRollup"> {
   const owner = raw.headRepositoryOwner?.login?.trim() ?? "";
   const name = raw.headRepository?.name?.trim() ?? "";
   return {
@@ -499,7 +589,6 @@ function normalizePullRequest(raw: RawGhPullRequest): ReleasePullRequestInfo {
     isDraft: raw.isDraft,
     isCrossRepository: raw.isCrossRepository,
     headRepositoryFullName: owner && name ? `${owner}/${name}` : "",
-    statusCheckRollup: raw.statusCheckRollup ?? [],
   };
 }
 
@@ -560,7 +649,7 @@ if (isMain) {
     "--state",
     "open",
     "--json",
-    "number,headRefOid,headRefName,baseRefName,updatedAt,mergeable,isDraft,isCrossRepository,headRepository,headRepositoryOwner,statusCheckRollup",
+    "number,headRefOid,headRefName,baseRefName,updatedAt,mergeable,isDraft,isCrossRepository,headRepository,headRepositoryOwner",
   ]);
   const trustedPrs = rawPrs
     .map(normalizePullRequest)
@@ -571,7 +660,8 @@ if (isMain) {
         candidate.headRefName === "changeset-release/main" &&
         candidate.baseRefName === "main",
     );
-  const pr = trustedPrs[0] ?? null;
+  const candidate = trustedPrs[0];
+  const pr = candidate ? { ...candidate, statusCheckRollup: readReleaseChecks(repo, candidate.headRefOid) } : null;
 
   let mainHeadCommitAt: string | null = null;
   let prBehindMain = 0;
