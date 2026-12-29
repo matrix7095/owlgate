@@ -5,7 +5,7 @@ import { resolveRepoRoot } from "../../adapters/git/index.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import { needsPlan } from "../../kernel/plan-evidence.js";
 import { decide, selectOracleModel, resolveCrossFamilyConfig, type AvailableModel, type ModelPick, type PolicyDecision, type PolicyEvent } from "../../kernel/policy.js";
-import { assessRisk, type RiskAssessment } from "../../kernel/risk.js";
+import { assessFileRisk, type RiskAssessment } from "../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type ResolveRubricsResult, type RubricRole, type RubricStage } from "../../kernel/rubrics.js";
 import { resolveAuthor, type Author } from "../author.js";
@@ -33,7 +33,7 @@ export async function previewPolicy(request: PreviewRequest, ctx: RuntimeContext
 
 function assessChange(repoRoot: string, policy: OwlGatePolicy, { files }: PreviewedChange, glob: PicomatchGlobMatcher, { env }: RuntimeContext): RiskAssessment {
   const rules = loadBundledL2Rules(repoRoot), policyDiff = resolvePreviewPolicyDiff(repoRoot, policy, env ? { env } : undefined);
-  return assessRisk({ changedPaths: files.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, rules, glob);
+  return assessFileRisk(files, rules, glob, policyDiff);
 }
 
 interface Basis { readonly repoRoot: string; readonly loaded: LoadedPolicy; readonly change: PreviewedChange; readonly glob: PicomatchGlobMatcher; readonly risk: RiskAssessment }

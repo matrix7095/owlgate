@@ -14,7 +14,7 @@ import type { HookInput } from "../kernel/hook-input.js";
 import { listOrcaEnvHandles, resolveOrcaCallerHandle } from "../kernel/orca-handle.js";
 import { decide, resolveOracleConfig, type ChangedFileStat } from "../kernel/policy.js";
 import { isRunningCaseFresh, STARTUP_SUPPRESSION_WINDOW_MS } from "../kernel/review-loop.js";
-import { assessRisk } from "../kernel/risk.js";
+import { assessFileRisk } from "../kernel/risk.js";
 import { resolveReviewBaseDetails } from "./evidence/base.js";
 import { PLAN_UNAVAILABLE, trustedPlanRules } from "./evidence/plan-gate.js";
 import { readProjectScope, scopeProblem } from "./evidence/project-scope.js";
@@ -114,7 +114,7 @@ function scopeNote(repoRoot: string): string | null {
 function remindOfTurn(session: Session): Reminder {
   const { repo: { repoRoot, branch }, env, headSha, db, mustConfirmPlans, statePath, nowMs } = session, reminded = readRemindState(statePath), branchKey = branch || "HEAD";
   const edited = listDirtyPaths(repoRoot), committed = isReviewed(session) ? [] : headSha ? listCommittedChanges(repoRoot, branch, headSha) : null;
-  const hasEdits = needsGate(repoRoot, edited?.map((path) => ({ path, added: 1, deleted: 0 })), env), hasCommits = needsGate(repoRoot, committed, env);
+  const hasEdits = needsGate(repoRoot, edited?.map((row) => ({ ...row, added: 1, deleted: 0 })), env), hasCommits = needsGate(repoRoot, committed, env);
   const withNote = (text: string) => (mustConfirmPlans ? `${text}\n${reminderRule("confirm")}` : text);
   if ((hasEdits || hasCommits) && !db?.approvedPlanCaseId && !reminded.planReminded[branchKey]) {
     writeRemindState(statePath, { ...reminded, planReminded: { ...reminded.planReminded, [branchKey]: nowMs } }, nowMs);
@@ -155,5 +155,5 @@ function needsGate(repoRoot: string, files: readonly ChangedFileStat[] | null | 
 }
 
 function tryAssess(repoRoot: string, files: readonly ChangedFileStat[], glob: PicomatchGlobMatcher) {
-  try { return assessRisk({ changedPaths: files.map((f) => f.path) }, loadBundledL2Rules(repoRoot), glob); } catch { return null; }
+  try { return assessFileRisk(files, loadBundledL2Rules(repoRoot), glob); } catch { return null; }
 }

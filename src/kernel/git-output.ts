@@ -9,7 +9,8 @@ export const isObjectIdPrefix = (v: string | null | undefined): v is string => B
 /** The names in `-z` output that holds nothing else. */
 export const parseNamesZ = (raw: string): string[] => raw.split("\0").filter(Boolean);
 
-export interface LineStat { readonly path: string; readonly added: number; readonly deleted: number }
+interface ChangedPath { readonly path: string; readonly sourcePath?: string }
+export interface LineStat extends ChangedPath { readonly added: number; readonly deleted: number }
 
 const lineCount = (field: string): number => (field === "-" ? 0 : Number.parseInt(field, 10) || 0);
 
@@ -19,9 +20,9 @@ export function parseNumstatZ(raw: string): LineStat[] {
   for (let i = 0; i < fields.length; i += 1) {
     const [added, deleted, ...rest] = fields[i]!.split("\t");
     if (added === undefined || deleted === undefined || rest.length === 0) continue;
-    const name = rest.join("\t"), path = name || fields[i + 2] || fields[i + 1];
+    const name = rest.join("\t"), sourcePath = name ? undefined : fields[i + 1], path = name || fields[i + 2] || sourcePath;
     if (!name) i += 2;
-    if (path) out.push({ path, added: lineCount(added), deleted: lineCount(deleted) });
+    if (path) out.push({ path, ...(sourcePath && sourcePath !== path ? { sourcePath } : {}), added: lineCount(added), deleted: lineCount(deleted) });
   }
   return out;
 }
@@ -40,7 +41,7 @@ export function parseRawDiffZ(raw: string): { readonly rows: readonly RawDiffRow
   return { rows, binaryPaths };
 }
 
-export interface StatusRow { readonly code: string; readonly path: string }
+export interface StatusRow extends ChangedPath { readonly code: string }
 
 /** `status --porcelain=v1 -z`. A renamed or copied file is listed under its new path. */
 export function parseStatusZ(raw: string): StatusRow[] {
@@ -48,8 +49,9 @@ export function parseStatusZ(raw: string): StatusRow[] {
   for (let i = 0; i < fields.length; i += 1) {
     const row = fields[i]!;
     if (row.length < 4) continue;
-    out.push({ code: row.slice(0, 2), path: row.slice(3) });
-    if (row[0] === "R" || row[0] === "C") i += 1;
+    const code = row.slice(0, 2), sourcePath = code.includes("R") ? fields[i + 1] : undefined;
+    out.push({ code, path: row.slice(3), ...(sourcePath ? { sourcePath } : {}) });
+    if (/[RC]/.test(code)) i += 1;
   }
   return out;
 }

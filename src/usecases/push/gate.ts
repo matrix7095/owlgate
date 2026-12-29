@@ -5,7 +5,7 @@ import { resolveV1StateDir } from "../../adapters/sqlite/paths.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { isObjectId } from "../../kernel/git-output.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
-import { assessRisk, detectPolicyRelaxation, type RiskAssessment } from "../../kernel/risk.js";
+import { assessFileRisk, detectPolicyRelaxation, type RiskAssessment } from "../../kernel/risk.js";
 import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import type { CaseRecord } from "../../ports/store.js";
 import { resolveReviewBaseDetails, type ResolvedReviewBase } from "../evidence/base.js";
@@ -155,7 +155,7 @@ function judgeUnreviewed(push: Push, { policy, notices, isRelaxed: wasRelaxed }:
   const { input, repoRoot, headSha, history } = push, env = envOf(input), range = findPushedRange(push), denied: Verdict = { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: unreviewed(headSha), ...notify(notices) };
   if (!range.from) return denied;
   const changedFiles = collectRangeChangedFiles(repoRoot, range.from, headSha), glob = new PicomatchGlobMatcher(), { rules, isBroken } = readGateRules(repoRoot, input.targetHeadSha ?? null);
-  const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, rules, glob), generated = readGeneratedPaths(repoRoot, range.baseSha, env), isWeak = wasRelaxed || isBroken;
+  const risk = assessFileRisk(changedFiles, rules, glob), generated = readGeneratedPaths(repoRoot, range.baseSha, env), isWeak = wasRelaxed || isBroken;
   const { action } = decide(policy, {
     event: input.event, changedFiles, authorAgent: null, authorFamily: null, available: [], reviewState: null, extraGeneratedPaths: generated, ...(isWeak ? { risk: "L2" } : { risk: risk.tier, riskAssessment: risk }),
   }, glob);
@@ -169,7 +169,7 @@ function judgeUnreviewed(push: Push, { policy, notices, isRelaxed: wasRelaxed }:
   // The push may be compared with the remote branch, but a PASS is compared with the base of the branch.
   const isSameBase = baseSha === range.baseSha, assessBranch = (): RiskAssessment => {
     const diff = resolvePolicyDiffForRange(repoRoot, baseSha, headSha, undefined, env);
-    return assessRisk({ changedPaths: collectRangeChangedFiles(repoRoot, baseSha, headSha).map((f) => f.path), ...(diff ? { policyDiff: diff } : {}) }, rules, glob);
+    return assessFileRisk(collectRangeChangedFiles(repoRoot, baseSha, headSha), rules, glob, diff);
   };
   const isHighRisk = isRelaxed || risk.tier === "L2" || (!isSameBase && assessBranch().tier === "L2"), { repo, branch } = push.identity;
   const match = findCleanSyncPassedCase({

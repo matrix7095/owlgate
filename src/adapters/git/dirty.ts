@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseNamesZ, parseNumstatZ, parseStatusZ } from "../../kernel/git-output.js";
+import { parseNamesZ, parseNumstatZ, parseStatusZ, type StatusRow } from "../../kernel/git-output.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
 import { resolveHeadSha } from "./refs.js";
 import { runGitRaw, tryRunGit } from "./run.js";
@@ -52,9 +52,9 @@ export function readDirtyFileStats(repoRoot: string): readonly ChangedFileStat[]
 /** A file can be listed twice, once for each part of its change. */
 export function sumNumstat(numstat: string): Map<string, ChangedFileStat> {
   const stats = new Map<string, ChangedFileStat>();
-  for (const { path, added, deleted } of parseNumstatZ(numstat)) {
-    const before = stats.get(path);
-    stats.set(path, { path, added: (before?.added ?? 0) + added, deleted: (before?.deleted ?? 0) + deleted });
+  for (const file of parseNumstatZ(numstat)) {
+    const before = stats.get(file.path);
+    stats.set(file.path, before ? { ...before, ...file, added: before.added + file.added, deleted: before.deleted + file.deleted } : file);
   }
   return stats;
 }
@@ -68,6 +68,6 @@ export const collectDirtySurvivingPaths = (repoRoot: string): readonly string[] 
   [...new Set([...diffTracked(repoRoot, ["--name-only", "--diff-filter=ACMRT"]).split("\0").filter(Boolean), ...listUntracked(repoRoot)])];
 
 /** Every path with local edits, each file of a new folder included, so that a folder of Markdown is seen as Markdown. Null when Git cannot tell. */
-export function listDirtyPaths(repoRoot: string): readonly string[] | null {
-  try { return parseStatusZ(runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])).map((row) => row.path); } catch { return null; }
+export function listDirtyPaths(repoRoot: string): readonly StatusRow[] | null {
+  try { return parseStatusZ(runGitRaw(repoRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])); } catch { return null; }
 }

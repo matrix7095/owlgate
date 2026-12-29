@@ -29,14 +29,15 @@ describe("readers of Git output", () => {
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("keeps every name as it is and reads a rename under its new path", () => {
+  it("keeps the source of a rename on its single destination row", () => {
     const stats = parseNumstatZ(git("diff", "--cached", "-M", "--numstat", "-z"));
+    expect(stats.find((s) => s.path === "d/moved.txt")?.sourcePath).toBe(`d/${ODD[0]}`);
     expect(new Map(stats.map((s) => [s.path, [s.added, s.deleted]]))).toEqual(new Map<string, number[]>([
       ["bin.dat", [0, 0]], ["d/moved.txt", [0, 0]], ...ODD.slice(1).map((n): [string, number[]] => [`d/${n}`, [0, 4]]),
     ]));
     const status = parseStatusZ(git("status", "--porcelain=v1", "-z", "--untracked-files=all"));
     expect(status.filter((s) => s.code === "??").map((s) => s.path)).toEqual(["new file.txt"]);
-    expect(status.find((s) => s.code.startsWith("R"))?.path).toBe("d/moved.txt");
+    expect(status.find((s) => s.code.startsWith("R"))).toMatchObject({ path: "d/moved.txt", sourcePath: `d/${ODD[0]}` });
     expect(status.map((s) => s.path)).not.toContain(`d/${ODD[0]}`);
     expect(parseNamesZ(git("ls-files", "-z", "--others", "--exclude-standard"))).toEqual(["new file.txt"]);
   });
