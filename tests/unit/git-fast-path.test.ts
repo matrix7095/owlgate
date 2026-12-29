@@ -17,6 +17,7 @@ import {
   resolvePrimaryRepoName,
   resolveRepoRoot,
   runGit,
+  runGitRaw,
 } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -92,6 +93,24 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(realpathSync.native(resolveRepoRoot(root))).toBe(elsewhere);
       runGit(root, ["config", "--worktree", "--unset", "core.worktree"]);
       await checkPath();
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === "win32")("preserves trailing spaces in checkout names reported by Git", async () => {
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-root-space-")));
+    try {
+      const primary = cloneGitRepoTemplate(committedRepoTpl, join(base, "primary "));
+      const linked = join(base, "linked ");
+      runGit(primary, ["worktree", "add", "--detach", linked]);
+      runGit(primary, ["config", "extensions.worktreeConfig", "true"]);
+      runGit(primary, ["config", "--worktree", "core.worktree", primary]);
+      for (const root of [primary, linked]) {
+        expect(runGitRaw(root, ["rev-parse", "--show-toplevel"])).toBe(`${root}\n`);
+        expect(resolveRepoRoot(root)).toBe(root);
+        expect((await configPath(base, root)).output.data).toMatchObject({
+          repoRoot: root, path: join(primary, ".owlgate", "policy.yaml"),
+        });
+      }
     } finally { rmSync(base, { recursive: true, force: true }); }
   });
 

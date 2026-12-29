@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseGitConfigSection } from "../../kernel/git-output.js";
-import { hasGitConfigEnv, runGit, runGitWithStatus } from "./run.js";
+import { hasGitConfigEnv, runGit, runGitRaw, runGitWithStatus } from "./run.js";
 
 /** Where a checkout and its Git directories are on disk. Reads files first, because the panel asks this for many worktrees at once. */
 
@@ -144,7 +144,9 @@ export function resolveRepoRoot(cwd: string): string {
     // Git must validate gitfile targets and apply any per-worktree overrides.
     if (isNonBarePrimaryGitDir(dotGit, checkout) && !existsSync(join(dotGit, "config.worktree"))) return checkout;
   }
-  const root = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  // On POSIX even a trailing space or carriage return can belong to the directory name.
+  const lineEnd = process.platform === "win32" ? /\r?\n$/ : /\n$/;
+  const root = runGitRaw(cwd, ["rev-parse", "--show-toplevel"]).replace(lineEnd, "");
   return checkout && isSameFsPath(checkout, root) ? checkout : root;
 }
 
