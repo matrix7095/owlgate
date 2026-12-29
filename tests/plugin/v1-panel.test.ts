@@ -4061,6 +4061,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
 
     const liveSnapCalls: string[] = [];
+    const recovery = Promise.withResolvers<V1PanelSnapshot>();
+    let recovering = false;
     const presenceDeferredByHost = new Map<string, Array<(r: unknown) => void>>();
     const pauseDeferredByHost = new Map<string, Array<(r: unknown) => void>>();
     const h = loadV1PanelHarness(
@@ -4070,6 +4072,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
           const hid = req.hostId ?? "local";
           if (!req.cachedOnly) liveSnapCalls.push(hid);
+          if (recovering && hid === "env:Gcp") return req.cachedOnly ? null : recovery.promise;
           return hid === "env:Gcp" ? gcpSnap : localSnap;
         },
         "v1.delegation.grantLease": (p) => {
@@ -4136,13 +4139,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(h.Panel())).toContain("feat/local-initial");
     expect(collectText(h.Panel())).not.toContain("feat/gcp-post-push");
 
+    recovering = true;
     h.emit("v1.snapshot.updated", { ...gcpSnap, dataStale: true, hostError: "transient err" });
     await flush();
 
     liveSnapCalls.length = 0;
     selectHost("env:Gcp");
     await flush();
-    expect(liveSnapCalls).toHaveLength(0);
+    expect(liveSnapCalls).toEqual(["env:Gcp"]);
+    expect(collectText(h.Panel())).toContain("feat/gcp-post-push");
+    expect(collectText(h.Panel())).not.toContain("结束托管");
+    recovery.resolve(gcpPushedSnap);
+    recovering = false;
+    await flush();
     const gcpAfterPushText = collectText(h.Panel());
     expect(gcpAfterPushText).toContain("feat/gcp-post-push");
     expect(gcpAfterPushText).toContain("托管中");

@@ -5,7 +5,7 @@ import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { GLOBAL_SCOPE } from "../policy/draft.js";
 import {
   activeWorktreeAtom, attentionFilterAtom, CLOSED_PICKER, conflictAtom, customTimezoneAtom, draftAtom, expandedStepAtom, fetchErrorAtom, followStateAtom, followWorkspaceAtom, IDLE_SCRIPT_TEST, leaseDrawerAtom, liveSnapshotAtom, loadingAtom, noticeAtom, overlaySnapshotAtom,
-  pendingHostAtom, pendingScopeAtom, pickerAtom, refreshingAtom, returnScopeAtom, scopedLoadingAtom, scopedPolicyAtom, scriptTestAtom, selectedRepoAtom, selectedWorktreeAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom,
+  pendingHostAtom, pendingScopeAtom, pickerAtom, refreshingAtom, returnScopeAtom, savesInFlightAtom, scopedLoadingAtom, scopedPolicyAtom, scriptTestAtom, selectedRepoAtom, selectedWorktreeAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom,
 } from "../state/atoms.js";
 import { findPolicy, snapshotCache } from "../state/caches.js";
 import { curHost, curLocale, curScope, curSettingsTab, isFresh, isGoodSnap, isHostSnap, isInSettings, selectHost, shownSnapshot, snapshotTime } from "../state/reads.js";
@@ -15,7 +15,7 @@ import { applySnapshot, snapshotForRepo } from "./apply-snapshot.js";
 import { dropDraft } from "./draft.js";
 import { syncEmptyPreview } from "./empty-preview.js";
 import { readAfterMove, readSoon } from "./follow-read.js";
-import { followRead, resetRemoteRefresh, showLoadingSoon, tellActiveHost } from "./refresh.js";
+import { followRead, refreshSnapshot, resetRemoteRefresh, showLoadingSoon, tellActiveHost } from "./refresh.js";
 import { closeReviewDrawer } from "./review-drawer.js";
 import { moveOnHost } from "./same-host.js";
 import { showKnownPolicy } from "./scoped-policy.js";
@@ -76,13 +76,7 @@ class HostChange {
     const { hasModels, hasDiagnostics } = showKnownData(hostId, true), warm = cached && isGoodSnap(cached.snapshot) ? cached.snapshot : null, isWarmFresh = Boolean(warm && !warm.persistPruned && isFresh(cached?.liveAtMs));
     traceSwitch(hostId, `cache #${hostSeq} source=panel hit=${Boolean(cached)} ageMs=${cached?.liveAtMs ? Date.now() - cached.liveAtMs : "-"}`);
     if (warm) {
-      const shown = snapshotForRepo(hostId, warm, repoRoot), isEnough = isWarmFresh && !shown.overlay && this.hasPolicy(warm);
-      applySnapshot(shown, { cache: "panel", isStale: !isWarmFresh || Boolean(shown.overlay) });
-      if (isEnough) {
-        this.finish(shown);
-        return;
-      }
-      this.showUntilRead(shown);
+      if (this.showWarm(warm, isWarmFresh)) return;
     } else {
       set(staleSnapshotAtom, true);
       set(liveSnapshotAtom, false);
@@ -101,6 +95,14 @@ class HostChange {
     const { pending } = followRead, next = { hostId, hostSeq, repoRoot: this.isAuto && pending?.hostId === hostId && pending.hostSeq === hostSeq ? pending.repoRoot : repoRoot, isSilent: warm !== null || shown === "old" };
     if (this.isAuto) readSoon(next);
     else await readAfterMove(next);
+  }
+
+  private showWarm(warm: V1PanelSnapshot, isWarmFresh: boolean): boolean {
+    const shown = snapshotForRepo(this.hostId, warm, this.repoRoot), isEnough = isWarmFresh && !shown.overlay && this.hasPolicy(warm);
+    applySnapshot(shown, { cache: "panel", isStale: !isWarmFresh || Boolean(shown.overlay) });
+    if (isEnough) this.finish(shown);
+    else this.showUntilRead(shown);
+    return isEnough;
   }
 
   /** The settings of a project need the policy of that project. */
@@ -162,7 +164,7 @@ export async function switchHost({ hostId: wanted, isAuto, ...info }: HostMove):
   const hostId = wanted.trim() || "local", repoRoot = info.repoRoot ?? null, path = pathOf(info), oldHost = curHost(), snap = shownSnapshot(), oldRepo = read(selectedRepoAtom) || snap?.repoRoot || null, oldWorktree = read(activeWorktreeAtom);
   sequences.workspace.next();
   traceSwitch(hostId, `switch #${sequences.move.value + 1} via=${isAuto ? "workspace" : "picker"} host=${oldHost === hostId ? "same" : "changed"} from=${oldWorktree ? alias(oldWorktree.hostId, oldWorktree.path) : "-"} to=${alias(hostId, path)} repo=${alias(hostId, repoRoot)}`);
-  if (isAuto && hostId !== oldHost && read(draftAtom).dirty) {
+  if (isAuto && hostId !== oldHost && (read(draftAtom).dirty || (read(followStateAtom) === "paused" && (read(savesInFlightAtom) || read(conflictAtom))))) {
     set(followStateAtom, "paused");
     set(leaseDrawerAtom, { ...read(leaseDrawerAtom), isOpen: false });
     set(noticeAtom, { tone: "warning", text: m.notice_host_switch_paused({}, { locale: curLocale() }) });
@@ -182,12 +184,18 @@ export async function switchHost({ hostId: wanted, isAuto, ...info }: HostMove):
 }
 
 export function resumeFollowing(): void {
-  if (read(followStateAtom) === "paused") void followWorkspaceNow();
+  if (read(followStateAtom) === "paused" && !read(draftAtom).dirty && !read(savesInFlightAtom) && !read(conflictAtom)) void followWorkspaceNow();
 }
 
 /** The owner turned following on, so the panel goes to the workspace in front. */
 export async function followWorkspaceNow(): Promise<void> {
   if (!read(followWorkspaceAtom)) return;
   const id = sequences.workspace.next(), found = await askWorkspace();
-  if (sequences.workspace.isNewest(id) && read(followWorkspaceAtom) && found?.hostId && !found.unresolved && found.workspaceId) await switchHost({ ...found, hostId: found.hostId, isAuto: true });
+  if (!sequences.workspace.isNewest(id) || !read(followWorkspaceAtom) || !found?.hostId || found.unresolved || !found.workspaceId || !found.repoRoot) return;
+  // Unlike a workspace event, returning to Follow has no matching local snapshot push.
+  const same = found.hostId === curHost();
+  if (same) tellActiveHost(found.hostId, found.repoRoot, true);
+  const moved = switchHost({ ...found, hostId: found.hostId, isAuto: true });
+  if (same && found.hostId === "local" && !read(refreshingAtom)) await refreshSnapshot(found.repoRoot);
+  await moved;
 }

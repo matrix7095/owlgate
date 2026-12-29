@@ -20,17 +20,21 @@ async function flip<T>(target: HostSwitch<T>, { method, request, value, okText, 
   if (snap) show(value);
   set(noticeAtom, null);
   const reply = await plugin.request<V1ActionResult | null>(method, { hostId, ...request, ...(repoRoot ? { repoRoot } : {}), locale: curLocale() }, { timeoutMs: 60_000 }).catch((err: unknown): V1ActionResult => ({ ok: false, error: messageOf(err, failText) }));
-  const isOk = Boolean(reply?.ok), answer = reply?.snapshot;
+  const isOk = Boolean(reply?.ok), answer = reply?.snapshot, confirmed = answer ? target.readFrom(answer) : value;
   if (!target.isNewest(key, id)) {
-    if (isOk) target.confirmOlder(key, id, answer ? target.readFrom(answer) : value);
+    if (isOk) target.confirmOlder(key, id, confirmed);
     return;
   }
   const before = target.settle(key, id, isOk), cached = snapshotCache.get(hostId);
   if (isOk && answer) applySnapshot(answer, { isPush: true });
   else if (isOk && cached) snapshotCache.set(hostId, { ...cached, snapshot: target.writeTo(cached.snapshot, value) });
   else if (!isOk && before) show(before.value);
-  if (global && isOk) show(answer ? target.readFrom(answer) : value);
-  if (curHost() === hostId) set(noticeAtom, isOk ? { tone: "success", text: reply?.message ?? okText } : { tone: "danger", text: reply?.error ?? reply?.message ?? failText });
+  if (global && isOk) show(confirmed);
+  if (curHost() === hostId) showReceipt(reply, okText, failText);
+}
+
+function showReceipt(reply: V1ActionResult | null, okText: string, failText: string): void {
+  set(noticeAtom, reply?.ok ? { tone: "success", text: reply.message ?? okText } : { tone: "danger", text: reply?.error ?? reply?.message ?? failText });
 }
 
 export function setPaused(paused: boolean): void {

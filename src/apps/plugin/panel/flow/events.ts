@@ -6,6 +6,7 @@ import { snapshotCache } from "../state/caches.js";
 import { curHost } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
 import { timers, visibility } from "../state/timers.js";
+import { sameScopePath } from "../policy/draft.js";
 import { applySnapshot } from "./apply-snapshot.js";
 import { forgetReceived } from "./countdown.js";
 import { stopEmptyPreview } from "./empty-preview.js";
@@ -32,6 +33,17 @@ function onWorkspace(event: V1WorkspaceHostResponse): void {
   if (read(followWorkspaceAtom)) void switchHost({ ...event, hostId, isAuto: true });
   else noteWorktree(event);
 }
+function onSnapshot(snap: V1PanelSnapshot): void {
+  const { pending } = followRead;
+  // A new failure supersedes the warm snapshot that the pending lookup would reuse.
+  if (pending && pending.hostId === snap.hostId && (snap.dataStale || snap.hostError || snap.cliMissing) &&
+      (!pending.repoRoot || (snap.repoRoot && sameScopePath(pending.repoRoot, snap.repoRoot)))) {
+    followRead.take();
+    sequences.snapshot.next();
+    set(refreshingAtom, false);
+  }
+  applySnapshot(snap, { isPush: true });
+}
 function onPreview(id: unknown, preview: V1PanelSnapshot): void {
   if (typeof id === "number" && sequences.snapshot.isNewest(id) && read(refreshingAtom) && preview.hostId === curHost() && preview.repoRoot === read(selectedRepoAtom)) set(previewAtom, { id, preview });
 }
@@ -47,7 +59,7 @@ function onStatusChange(hostId: unknown): void {
 export function listen(ctx: PanelContext): void {
   visibility.atom = ctx?.visible ?? null;
   ctx.subscriptions.push(
-    plugin.on("v1.snapshot.updated", (payload) => { if (payload && typeof payload === "object") applySnapshot(payload as V1PanelSnapshot, { isPush: true }); }),
+    plugin.on("v1.snapshot.updated", (payload) => { if (payload && typeof payload === "object") onSnapshot(payload as V1PanelSnapshot); }),
     plugin.on("v1.workspaceHost.changed", (payload) => { if (payload && typeof payload === "object") onWorkspace(payload as V1WorkspaceHostResponse); }),
     plugin.on("v1.agentStatus.changed", (payload) => {
       const hostId = fieldOf(payload, "activeHostId");

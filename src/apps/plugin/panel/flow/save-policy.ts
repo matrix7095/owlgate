@@ -16,7 +16,7 @@ import { type Lane, laneOf, outdatedRepoPolicies, type PolicySave } from "../sta
 import { curHost, curLocale, curRepo, curScope, hostSnapshot, isInSettings, messageOf, shownSnapshot } from "../state/reads.js";
 import { applySnapshot } from "./apply-snapshot.js";
 import { dropDraft, hasChanges, readEditedPolicy, resetDraft } from "./draft.js";
-import { loadPolicy } from "./scoped-policy.js";
+import { loadPolicy, showKnownPolicy } from "./scoped-policy.js";
 import { resumeFollowing } from "./switch-host.js";
 
 /** Writes the draft to the policy file of the host. The panel shows the result before the host answers. */
@@ -159,6 +159,7 @@ function settleSaved(target: Target, saves: readonly Answered[], last: Answered)
   if (saves.some(({ patch, answer }) => answer.ok && patch.delegation)) set(scriptTestAtom, IDLE_SCRIPT_TEST);
   if (failed.length === 0) {
     set(noticeAtom, resolveDelegationSaveNotice({ confirmedPatches: saves.map(({ patch }) => patch), snapshot: snap, fallbackMessage: message ?? last.okText, locale }));
+    if (isOpen) resumeFollowing();
     return;
   }
   set(noticeAtom, { tone: "danger", text: isOpen && policy && !isEmpty(lost) ? m.notice_partial_save_failed({ detail }, { locale }) : detail });
@@ -205,8 +206,14 @@ export function discardDraft(): void {
   const { hostId, scopeKey, saved, policy } = readEditedPolicy(), base = saved ?? policy;
   set(pendingHostAtom, null);
   set(pendingScopeAtom, null);
-  if (base) resetDraft(base, scopeKey, hostId);
-  else dropDraft();
+  // Once the draft is discarded, a hidden or aliased scope can resolve differently.
+  dropDraft();
+  const snap = hostSnapshot(), resolved = canonicalizeScopeKey(scopeKey, snap?.repos ?? [], snap?.hiddenRepoPaths);
+  if (resolved === scopeKey && base) resetDraft(base, scopeKey, hostId);
+  else {
+    set(settingsScopeAtom, resolved);
+    showKnownPolicy(hostId, resolved, snap);
+  }
   set(scriptTestAtom, IDLE_SCRIPT_TEST);
   closePicker();
   resumeFollowing();

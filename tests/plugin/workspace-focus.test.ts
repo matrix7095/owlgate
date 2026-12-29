@@ -53,6 +53,35 @@ describe("the panel uses the selected operation target", () => {
     expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "env:Gcp", repoRoot: "/Beta", scopeType: "repo" }]);
   });
 
+  it("does not revive a cached lease when a newer failed focus push precedes the debounce", async () => {
+    vi.useFakeTimers();
+    await open(timeline);
+    move();
+    push(snapshot("env:Gcp", "/Beta"));
+    await vi.advanceTimersByTimeAsync(700);
+    h.emitEvent("v1.workspaceHost.changed", focus());
+    push({ ...snapshot(), dataStale: true, hostError: "timeout" });
+    await vi.advanceTimersByTimeAsync(700);
+    expect(collectText(h.Panel())).not.toMatch(/^OwlGate 正常/);
+    expect(button("托管")).toBeUndefined();
+    icon("刷新");
+    await h.flush();
+    expect(button("托管")).toBeDefined();
+  });
+
+  it("loads the newly followed local repository even without another workspace event", async () => {
+    const local = focus("local", "/Alpha");
+    await open({ ...timeline, activeHost: "local", followWorkspace: false }, { "v1.workspaceHost": () => local });
+    Object.assign(local, focus("local", "/Beta"));
+    h.emitEvent("v1.workspaceHost.changed", local);
+    pickHostRow(h, "follow");
+    await h.flush();
+    expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/Beta" });
+    press("托管");
+    press("开始托管");
+    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/Beta" }]);
+  });
+
   it("browses another worktree without using it as the delegation target", async () => {
     await open({ ...timeline, listScope: "host" });
     const other = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("krill")).at(-1)!;
@@ -126,6 +155,32 @@ describe("policy draft ownership", () => {
     expect(requests("v1.config.save")).toMatchObject([{ scope: "repo", repoRoot: "/Alpha", patch: { review: { max_rounds: 9 } } }]);
   });
 
+  it("rebuilds the global draft after discarding an edit while Alpha is hidden", async () => {
+    const snap = snapshot(), globalPolicy = { ...snap.policy, source: "global" as const, crossFamily: { ...snap.policy.crossFamily, reviewer: "require_cross" as const } };
+    await open();
+    h.change(input(), "9");
+    push({ ...snap, globalPolicy, repos: [], hiddenRepoPaths: ["/Alpha"] });
+    press("放弃修改");
+    await h.flush();
+    expect(h.storage.get("settingsScope")).toBe(GLOBAL_SCOPE);
+    save("8");
+    const request = requests("v1.config.save").at(-1) as { patch: unknown };
+    expect(request).toMatchObject({ scope: "global", expectHash: "G" });
+    expect(request.patch).toEqual({ review: { max_rounds: 8 } });
+  });
+
+  it("loads the canonical baseline after discarding an edit on a newly aliased repository", async () => {
+    await open();
+    h.change(input(), "9");
+    push({ ...snapshot(), repos: [{ path: "/Beta", name: "Beta", aliasPaths: ["/Alpha"] }] });
+    expect(h.storage.get("settingsScope")).toBe("/Alpha");
+    press("放弃修改");
+    await h.flush();
+    expect(h.storage.get("settingsScope")).toBe("/Beta");
+    save("8");
+    expect(requests("v1.config.save")).toMatchObject([{ scope: "repo", repoRoot: "/Beta", expectHash: "/Beta", expectPath: "/Beta/.owlgate/policy.yaml" }]);
+  });
+
   it("keeps the failed last change, using the first success as its retry baseline", async () => {
     const first = Promise.withResolvers<unknown>(), second = Promise.withResolvers<unknown>();
     const writes = [first.promise, second.promise];
@@ -193,6 +248,39 @@ describe("policy draft ownership", () => {
     await h.flush();
     icon("刷新");
     expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/Beta" });
+  });
+
+  it.each(["success", "failure", "newer edit", "discard scope"])("resumes at C after A → B → C only when a draft is settled (%s)", async (result) => {
+    const reply = Promise.withResolvers<unknown>();
+    let current = focus();
+    await open({}, { "v1.workspaceHost": () => current, "v1.config.save": () => reply.promise });
+    h.change(input(), "9");
+    move("env:BuildPC");
+    current = focus("local", "/C");
+    h.emitEvent("v1.workspaceHost.changed", current);
+    if (result === "discard scope") {
+      press("全局默认");
+      h.press(controls("Button", "放弃修改")[0]!);
+    } else {
+      press("保存");
+      await h.flush();
+      expect(shownHost(h.Panel())).toBe("Gcp");
+      if (result === "newer edit") h.change(input(), "10");
+      reply.resolve(result === "failure" ? { ok: false, error: "timeout" } : { ok: true, policy: snapshot().policy });
+    }
+    await h.flush();
+    if (result === "failure" || result === "newer edit") {
+      expect(shownHost(h.Panel())).toBe("Gcp");
+      expect(input().props["value"]).toBe(result === "newer edit" ? "10" : "9");
+      return;
+    }
+    icon("刷新");
+    await h.flush();
+    expect(requests("v1.snapshot").at(-1)).toMatchObject({ hostId: "local", repoRoot: "/C" });
+    expect(requests("v1.snapshot").at(-1)).not.toHaveProperty("isProbe");
+    press("托管");
+    press("开始托管");
+    expect(requests("v1.delegation.grantLease")).toMatchObject([{ hostId: "local", scopeType: "repo", repoRoot: "/C" }]);
   });
 
   it("dismisses the old pending switch when the footer discards in place", async () => {
@@ -275,6 +363,22 @@ describe("host settings and receipts", () => {
     else { press("← 时间线"); icon("设置"); }
     await h.flush();
     expect(requests("v1.models.list")).toHaveLength(count + 1);
+  });
+
+  it.each(["refresh", "reenter"])("retries a failed manual catalog read even inside the success TTL on %s", async (how) => {
+    let calls = 0;
+    await open({}, { "v1.models.list": () => {
+      if (++calls === 2) throw new Error("timeout");
+      return { ok: true, models: [] };
+    } });
+    h.press(findNodes(h.Panel(), (n) => n.type === "ListItem")[0]!);
+    icon("刷新模型目录");
+    await h.flush();
+    expect(calls).toBe(2);
+    if (how === "refresh") icon("刷新");
+    else { press("← 时间线"); icon("设置"); }
+    await h.flush();
+    expect(calls).toBe(3);
   });
 
   it("requires a positive clear receipt and shows pending refresh", async () => {

@@ -46,11 +46,14 @@ export class WorkerSession {
   focusRepo(hostId: string, repoRoot: string): void { this.focused.set(hostId, repoRoot); }
   chosenRepo(hostId: string): string | null { return this.chosen.get(hostId) ?? null; }
   focusedRepo(hostId: string): string | null { return this.focused.get(hostId) ?? null; }
-  shownRepo(hostId: string): string | null { return this.focusedRepo(hostId) ?? this.chosenRepo(hostId); }
+  shownRepo(hostId: string): string | null {
+    return this.isFollowing ? this.focusedRepo(hostId) ?? this.chosenRepo(hostId) : this.chosenRepo(hostId) ?? this.focusedRepo(hostId);
+  }
 
   get isFollowing(): boolean { return this.follows; }
   setFollowing(follow: boolean): void {
     this.followRevision++;
+    if (this.follows !== follow) this.nextFocus();
     this.follows = follow;
   }
   /** A panel choice made while reading storage always wins. */

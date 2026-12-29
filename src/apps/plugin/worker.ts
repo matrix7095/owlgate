@@ -147,7 +147,7 @@ export function createPluginWorker(given: PluginWorkerDeps = {}): (orca: OrcaWor
     watchTools({ orca, session, index, log, v1DbPath }, track);
     events.listen(track);
     answerPanel(orca, {
-      session, locator, reader, statusBar, editor, presence, models, quotas, guidance, tests, navigator, report, log, now, ledgerFile: v1DbPath ?? defaultV1DbPath(),
+      events, session, locator, reader, statusBar, editor, presence, models, quotas, guidance, tests, navigator, report, log, now, ledgerFile: v1DbPath ?? defaultV1DbPath(),
       ping: { clients, snapshots, board, backoff, log, now }, updates: { state: updates, cli, shim, plugin, board, reader, syncsHosts: deps.autoSyncCli === true }, whenRead,
     });
 

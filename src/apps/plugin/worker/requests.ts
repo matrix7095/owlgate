@@ -18,6 +18,7 @@ import type { HostGuidance } from "./guidance.js";
 import type { AnswerRequest } from "./host-answers.js";
 import type { ModelCatalogs } from "./model-catalogs.js";
 import type { Navigator } from "./navigator.js";
+import type { OrcaEvents } from "./orca-events.js";
 import { pingHost } from "./ping.js";
 import type { HostRequest, Presence } from "./presence.js";
 import type { HostQuotas } from "./quotas.js";
@@ -27,7 +28,7 @@ import type { WorkspaceLocator } from "./workspace-locator.js";
 
 interface Updates { readonly state: UpdateState; readonly cli: CliUpdater; readonly shim: ShimRepair; readonly plugin: PluginUpdater; readonly board: SnapshotBoard; readonly reader: SnapshotReader; /** The plugin updates the CLI of paired hosts by itself. */ readonly syncsHosts: boolean }
 interface Parts {
-  readonly session: WorkerSession; readonly locator: WorkspaceLocator; readonly reader: SnapshotReader; readonly statusBar: StatusBar; readonly editor: PolicyEditor; readonly presence: Presence; readonly models: ModelCatalogs; readonly quotas: HostQuotas;
+  readonly events: OrcaEvents; readonly session: WorkerSession; readonly locator: WorkspaceLocator; readonly reader: SnapshotReader; readonly statusBar: StatusBar; readonly editor: PolicyEditor; readonly presence: Presence; readonly models: ModelCatalogs; readonly quotas: HostQuotas;
   readonly guidance: HostGuidance; readonly tests: PolicyTests; readonly navigator: Navigator; readonly report: DiagnosticsReport; readonly log: DiagnosticsLog; readonly now: () => number; readonly ledgerFile: string;
   readonly ping: Parameters<typeof pingHost>[0]; readonly updates: Updates; readonly whenRead: () => Promise<void>;
 }
@@ -44,7 +45,7 @@ export function answerPanel({ panels }: OrcaWorkerApi, parts: Parts): void {
     return shown;
   };
 
-  on("v1.workspaceHost", () => locator.locate());
+  on("v1.workspaceHost", () => parts.events.workspace());
   on<HostRequest & { readonly followWorkspace?: boolean }>("v1.activeHost.set", ({ hostId, repoRoot, followWorkspace }) => {
     if (typeof followWorkspace === "boolean") session.setFollowing(followWorkspace);
     if (!session.isFollowing) statusBar.awaitingFocus = false;

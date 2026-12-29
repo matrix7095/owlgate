@@ -8,6 +8,7 @@ import type { HostApiBridge, HostApiRemoteContext, PairedEnvWorktreeEntry, Remot
 
 /** How the worker reaches its paired hosts. A test replaces the functions that would leave this machine. */
 export interface RemoteHostOps {
+  readonly statusVisit?: number;
   readonly runRemote?: (envName: string, args: readonly string[]) => Promise<RemoteCliResult>;
   readonly probeRepoRoots?: (envName: string, paths: readonly string[]) => Promise<ReadonlyMap<string, RemoteCliResult> | null>;
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
@@ -30,8 +31,8 @@ export class PairedAccess {
   constructor(readonly name: string, private readonly ops: RemoteHostOps = {}) { this.locale = { locale: ops.locale ?? DEFAULT_LOCALE }; }
 
   run(args: readonly string[]): Promise<RemoteCliResult> {
-    const { runRemote, watch } = this.ops;
-    return runRemote ? runRemote(this.name, args) : runCliOnPairedEnv(this.name, args, { ...this.options(), ...compact({ watch }) });
+    const { runRemote, watch, statusVisit } = this.ops;
+    return runRemote ? runRemote(this.name, args) : runCliOnPairedEnv(this.name, args, { ...this.options(), ...compact({ watch, statusVisit }) });
   }
 
   installCli(): Promise<InstallResult> {

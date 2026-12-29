@@ -60,7 +60,14 @@ function followRepo(hostId: string, repoRoot: string, snap: V1PanelSnapshot, isR
 }
 
 function keepWaiting(pending: FollowRead, repoRoot: string | null, isAuto: boolean): void {
-  const next = { ...pending, repoRoot };
+  // The owner returned to the exact project before the debounced read began.
+  const known = snapshotCache.get(pending.hostId);
+  if (!pending.awaitsCache && !isInSettings() && known && known.snapshot.repoRoot === repoRoot && isFresh(known.liveAtMs)) {
+    applySnapshot(known.snapshot, { cache: "panel" });
+    set(refreshingAtom, false);
+    return;
+  }
+  const next = { ...pending, repoRoot: repoRoot ?? pending.repoRoot };
   if (!isAuto) void readAfterMove(next);
   else if (pending.awaitsCache) followRead.pending = next;
   else readSoon(next);
@@ -84,14 +91,7 @@ export async function moveOnHost({ hostId, isAuto, repoRoot, snap, oldRepo }: Sa
   }
   if (!sequences.snapshot.isNewest(readId)) return;
   if (pending) {
-    // The owner returned to the exact project before the debounced read began.
-    const known = snapshotCache.get(hostId);
-    if (!pending.awaitsCache && !isInSettings() && known && known.snapshot.repoRoot === repoRoot && isFresh(known.liveAtMs)) {
-      applySnapshot(known.snapshot, { cache: "panel" });
-      set(refreshingAtom, false);
-      return;
-    }
-    keepWaiting(pending, repoRoot ?? pending.repoRoot, isAuto);
+    keepWaiting(pending, repoRoot, isAuto);
     return;
   }
   if (hostId === "local" || read(refreshingAtom)) return;

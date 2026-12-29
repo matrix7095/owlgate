@@ -144,10 +144,14 @@ afterEach(async () => {
 });
 
 describe("workspace focus without an open panel", () => {
+  const status = (repoRoot: string, delegated: boolean) => {
+    const presence = delegated ? "resting" : "online";
+    return { cliVersion: "5.4.15", repoRoot, presence, delegation: { presence, route: delegated ? "script_resting" : "default_online" }, paused: false, pipelines: [] };
+  };
   async function setup(follow = true) {
     const storage = new Map<string, unknown>([["activeHost", "env:B"], ["followWorkspace", follow], ["locale:v1", { preference: "en" }]]);
     const workspaces = [["A", "/Alpha"], ["B", "/Beta"], ["A", "/Beta"]].map(([name, path]) => ({ id: name + "::" + path, path: path!, hostId: "env:" + name }));
-    let current = workspaces[1], fail = false;
+    let current = workspaces[1], fail: boolean | "missing" = false, now = Date.now();
     const mock = createMockWorkerOrca({
       storage, workspaces, supportedMethods: new Set(["workspace.readContext", "workspace.list", "statusBar.update"]),
       onHostCall: (method) => {
@@ -158,7 +162,7 @@ describe("workspace focus without an open panel", () => {
     });
     const calls: string[][] = [], waits: Promise<void>[] = [];
     createPluginWorker({
-      v1DbPath: ":memory:",
+      v1DbPath: ":memory:", now: () => now, agentDebounceMs: 1,
       discoverHosts: async () => ({ hosts: ["A", "B"].map((envName) => ({ hostId: "env:" + envName, kind: "environment", label: envName, envName })) }),
       remoteOps: {
         listRepos: async () => ["/Alpha", "/Beta"].map((path) => ({ path, name: path.slice(1), hasOverride: false })),
@@ -166,8 +170,8 @@ describe("workspace focus without an open panel", () => {
           const repoRoot = args[args.indexOf("--repo-root") + 1]!;
           calls.push([host, args[0]!, repoRoot]);
           await waits.shift();
-          if (fail) return { ok: false, output: null, error: "timeout", cliMissing: false };
-          const data = { cliVersion: "5.4.15", repoRoot, presence: repoRoot === "/Alpha" ? "resting" : "online", paused: false, pipelines: [] };
+          if (fail) return { ok: false, output: null, error: "timeout", cliMissing: fail === "missing" };
+          const data = status(repoRoot, repoRoot === "/Alpha");
           return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data }, cliMissing: false };
         },
       },
@@ -183,10 +187,11 @@ describe("workspace focus without an open panel", () => {
     const check = async (index: number, expected: string) => {
       const { hostId, path } = workspaces[index]!;
       expect(bar()).toBe("OwlGate · " + expected);
-      expect(await snapshot({ cachedOnly: true })).toMatchObject({ hostId, repoRoot: path });
+      expect(await snapshot({ cachedOnly: true })).toMatchObject({ hostId, repoRoot: path, hostError: null });
       expect(storage.get("activeHost")).toBe(hostId);
     };
-    return { move, check, bar, calls, waits, storage, fail: () => { fail = true; }, mock };
+    return { move, check, bar, calls, waits, storage, fail: (value: boolean | "missing" = true) => { fail = value; }, mock,
+      advance: (ms: number) => { now += ms; }, resolve: (index: number) => { current = workspaces[index]; } };
   }
 
   it("selects each paired host and reads the new repository even with a fresh host cache", async () => {
@@ -246,6 +251,118 @@ describe("workspace focus without an open panel", () => {
     await check(0, "Delegated");
     expect(calls).toEqual([["A", "status", "/Alpha"], ["B", "status", "/Beta"], ["A", "status", "/Alpha"]]);
     expect(mock.posted.filter(({ event }) => event === "v1.snapshot.updated").map(({ payload }) => (payload as V1PanelSnapshot).repoRoot)).toEqual(["/Alpha"]);
+  });
+
+  it.each([true, false])("separates A → B → A through the paired Host API (first success %s)", async (ok) => {
+    const workspaces = ["Alpha", "Beta"].map((name) => ({ id: "ws-" + name, path: "/" + name, hostId: "runtime:rt-" + name }));
+    const storage = new Map<string, unknown>([["activeHost", "env:Beta"], ["locale:v1", { preference: "en" }]]);
+    const first = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(), commands: string[] = [];
+    const lines = new Map<string, string[]>();
+    let current = workspaces[1]!;
+    const mock = createMockWorkerOrca({
+      workspaces, storage, supportedMethods: new Set(["workspace.list", "workspace.readContext", "statusBar.update", "terminal.create", "terminal.sendText", "terminal.read", "terminal.close"]),
+      onHostCall: async (method, params) => {
+        if (method === "workspace.readContext") return { workspaceId: current.id };
+        const terminalId = String(params?.["terminalId"] ?? params?.["workspaceId"]);
+        if (method === "terminal.create" || method === "terminal.sendText") {
+          const cmd = String(params?.["command"] ?? params?.["text"] ?? ""), nonce = /-BEGIN-(?:GZ)?B64:([0-9a-f]+)/.exec(cmd)?.[1];
+          if (!cmd) return { terminalId };
+          const repoRoot = terminalId === "ws-Alpha" ? "/Alpha" : "/Beta", isFirst = commands.length === 0;
+          commands.push(repoRoot);
+          const data = status(repoRoot, !isFirst && repoRoot === "/Alpha");
+          const answer = { schema_version: 1, ok: !isFirst || ok, command: "status", protocol_version: 1, data, ...(!ok && isFirst ? { error: "timeout" } : {}) };
+          lines.set(terminalId, ["@@OG-BEGIN-B64:" + nonce, Buffer.from(JSON.stringify(answer)).toString("base64"), "@@OG-END:" + nonce + " 0"]);
+          return { terminalId, accepted: true };
+        }
+        if (method === "terminal.read") {
+          if (commands.length === 1) { started.resolve(); await first.promise; }
+          return { lines: lines.get(terminalId), truncated: false };
+        }
+        if (method === "terminal.close") return { closed: true };
+        return undefined;
+      },
+    });
+    createPluginWorker({
+      v1DbPath: ":memory:",
+      discoverHosts: async () => ({ hosts: ["Alpha", "Beta"].map((envName) => ({ hostId: "env:" + envName, kind: "environment", label: envName, envName, runtimeId: "rt-" + envName, platform: "linux" })) }),
+      remoteOps: { listRepos: async (name) => [{ path: "/" + name, name, hasOverride: false }] },
+    })(mock.api);
+    const move = (index: number) => {
+      current = workspaces[index]!;
+      return mock.events.get("workspace.changed")!({ context: { workspaceId: current.id } });
+    };
+    const previous = move(0);
+    await started.promise;
+    await move(1);
+    const latest = move(0);
+    await vi.waitFor(() => expect(storage.get("activeHost")).toBe("env:Alpha"));
+    const read = mock.handlers.get("v1.snapshot")!({ hostId: "env:Alpha", repoRoot: "/Alpha", exactRepo: true });
+    first.resolve();
+    await Promise.all([previous, latest, read]);
+    expect(commands).toEqual(["/Alpha", "/Beta", "/Alpha"]);
+    expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params?.["text"]).toBe("OwlGate · Delegated");
+    expect(await mock.handlers.get("v1.snapshot")!({ cachedOnly: true })).toMatchObject({ hostId: "env:Alpha", repoRoot: "/Alpha", presence: "resting" });
+    expect(mock.posted.filter((p) => p.event === "v1.snapshot.updated" && (p.payload as V1PanelSnapshot).hostId === "env:Alpha")).toHaveLength(1);
+  });
+
+  it("recovers a failed lookup on panel open without another workspace event", async () => {
+    const { move, check, resolve, mock, bar } = await setup();
+    await move(-1);
+    expect(bar()).not.toMatch(/delegated/i);
+    resolve(0);
+    const target = await mock.handlers.get("v1.workspaceHost")!() as { hostId: string; repoRoot: string };
+    await mock.handlers.get("v1.snapshot")!({ hostId: target.hostId, repoRoot: target.repoRoot, exactRepo: true });
+    await check(0, "Delegated");
+  });
+
+  it("keeps a pin on the chosen repository when an agent event refreshes the same host", async () => {
+    const { move, check, storage, mock, calls } = await setup();
+    await move(0);
+    storage.set("followWorkspace", false);
+    await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:A", repoRoot: "/Alpha", followWorkspace: false });
+    await move(2);
+    await mock.events.get("agent.status.changed")!({ state: "done", workspaceId: "A::/Beta" });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    await check(0, "Delegated");
+    expect(calls[1]).toEqual(["A", "status", "/Alpha"]);
+  });
+
+  it("reuses repeated focus and keeps failures above warm entries until recovery", async () => {
+    const { move, check, advance, mock, calls, bar, fail } = await setup();
+    await move(0);
+    await move(0);
+    expect(calls).toHaveLength(1);
+    await move(2);
+    fail();
+    await move(0);
+    await move(0);
+    const ask = mock.handlers.get("v1.snapshot")!;
+    for (const cachedOnly of [true, false]) {
+      expect(await ask({ hostId: "env:A", repoRoot: "/Alpha", cachedOnly, maxAgeMs: 45_000, exactRepo: true })).toMatchObject({ dataStale: true });
+      expect(bar()).not.toMatch(/delegated/i);
+    }
+    expect(calls).toHaveLength(3);
+    fail(false);
+    advance(11_000);
+    await move(0);
+    await check(0, "Delegated");
+    expect(calls).toHaveLength(4);
+  });
+
+  it("keeps a missing CLI above older warm snapshots and allows a later recovery", async () => {
+    const { move, check, mock, bar, fail } = await setup();
+    await move(0);
+    await move(2);
+    fail("missing");
+    await move(0);
+    const ask = mock.handlers.get("v1.snapshot")!;
+    for (const cachedOnly of [true, false]) {
+      expect(await ask({ hostId: "env:A", repoRoot: "/Alpha", cachedOnly, maxAgeMs: 45_000, exactRepo: true })).toMatchObject({ cliMissing: true });
+      expect(bar()).not.toMatch(/delegated/i);
+    }
+    fail(false);
+    await move(0);
+    await check(0, "Delegated");
   });
 
   it("hides the old lease on a missing workspace or failed status reply", async () => {

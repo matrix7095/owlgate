@@ -53,6 +53,8 @@ function checkKeptPolicies(hostId: string, snap: V1PanelSnapshot, readAtMs: numb
 function keepSnapshot(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: boolean): void {
   const old = snapshotCache.get(hostId), isUsable = !isStale && isGoodSnap(snap), readAt = snapshotTime(snap);
   if (snap.hostDiscoveryIssue) snapshotCache.drop((key) => key === hostId);
+  // A failed refresh leaves the last good rows available for browsing, but no longer actionable.
+  else if (isLive && (isStale || snap.cliMissing)) snapshotCache.set(hostId, { snapshot: old?.snapshot ?? snap, liveAtMs: 0 });
   else if (snap.overlay || snap.policyPlaceholder) return;
   else if (isLive && isUsable) snapshotCache.set(hostId, { snapshot: snap, liveAtMs: Date.now() });
   // The host answered with data this plugin cannot use, so its older rows are obsolete. A failed connection is stale and keeps them.
@@ -89,14 +91,19 @@ function followSnapshot(hostId: string, snap: V1PanelSnapshot, hostChanged: bool
   if (hasPolicyOf(scopeKey, snap, hostId) && !isEdited && (isMoved || !isDirty)) resetDraft(snap.policy, scopeKey, hostId);
 }
 
-function show(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: boolean): void {
-  const before = shownSnapshot(), hostChanged = before?.hostId !== hostId, { hosts, repoRoot } = snap, isOverlay = Boolean(snap.overlay || snap.policyPlaceholder);
+function closeInvalidDrawer(snap: V1PanelSnapshot, moved: boolean, isStale: boolean): void {
+  const { repoRoot } = snap;
   const drawer = read(leaseDrawerAtom);
-  if (drawer.isOpen && (hostChanged || before?.repoRoot !== repoRoot || isStale || snap.hostError || snap.cliMissing ||
+  if (drawer.isOpen && (moved || isStale || snap.hostError || snap.cliMissing ||
       (snap.delegation?.presence ?? snap.presence) === "resting" ||
       (drawer.scope === "repo" ? !repoRoot || snap.delegation?.enabled === false || snap.delegation?.reasonCode === "disabled_in_repo" : snap.globalPolicy?.delegation?.enabled === false))) {
     set(leaseDrawerAtom, { ...drawer, isOpen: false });
   }
+}
+
+function show(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: boolean): void {
+  const before = shownSnapshot(), hostChanged = before?.hostId !== hostId, { hosts, repoRoot } = snap, isOverlay = Boolean(snap.overlay || snap.policyPlaceholder);
+  closeInvalidDrawer(snap, hostChanged || before?.repoRoot !== repoRoot, isStale);
   timers.loading.stop();
   set(overlaySnapshotAtom, isOverlay ? snap : null);
   if (!isOverlay) writeSnapshot(snap);
@@ -113,12 +120,19 @@ function show(hostId: string, snap: V1PanelSnapshot, isLive: boolean, isStale: b
   followSnapshot(hostId, snap, hostChanged, before?.repoRoot !== repoRoot);
 }
 
+function stale(snap: V1PanelSnapshot, hostId: string, isOld?: boolean): boolean {
+  return Boolean(snap.persistPruned || (isOld ?? (!snap.cliMissing && (snap.dataStale || snap.hosts?.find((host) => host.hostId === hostId)?.stale))));
+}
+function keepRows(hostId: string, snap: V1PanelSnapshot): V1PanelSnapshot {
+  const previous = snap.dataStale && snap.pipelines?.length === 0 ? snapshotCache.get(hostId)?.snapshot : null;
+  return previous && previous.repoRoot === snap.repoRoot ? { ...snap, pipelines: previous.pipelines } : snap;
+}
 export function applySnapshot(next: V1PanelSnapshot, { isPush = false, cache, isStale: isOld }: SnapshotOrigin = {}): void {
   const raw = autoUpdateSwitch.keepChoice("*", cache === "panel" ? calibrateCachedSnapshot(next) : next, !cache), hostId = raw.hostId || "local", isLive = !cache, readAt = snapshotTime(raw);
   const selected = read(selectedRepoAtom);
   if (isPush && hostId === curHost() && selected && raw.repoRoot && !sameScopePath(selected, raw.repoRoot)) return;
-  const isStale = Boolean(raw.persistPruned || (isOld ?? (!raw.cliMissing && (raw.dataStale || raw.hosts?.find((host) => host.hostId === hostId)?.stale)))), isUsable = !isStale && isGoodSnap(raw);
-  const snap = isPush && isUsable ? keepOwnChanges(hostId, raw) : raw;
+  const isStale = stale(raw, hostId, isOld), isUsable = !isStale && isGoodSnap(raw);
+  const snap = isPush && isUsable ? keepOwnChanges(hostId, raw) : keepRows(hostId, raw);
   if (isLive && isUsable && !snap.overlay && !snap.policyPlaceholder && !policyBeingSaved(hostId, GLOBAL_SCOPE)) outdatedRepoPolicies.delete(hostId);
   if (isUsable) checkKeptPolicies(hostId, snap, isLive || !Number.isFinite(readAt) ? Date.now() : readAt);
   if (cache) traceSwitch(hostId, `display source=${cache} pruned=${Boolean(snap.persistPruned)} stale=${isStale} ageMs=${Number.isFinite(readAt) ? Date.now() - readAt : "-"}`);

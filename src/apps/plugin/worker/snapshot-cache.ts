@@ -38,7 +38,10 @@ export class SnapshotCache {
   put(snap: V1PanelSnapshot): boolean {
     const { hostId, repoRoot } = snap;
     this.lastByHost.set(hostId, snap);
-    if (snap.dataStale || snap.cliMissing || snap.hosts.find((host) => host.hostId === hostId)?.stale) return false;
+    if (snap.dataStale || snap.cliMissing || snap.hosts.find((host) => host.hostId === hostId)?.stale) {
+      this.expire(hostId);
+      return false;
+    }
     const entry = { snap, liveAt: this.now() };
     this.goodByHost.delete(hostId);
     this.goodByHost.set(hostId, entry);

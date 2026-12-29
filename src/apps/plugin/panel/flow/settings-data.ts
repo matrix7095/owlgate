@@ -140,12 +140,12 @@ export async function loadQuotas(force = false): Promise<void> {
 }
 
 export function retryModels(): void {
-  const { error, loading, fetchedAt } = read(modelsAtom);
-  if (error && !loading && fetchedAt === null) void loadModels(true);
+  const { error, loading } = read(modelsAtom);
+  if (error && !loading) void loadModels(true);
 }
 function needsModels(hostId: string): boolean {
-  const { hostId: shownHost, loading, fetchedAt } = read(modelsAtom);
-  return shownHost !== hostId || (!loading && (fetchedAt === null || Date.now() - fetchedAt >= MODELS_TTL_MS));
+  const { hostId: shownHost, loading, fetchedAt, error } = read(modelsAtom);
+  return shownHost !== hostId || (!loading && (Boolean(error) || fetchedAt === null || Date.now() - fetchedAt >= MODELS_TTL_MS));
 }
 /** Reads what a tab of the settings shows. */
 export function loadSettingsData(tab = curSettingsTab()): void {

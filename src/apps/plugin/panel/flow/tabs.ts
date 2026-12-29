@@ -11,7 +11,7 @@ import { tellActiveHost } from "./refresh.js";
 import { closeReviewDrawer } from "./review-drawer.js";
 import { showKnownPolicy } from "./scoped-policy.js";
 import { loadSettingsData } from "./settings-data.js";
-import { followWorkspaceNow, switchHost } from "./switch-host.js";
+import { followWorkspaceNow, resumeFollowing, switchHost } from "./switch-host.js";
 
 /** Moves between the parts of the panel. Changes that are not saved are never lost without a question. */
 
@@ -61,6 +61,7 @@ export function openScope(scopeKey: string): void {
   set(pickerAtom, CLOSED_PICKER);
   set(customTimezoneAtom, false);
   showKnownPolicy(curHost(), scopeKey, isSnapshotOld() ? null : snap);
+  resumeFollowing();
 }
 export function chooseScope(scopeKey: string): void {
   const { scopeKey: shown, isDirty } = readEditedPolicy();

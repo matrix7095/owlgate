@@ -24,6 +24,10 @@ const idsOf = ({ workspaceListId, workspaceId }: { readonly workspaceListId?: st
 /** What Orca reports by itself: agents that start and stop, workspaces that come and go, and the workspace that the owner looks at. */
 export class OrcaEvents {
   private listTimer: NodeJS.Timeout | undefined;
+  private lastWorkspace: string | null = null;
+  private unresolved = false;
+  private lookup = 0;
+  private pending: { id: string; read: Promise<void> } | null = null;
   constructor(private readonly parts: Parts) {}
 
   /** Orca can send an event without data, and can still send one after the plugin was unloaded. */
@@ -33,7 +37,7 @@ export class OrcaEvents {
     track(events?.on("workspace.created", guarded<OrcaWorkspaceCreatedEvent>((event) => this.onCreated(event))));
     track(events?.on("workspace.removed", guarded<OrcaWorkspaceRemovedEvent>((event) => this.onRemoved(event))));
     this.parts.locator.onResolved = (focus) => this.showWorkspace(focus, session.focusSeq);
-    track(events?.on("workspace.changed", guarded<OrcaWorkspaceChangedEvent>((event) => this.onFocus(event))));
+    track(events?.on("workspace.changed", guarded<OrcaWorkspaceChangedEvent>((event) => this.follow(event))));
   }
   stop(): void { clearTimeout(this.listTimer); }
 
@@ -74,6 +78,24 @@ export class OrcaEvents {
     this.listTimer = setTimeout(() => void this.parts.locator.refresh(), LIST_WAIT_MS).unref();
   }
 
+  /** A successful panel lookup can recover a missing context without another change event. */
+  async workspace(): Promise<V1WorkspaceHostResponse> {
+    const { session, locator } = this.parts, seq = session.focusSeq, lookup = ++this.lookup;
+    const focus = await locator.locate();
+    if (this.unresolved && lookup === this.lookup && session.isFollowing && focus.workspaceId && focus.hostId && focus.repoRoot && !focus.unresolved) {
+      void this.showWorkspace(focus, seq);
+    }
+    return focus;
+  }
+
+  private follow(event: Partial<OrcaWorkspaceChangedEvent>): Promise<void> {
+    const id = textOf(event.context?.workspaceId);
+    if (id && this.pending?.id === id) return this.pending.read;
+    const read = this.onFocus(event).finally(() => { if (this.pending?.read === read) this.pending = null; });
+    this.pending = id ? { id, read } : null;
+    return read;
+  }
+
   private async onFocus(event: Partial<OrcaWorkspaceChangedEvent>): Promise<void> {
     const { session, locator, log, now, statusBar } = this.parts, startedAt = now();
     if ("context" in event) session.focusedWorkspaceId = textOf(event.context?.workspaceId);
@@ -99,15 +121,22 @@ export class OrcaEvents {
     if (session.isDisposed || session.isOutdated(seq)) return;
     orca.panels.post("v1.workspaceHost.changed", focus);
     if (!session.isFollowing) {
+      this.lastWorkspace = null;
+      this.unresolved = false;
       statusBar.awaitingFocus = false;
       statusBar.draw();
       return;
     }
     if (!hostId || !repoRoot || !workspaceId || focus.unresolved) {
+      this.unresolved = true;
+      this.lastWorkspace = null;
       statusBar.awaitingFocus = true;
       statusBar.draw();
       return;
     }
+    this.unresolved = false;
+    const same = this.lastWorkspace === workspaceId && session.activeHost === hostId && session.chosenRepo(hostId) === repoRoot;
+    this.lastWorkspace = workspaceId;
     session.setActiveHost(hostId, repoRoot);
     const current = () => !session.isDisposed && session.isFollowing && !session.isOutdated(seq) && session.activeHost === hostId && session.chosenRepo(hostId) === repoRoot;
     if (hostId === "local") {
@@ -115,7 +144,7 @@ export class OrcaEvents {
       reader.abandon(hostId);
       await this.showFocus(focus, seq);
     } else if (orca.host.has?.("statusBar.update")) {
-      const snap = await reader.read({ hostId, repoRoot, focus, focusSeq: seq, skipUpdate: true }).catch(() => null);
+      const snap = await reader.read({ hostId, repoRoot, focus, focusSeq: seq, skipUpdate: true, exactRepo: true, maxAgeMs: same ? SAME_PLACE_MS : 0 }).catch(() => null);
       if (!current()) return;
       if (snap) orca.panels.post("v1.snapshot.updated", snap);
     }
