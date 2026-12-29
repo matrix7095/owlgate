@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OrcaCliPort, workerStartResult } from "../../src/adapters/orca-cli/index.js";
+import { runCli } from "../../src/apps/cli/index.js";
 import { planProject } from "../helpers/plan-project.js";
 import type { OrcaScript, WorkerAnswer } from "../parity/sandbox.js";
 
@@ -148,16 +149,27 @@ it.each(["ready", "starting"])("uses one ordinary %s dispatch for a valid answer
   expect(released).toEqual(["dispatch_1"]);
 });
 
-it("cannot grant approval for a correction that arrives after the round deadline", async () => {
+it.each(["dispatch", "validation"])("refuses a valid correction if the round deadline passes during %s", async phase => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const p = planProject(cleanup);
   p.commit({ "src/a.ts": "changed\n" });
   p.state.review = { findings: [finding] };
+  const expire = () => vi.setSystemTime(Date.now() + 61_000);
   p.state.during = () => {
     if (p.starts.length === 1) p.state.review = { findings: corrected.findings };
-    else vi.setSystemTime(Date.now() + 61_000);
+    else if (phase === "dispatch") expire();
   };
-  const result = await p.run(["review", "--timeout", "1"]);
-  expect(result).toMatchObject({ exit: 10, result: "REVIEW_TIMEOUT", dispatched: 2 });
-  expect(result.statuses).not.toContain("success");
+  let validations = 0;
+  const result = await runCli(["review", "--timeout", "1"], {
+    ...p.ctx,
+    progress(line) {
+      if (line !== "Validating reviewer response") return;
+      validations += 1;
+      if (validations === 2) expire();
+    },
+  });
+  expect(p.starts).toHaveLength(2);
+  expect(validations).toBe(phase === "dispatch" ? 1 : 2);
+  expect(result).toMatchObject({ exitCode: 10, output: { error: { code: "REVIEW_TIMEOUT" } } });
+  expect(p.statuses).not.toContain("success");
 });
