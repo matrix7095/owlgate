@@ -63,7 +63,7 @@ Already have project or personal instructions? [Keep only the reminders you need
 A fixed version:
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.4.15.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v5.4.16.tar.gz
 ```
 
 On a paired host, use `owlgate upgrade --check --json` to find the [non-interactive upgrade command](./docs/guide/usage.md#upgrade-the-paired-cli).

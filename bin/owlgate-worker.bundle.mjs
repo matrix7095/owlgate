@@ -13753,7 +13753,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v5.4.15", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v5.4.16", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -21837,7 +21837,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync32 } from "node:fs";
 import { homedir as homedir14 } from "node:os";
-import { isAbsolute as isAbsolute3, resolve as resolve14 } from "node:path";
+import { basename as basename8, dirname as dirname21, isAbsolute as isAbsolute3, resolve as resolve14 } from "node:path";
 
 // src/kernel/hook-match.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -21893,7 +21893,7 @@ function closingParen(input, open2) {
   return -1;
 }
 function endCommand(s, separator = "") {
-  s.cur.trim() && s.out.push({ kind: "command", text: s.cur, child: s.piped || separator === "|" || separator === "&" }), s.piped = separator === "|", s.cur = "";
+  s.cur.trim() && s.out.push({ kind: "command", text: s.cur, child: s.piped || separator === "|" || separator === "&" }), separator === "&" ? s.out.push({ kind: "background" }) : separator === ";" && s.out.push({ kind: "boundary" }), s.closedGroup = !1, s.piped = separator === "|", s.cur = "";
 }
 function takeSubstitution(s, at) {
   let { input } = s, backquote = input[at] === "`";
@@ -21902,22 +21902,22 @@ function takeSubstitution(s, at) {
   return end >= 0 ? (s.out.push({ kind: "script", text: input.slice(start, end) }), s.cur += "$()") : s.unclosed ||= !backquote, end;
 }
 function endLine(s, at) {
-  endCommand(s);
+  (s.cur.trim() || s.closedGroup) && endCommand(s, ";");
   let run2 = s.tags.length > 0 && HEREDOC_SHELL_RE.test(s.input.slice(s.lineStart, at)), end = at;
-  for (let tag of s.tags) {
+  for (let { tag, index } of s.tags) {
     let body = heredocBody(s.input, end + 1, tag);
-    run2 && s.out.push({ kind: "script", text: body.text }), end = body.end;
+    run2 && (s.out[index] = { kind: "script", text: body.text }), end = body.end;
   }
   return s.tags = [], s.lineStart = end + 1, end;
 }
 var isSeparator = (input, at) => input[at] === ";" || input[at] === "|" || input[at] === "&" && !/[<>]/.test(input[at - 1] ?? `
 `) && input[at + 1] !== ">";
 function shellParts(input) {
-  let s = { input, out: [], cur: "", quote: "", unclosed: !1, piped: !1, lineStart: 0, tags: [] };
+  let s = { input, out: [], cur: "", quote: "", unclosed: !1, piped: !1, closedGroup: !1, lineStart: 0, tags: [] };
   for (let i = 0; i < input.length; i += 1) {
     let ch = input[i], next = input[i + 1] ?? "", heredoc = s.quote ? null : heredocTagAt(input, i), substituted = takeSubstitution(s, i);
-    substituted >= 0 ? i = substituted : isEscape(ch, next, s.quote) ? (s.cur += ch + next, i += 1) : s.quote || ch === "'" || ch === '"' ? (s.quote = s.quote ? ch === s.quote ? "" : s.quote : ch, s.cur += ch) : startsComment(input, i) ? i = lineEndFrom(input, i) - 1 : heredoc ? (s.tags.push(heredoc.tag), s.cur += heredoc.text, i += heredoc.text.length - 1) : ch === `
-` ? i = endLine(s, i) : ch === "(" || ch === ")" ? (endCommand(s), s.out.push({ kind: ch === "(" ? "open" : "close" })) : isSeparator(input, i) ? (endCommand(s, ch === next ? "" : ch), ch === next && (i += 1)) : s.cur += ch;
+    substituted >= 0 ? i = substituted : isEscape(ch, next, s.quote) ? (s.cur += ch + next, i += 1) : s.quote || ch === "'" || ch === '"' ? (s.quote = s.quote ? ch === s.quote ? "" : s.quote : ch, s.cur += ch) : startsComment(input, i) ? i = lineEndFrom(input, i) - 1 : heredoc ? (s.tags.push({ tag: heredoc.tag, index: s.out.length }), s.out.push({ kind: "script", text: "" }), s.cur += heredoc.text, i += heredoc.text.length - 1) : ch === `
+` ? i = endLine(s, i) : ch === "(" || ch === ")" ? (endCommand(s), s.closedGroup = ch === ")", s.out.push({ kind: ch === "(" ? "open" : "close" })) : isSeparator(input, i) ? (endCommand(s, ch === next && ch !== ";" ? "" : ch), ch === next && (i += 1)) : s.cur += ch;
   }
   return endCommand(s), s.out;
 }
@@ -21953,10 +21953,13 @@ function stripPrefixes(tokens) {
   return tokens.slice(i);
 }
 function simpleCommands(script, inherited = []) {
-  let out = [], outer = [], dirs = inherited, previous = inherited;
+  let out = [], outer = [], dirs = inherited, previous = inherited, start = { dirs, previous };
   for (let part of shellParts(script))
-    if (part.kind === "open") outer.push({ dirs, previous });
-    else if (part.kind === "close") ({ dirs, previous } = outer.pop() ?? { dirs, previous });
+    if (part.kind === "open")
+      outer.push({ dirs, previous, start }), start = { dirs, previous };
+    else if (part.kind === "close") ({ dirs, previous, start } = outer.pop() ?? { dirs, previous, start });
+    else if (part.kind === "boundary") start = { dirs, previous };
+    else if (part.kind === "background") ({ dirs, previous } = start);
     else if (part.kind === "script") out.push(...simpleCommands(part.text, dirs));
     else {
       let tokens = stripPrefixes(tokenize(part.text));
@@ -21987,12 +21990,20 @@ function matchTokens(tokens) {
   }
   return null;
 }
-function matchGatedShellCommand(command) {
-  for (let { tokens } of simpleCommands(command)) {
+function matchGatedShellCommands(command) {
+  return simpleCommands(command).flatMap(({ tokens, dirs }) => {
     let hit = matchTokens(tokens);
-    if (hit) return hit;
+    return hit ? [{ ...hit, dirs: commandDirs(tokens, dirs) }] : [];
+  });
+}
+function commandDirs(tokens, cwd) {
+  if (!/^git(?:\.exe)?$/.test(basenameOf(tokens[0]))) return cwd;
+  let at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, !0), dirs = [...cwd], gitDir;
+  for (let i = 1; i < at; i += 1) {
+    let tok = tokens[i];
+    tok === "-C" ? dirs.push(tokens[i += 1]) : tok === "--git-dir" ? gitDir = tokens[i += 1] : tok.startsWith("--git-dir=") ? gitDir = tok.slice(10) : GIT_VALUE_FLAGS.has(tok) && (i += 1);
   }
-  return null;
+  return gitDir ? [...dirs, gitDir] : dirs;
 }
 var PUSH_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]), REDIRECT_RE = /^(?:\d*|&)(?:>>?|<)&?/, DEFAULT_REFS = ["refs/heads/main", "refs/heads/master"];
 function withoutRedirects(rawArgs) {
@@ -22028,13 +22039,8 @@ function findForcePushTargets(command) {
   let out = [];
   for (let { tokens, dirs: cwd } of simpleCommands(command)) {
     if (matchTokens(tokens)?.event !== "push") continue;
-    let at = skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, !0), dirs = [...cwd];
-    for (let i = 1; i < at; i += 1) {
-      let tok = tokens[i];
-      tok === "-C" || tok === "--git-dir" ? dirs.push(tokens[i += 1]) : tok.startsWith("--git-dir=") ? dirs.push(tok.slice(10)) : GIT_VALUE_FLAGS.has(tok) && (i += 1);
-    }
-    let branch = forcePushBranch(tokens.slice(at + 1));
-    branch && out.push({ dirs, branch });
+    let branch = forcePushBranch(tokens.slice(skipCommandFlags(tokens, 1, GIT_VALUE_FLAGS, !0) + 1));
+    branch && out.push({ dirs: commandDirs(tokens, cwd), branch });
   }
   return out;
 }
@@ -22876,10 +22882,22 @@ var envOf = ({ env }) => env ? { env } : {};
 
 // src/apps/plugin/hook.ts
 var FORCE_PUSH_DENY = "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.";
+function targetFolder(dirs, cwd) {
+  let paths = [...cwd ? [cwd] : [], ...dirs.map((dir) => expandLeadingTilde(dir, homedir14()))], target = paths.some((path) => isAbsolute3(path)) ? resolve14(...paths) : null;
+  return !target || !existsSync32(target) ? null : basename8(target) === ".git" ? dirname21(target) : target;
+}
+function pushedCheckout(dirs, cwd) {
+  for (let folder of [targetFolder(dirs, cwd), cwd])
+    try {
+      if (folder) return resolveRepoRoot(folder);
+    } catch {
+    }
+  return cwd;
+}
 function forcePushesDefaultBranch(command, cwd) {
   return findForcePushTargets(command).some(({ dirs, branch }) => {
     if (branch === "default") return !0;
-    let paths = [...cwd ? [cwd] : [], ...dirs.map((dir) => expandLeadingTilde(dir, homedir14()))], target = paths.some((path) => isAbsolute3(path)) ? resolve14(...paths) : null, checkout = target && existsSync32(target) ? target : cwd;
+    let checkout = targetFolder(dirs, cwd) ?? cwd;
     if (!checkout) return !1;
     try {
       return /^(?:main|master)$/.test(resolveCurrentBranch(checkout));
@@ -22994,26 +23012,25 @@ function extractRepoPathFromEvent(event, options) {
   }
   return null;
 }
+function remindAboutCheckout(repoRoot, event, options) {
+  let gate = evaluateLocalReviewGate({ repoRoot, event, ...options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {} }), locale = options?.locale ?? DEFAULT_LOCALE, localized = formatGateNotification(gate, locale);
+  if (gate.decision === "deny") {
+    let body = formatReviewReminder(gate, locale);
+    options?.onNotify?.(m.gate_notify_review_reminder_title({}, { locale }), localized && gate.reason !== "policy_config_error" ? `${body}
+${localized.body}` : body);
+  } else localized && options?.onNotify?.(localized.title, localized.body);
+}
 function evaluateToolBeforeHook(event, options) {
   try {
     let cmdText = typeof event.command == "string" ? event.command : typeof event.input?.command == "string" ? String(event.input.command) : "";
     if (!cmdText) return;
-    let repoRoot = extractRepoPathFromEvent(event, options), matched = matchGatedShellCommand(cmdText);
-    if (matched && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
-    if (repoRoot && matched) {
-      let gate = evaluateLocalReviewGate({
-        repoRoot,
-        event: matched.event,
-        ...options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}
-      }), locale = options?.locale ?? DEFAULT_LOCALE, localized = formatGateNotification(gate, locale);
-      if (gate.decision === "deny") {
-        let body = formatReviewReminder(gate, locale);
-        options?.onNotify?.(
-          m.gate_notify_review_reminder_title({}, { locale }),
-          localized && gate.reason !== "policy_config_error" ? `${body}
-${localized.body}` : body
-        );
-      } else localized && options?.onNotify?.(localized.title, localized.body);
+    let repoRoot = extractRepoPathFromEvent(event, options), matched = matchGatedShellCommands(cmdText);
+    if (matched.length > 0 && forcePushesDefaultBranch(cmdText, repoRoot)) return { deny: FORCE_PUSH_DENY };
+    if (!repoRoot) return;
+    let checked = /* @__PURE__ */ new Set();
+    for (let [first] of Map.groupBy(matched, ({ dirs }) => JSON.stringify(dirs)).values()) {
+      let { event: policyEvent, dirs } = first, checkout = pushedCheckout(dirs, repoRoot), key = normalizeWorktreePath(checkout);
+      checked.has(key) || remindAboutCheckout(checkout, policyEvent, options), checked.add(key);
     }
     return;
   } catch {
