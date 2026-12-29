@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.3
+
+### Patch Changes
+
+- dd175cc: After a rollback, `owlgate decide-review <case_id> --accept` now reports that the decision was already rolled back. It preserves the original review time, and retrying `--rollback` skips compensation.
+
 ## 6.0.2
 
 ### Patch Changes
