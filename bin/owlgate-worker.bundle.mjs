@@ -8423,15 +8423,13 @@ function findGitDirs(cwd) {
   }
 }
 function resolveRepoRoot(cwd) {
-  let found = process.env.GIT_DIR || process.env.GIT_WORK_TREE ? null : findRepository(cwd);
-  if (found && !found.bare) {
-    let dotGit = join6(found.dir, ".git");
-    try {
-      if (!statSync3(dotGit).isDirectory() || isNonBarePrimaryGitDir(dotGit, found.dir)) return found.dir;
-    } catch {
-    }
+  let found = process.env.GIT_DIR || process.env.GIT_WORK_TREE ? null : findRepository(cwd), checkout = found && !found.bare ? found.dir : null;
+  if (checkout) {
+    let dotGit = join6(checkout, ".git");
+    if (isNonBarePrimaryGitDir(dotGit, checkout) && !existsSync5(join6(dotGit, "config.worktree"))) return checkout;
   }
-  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  let lineEnd = process.platform === "win32" ? /\r?\n$/ : /\n$/, root = runGitRaw(cwd, ["rev-parse", "--show-toplevel"]).replace(lineEnd, "");
+  return checkout && isSameFsPath(checkout, root) ? checkout : root;
 }
 function resolvePrimaryRepoRoot(repoRoot) {
   try {
@@ -9591,7 +9589,7 @@ var Sql = class {
 };
 
 // src/adapters/sqlite/store.ts
-var sameVersion = (a, b) => a?.caseId === b?.caseId && a?.round === b?.round && a?.status === b?.status && a?.updatedAt === b?.updatedAt, SqliteV1Store = class {
+var rollbackKey = (caseId) => `decision-rollback:${caseId}`, sameVersion = (a, b) => a?.caseId === b?.caseId && a?.round === b?.round && a?.status === b?.status && a?.updatedAt === b?.updatedAt, SqliteV1Store = class {
   sql;
   owners;
   constructor(dbPath = defaultV1DbPath(), options) {
@@ -9797,8 +9795,30 @@ var sameVersion = (a, b) => a?.caseId === b?.caseId && a?.round === b?.round && 
   listDelegationDecisions(filter = {}) {
     return selectRecent(this.sql, "delegation_decisions", DECISIONS, [["review_status = ?", filter.reviewStatus]], { column: "created_at", since: filter.sinceIso }, filter.limit);
   }
+  getRollbackAttempt(caseId) {
+    return this.getSetting(rollbackKey(caseId));
+  }
+  /** Commit the intent before Git runs. Never replace an outstanding attempt. */
+  beginRollbackAttempt(caseId, intent) {
+    return this.sql.run(
+      "INSERT INTO settings (key, value) SELECT ?, ? FROM delegation_decisions WHERE case_id = ? AND review_status <> 'rolled_back' ON CONFLICT(key) DO NOTHING",
+      rollbackKey(caseId),
+      intent,
+      caseId
+    ) === 1;
+  }
+  /** Only a verified abort removes the intent here. A successful revert needs a separate durable receipt. */
+  finishRollbackAttempt(caseId, intent, receipt) {
+    let key = rollbackKey(caseId);
+    if ((receipt === null ? this.sql.run("DELETE FROM settings WHERE key = ? AND value = ?", key, intent) : this.sql.run("UPDATE settings SET value = ? WHERE key = ? AND value = ?", receipt, key, intent)) !== 1) throw new Error(`Could not record the Git rollback outcome for decision "${caseId}".`);
+  }
   updateDelegationDecisionReview(caseId, status, reviewedAt) {
-    return this.sql.run("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?", status, reviewedAt, caseId), this.getDelegationDecision(caseId);
+    let update = () => (this.sql.run("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?", status, reviewedAt, caseId), this.getDelegationDecision(caseId));
+    return status !== "rolled_back" ? update() : this.sql.transaction(() => {
+      let decision = update();
+      if (decision?.reviewStatus !== "rolled_back") throw new Error(`Could not settle rollback for decision "${caseId}".`);
+      return this.deleteSetting(rollbackKey(caseId)), decision;
+    });
   }
   close() {
     try {
@@ -13828,7 +13848,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.5", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18667,19 +18687,30 @@ function accept(store, decision) {
 function rollBack(store, decision, record, isDoneByHand) {
   let { caseId, reviewStatus } = decision, undo = parseCompensation(decision.compensationJson);
   if (!undo) return failure2("NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
-  let baseSha = record.baseSha?.trim() || undo.base_sha?.trim(), outcome = !isDoneByHand && undo.kind === "git_revert" && isObjectIdPrefix(baseSha) ? revertCommits({ record, undo, baseSha }) : checkManualSteps(record, undo);
-  if (Array.isArray(outcome)) return done({ ...mark(store, caseId, "rolled_back"), executed: !0, revertedCommits: outcome, compensation: undo });
+  let baseSha = record.baseSha?.trim() || undo.base_sha?.trim(), mayRevert = !isDoneByHand && undo.kind === "git_revert", outcome = mayRevert && isObjectIdPrefix(baseSha) ? revertCommits(store, { record, undo, baseSha }) : checkManualSteps(record, undo);
   if (!("kind" in outcome)) return outcome;
-  let { reason, code: reasonCode, params } = outcome, why = { executed: !1, manualRequired: !0, reason, reasonCode, ...params ? { reasonParams: params } : {}, compensation: undo };
+  if (outcome.kind === "reverted") return recordRevert(store, caseId, undo, outcome);
+  let { reason, code: reasonCode, params } = outcome, instructions = outcome.instructions ?? (mayRevert && store.getRollbackAttempt(caseId) !== null ? verifyRollback : void 0), why = { executed: !1, manualRequired: !0, reason, reasonCode, ...params ? { reasonParams: params } : {}, compensation: instructions ? { kind: "manual_steps", summary: instructions } : undo };
   if (isDoneByHand) return done({ ...mark(store, caseId, "rolled_back"), ...why });
   let retry = `owlgate decide-review ${caseId} --rollback`;
-  return outcome.beforeRetry ? done({
-    caseId,
-    reviewStatus,
-    ...why,
-    compensation: { kind: "manual_steps", summary: outcome.beforeRetry },
-    nextCommand: retry
-  }, 3) : done({ caseId, reviewStatus, ...why, nextCommand: `${retry} --confirm-manual` }, 3);
+  return done({ caseId, reviewStatus, ...why, nextCommand: outcome.retry ? retry : `${retry} --confirm-manual` }, 3);
+}
+function recordRevert(store, caseId, compensation, { commits, newReceipt }) {
+  try {
+    return newReceipt && store.finishRollbackAttempt(caseId, newReceipt.intent, newReceipt.value), done({
+      ...mark(store, caseId, "rolled_back"),
+      revertedCommits: commits,
+      compensation,
+      ...newReceipt ? { executed: !0 } : { executed: !1, alreadyRolledBack: !0 }
+    });
+  } catch (err) {
+    return failure2(
+      "COMMAND_ERROR",
+      `Git completed the rollback for ${caseId}. Could not record it in the ledger: ${messageOf2(err)}`,
+      1,
+      `owlgate decide-review ${caseId} --rollback`
+    );
+  }
 }
 function parseCompensation(raw) {
   if (!raw?.trim()) return null;
@@ -18703,15 +18734,15 @@ function checkManualSteps({ worktreePath }, { command }) {
   let hit = command ? patterns.find((r) => new RegExp(r.regex, "i").test(command)) : void 0;
   return hit ? failure2("L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3) : manual("no_direct_shell", "Model-generated commands or manual steps are never executed directly in a shell");
 }
-function revertCommits({ record, undo, baseSha }) {
+function revertCommits(store, { record, undo, baseSha }) {
   let { worktreePath: cwd, caseId } = record, git2 = (...args) => runGit(cwd, args), elsewhere = findOtherPlace(record, undo);
   if (elsewhere) return elsewhere;
   if (hasLocalChanges(cwd)) return failure2("DIRTY_WORKTREE", `Cannot run git_revert while worktree ${cwd} has uncommitted changes.`, 2, "git status");
-  let headSha = git2("rev-parse", "HEAD"), base7 = short(baseSha);
-  if (headSha.startsWith(baseSha)) return failure2("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`, 2);
-  if (!isCommitAncestor(cwd, baseSha, "HEAD")) return failure2("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`, 2);
+  let headSha = git2("rev-parse", "HEAD"), base7 = short(baseSha), missingHistory = (code, reason) => store.getRollbackAttempt(caseId) === null ? failure2(code, reason, 2) : unverified(reason);
+  if (headSha.startsWith(baseSha)) return missingHistory("NOTHING_TO_REVERT", `HEAD (${short(headSha)}) matches pre-decision base_sha (${base7}); no delegated commits to revert.`);
+  if (!isCommitAncestor(cwd, baseSha, "HEAD")) return missingHistory("BASE_NOT_ANCESTOR", `Pre-decision base_sha ${base7} is not an ancestor of current HEAD (${short(headSha)}).`);
   let rows = git2("log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`).split("").map((row) => row.trim()).filter(Boolean), count2 = rows.length;
-  if (count2 === 0) return failure2("NOTHING_TO_REVERT", `No commits found in ${base7}..HEAD.`, 2);
+  if (count2 === 0) return missingHistory("NOTHING_TO_REVERT", `No commits found in ${base7}..HEAD.`);
   let named = rows.flatMap((row) => {
     let [sha, trailers = ""] = row.split("\0");
     return isObjectIdPrefix(sha) && trailers.split("").some((v) => v.trim().toLowerCase() === caseId.toLowerCase()) ? [sha] : [];
@@ -18721,23 +18752,55 @@ function revertCommits({ record, undo, baseSha }) {
   let busy = hasGitOperationInProgress(cwd);
   if (busy === null) return {
     ...manual("git_state_unverified", "Could not check for a Git operation in progress"),
-    beforeRetry: "Check the worktree's Git state before retrying automatic rollback"
+    instructions: "Check the worktree's Git state before retrying automatic rollback",
+    retry: !0
   };
   if (busy) return {
     ...manual("git_operation_in_progress", "A Git operation is already in progress"),
-    beforeRetry: "Finish the existing Git operation before retrying automatic rollback"
+    instructions: "Finish the existing Git operation before retrying automatic rollback",
+    retry: !0
   };
+  let { repo, branch, worktreePath, createdAt } = record;
+  return applyOrRecover(store, { caseId, repo, branch, worktreePath, createdAt, baseSha, commits: named }, headSha);
+}
+var verifyRollback = "Inspect the decision's commits in the original worktree. Preserve later independent changes. Confirm only after verifying or completing the rollback.", unverified = (reason = "Could not verify the outcome of an earlier Git rollback") => ({
+  ...manual("rollback_unverified", reason),
+  instructions: verifyRollback
+});
+function revertTip(cwd, before, count2, tip = "HEAD") {
+  let [after, parent] = tryRunGit(cwd, ["rev-parse", tip, `${tip}~${count2}`])?.split(/\r?\n/) ?? [];
+  return isObjectId(after) && parent === before ? after : null;
+}
+function matchesRevert(raw, target, head) {
+  let value;
   try {
-    git2("revert", "--no-edit", ...named);
-  } catch (err) {
-    try {
-      git2("revert", "--abort");
-    } catch {
-    }
-    let commits = named.map(short).join(", "), detail = messageOf2(err);
-    return manual("revert_conflict", `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${detail}`, { commits, detail });
+    value = JSON.parse(raw);
+  } catch {
+    return !1;
   }
-  return named;
+  if (!isPlainObject(value)) return !1;
+  let { before, after, commits } = value;
+  if (typeof before != "string" || !isObjectId(before) || typeof after != "string" || !isObjectId(after) || !Array.isArray(commits) || commits.length !== target.commits.length || !commits.every((id, i) => id === target.commits[i])) return !1;
+  for (let key of ["caseId", "repo", "branch", "worktreePath", "createdAt", "baseSha"])
+    if (value[key] !== target[key]) return !1;
+  let cwd = target.worktreePath;
+  return revertTip(cwd, before, commits.length, after) === after && isCommitAncestor(cwd, after, head);
+}
+function applyOrRecover(store, target, before) {
+  let { caseId, worktreePath: cwd, commits } = target, existing = store.getRollbackAttempt(caseId);
+  if (existing !== null) return matchesRevert(existing, target, before) ? { kind: "reverted", commits } : unverified();
+  let intent = JSON.stringify({ ...target, before });
+  if (!store.beginRollbackAttempt(caseId, intent)) return unverified();
+  try {
+    runGit(cwd, ["revert", "--no-edit", ...commits]);
+  } catch (err) {
+    if (tryRunGit(cwd, ["revert", "--abort"]) === null || tryRunGit(cwd, ["rev-parse", "HEAD"]) !== before || hasGitOperationInProgress(cwd) !== !1 || hasLocalChanges(cwd)) return unverified();
+    store.finishRollbackAttempt(caseId, intent, null);
+    let ids = commits.map(short).join(", "), detail = messageOf2(err);
+    return manual("revert_conflict", `Automatic revert of attributed commit(s) (${ids}) hit a conflict and was aborted: ${detail}`, { commits: ids, detail });
+  }
+  let after = revertTip(cwd, before, commits.length);
+  return after ? { kind: "reverted", commits, newReceipt: { intent, value: JSON.stringify({ ...target, before, after }) } } : unverified();
 }
 function findOtherPlace({ worktreePath, repo, branch, baseSha }, { base_sha: noted }) {
   let trusted = baseSha?.trim(), recorded = noted?.trim();
