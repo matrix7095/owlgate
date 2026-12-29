@@ -28,17 +28,24 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
 
-it("uses explicit client coverage with Git precedence and falls back to both rules", async () => {
+it("includes the decision route once alongside uncovered session defaults", async () => {
   const initial = await hook();
   expect(initial).toContain("owlgate oracle plan");
   expect(initial).toContain("owlgate review");
+  expect(initial.match(/owlgate oracle decide/g)).toHaveLength(1);
+  expect(initial).toMatch(/routine.*authorized.*reversible.*tie.*owlgate oracle decide.*before asking/i);
+  expect(initial).not.toMatch(/presence|resting|online/i);
   expect(initial.length).toBeLessThan(400);
   writeFileSync(join(cwd, ".git", "global"), '[owlgate "codex"]\n instructions = plan\n');
-  expect(await hook()).not.toContain("owlgate oracle plan");
-  expect(await hook()).toContain("owlgate review");
+  const reviewOnly = await hook();
+  expect(reviewOnly).not.toContain("owlgate oracle plan");
+  expect(reviewOnly).toContain("owlgate review");
+  expect(reviewOnly).toContain("owlgate oracle decide");
   configure("review");
-  expect(await hook()).toContain("owlgate oracle plan");
-  expect(await hook()).not.toContain("owlgate review");
+  const planOnly = await hook();
+  expect(planOnly).toContain("owlgate oracle plan");
+  expect(planOnly).not.toContain("owlgate review");
+  expect(planOnly).toContain("owlgate oracle decide");
   configure("both");
   expect(await hook()).toBe("");
   expect(await hook("startup", "s", "claude")).toBe(initial);
@@ -50,7 +57,7 @@ it("uses explicit client coverage with Git precedence and falls back to both rul
 
 it("only skips unchanged defaults on an identified resume, including after a turn", async () => {
   const initial = await hook();
-  await hook("startup", "s", "codex", "turn_start");
+  expect(await hook("startup", "s", "codex", "turn_start")).toBe("");
   expect(await hook("resume")).toBe("");
   expect(await hook("resume", "other")).toBe(initial);
   expect(await hook("resume", "")).toBe(initial);
@@ -67,7 +74,9 @@ it("keeps actual missing plan and review notices with full coverage and resets a
   expect(await hook()).toBe("");
   writeFileSync(join(cwd, "app.ts"), "export const a = 1;");
   const turn = () => hook("startup", "s", "codex", "turn_start");
-  expect(await turn()).toContain("owlgate oracle plan");
+  const missingPlan = await turn();
+  expect(missingPlan).toContain("owlgate oracle plan");
+  expect(missingPlan).not.toContain("owlgate oracle decide");
   expect(await turn()).toBe("");
   runGit(cwd, ["add", "app.ts"]);
   runGit(cwd, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "change"]);
@@ -94,5 +103,6 @@ it("keeps mandatory confirmation on startup, resume and every turn", async () =>
   for (const text of [await hook(), await hook("resume"), await hook("startup", "s", "codex", "turn_start")]) {
     expect(text).toContain("CONFIRM");
     expect(text).not.toContain("owlgate review");
+    expect(text).not.toContain("owlgate oracle decide");
   }
 });

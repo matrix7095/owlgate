@@ -1,6 +1,6 @@
 # Overnight decisions in Orca
 
-At 1:20 a.m. a coding agent can either reuse a tested function or write a new one. The owner has enabled delegation for this repository. The agent asks Oracle to compare both options. If the existing function fits, Oracle can select it and the agent can keep writing tests.
+Reuse a tested function when it clearly fits best. If two authorized, reversible approaches remain tied after comparing the evidence, [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking the owner. The command checks the current route when the choice arises.
 
 Delegation gives a running agent a way to ask for help. It starts no background coding task. The agent submits the options and implements the decision. During authorized delegation, Oracle can choose between close, well-supported options. It prefers less ongoing maintenance, existing patterns and simpler rollback. Missing evidence, high-risk changes and personal preferences still go to the owner. An online owner can grant a bounded repository lease. Without an eligible delegation route, the CLI still returns `ask_human` for an otherwise eligible choice.
 
@@ -20,7 +20,7 @@ Delegation gives a running agent a way to ask for help. It starts no background 
 
 ## 2. Presence & Lease Commands
 
-Start with the status check. The other commands below are alternatives for an authorized operator. In the Orca sidebar, choose **Delegate**, a duration and **Current repo only** for a single project.
+Use the status check for diagnostics. The other commands below are alternatives for an authorized operator. In the Orca sidebar, choose **Delegate**, a duration and **Current repo only** for a single project.
 
 ```bash
 # Check effective presence, route, active lease, and probe status
@@ -43,7 +43,7 @@ owlgate presence test-script --quiet-window 20:00-09:00
 ## 3. Deterministic PEP & Oracle Decide
 
 ```bash
-owlgate oracle decide <options.yaml>
+owlgate oracle decide options.yaml --json
 ```
 
 Before dispatching Oracle, OwlGate evaluates a deterministic PEP:
@@ -55,21 +55,21 @@ Before dispatching Oracle, OwlGate evaluates a deterministic PEP:
 
 ```yaml
 question: How should the cache key distinguish hosts?
-context: The existing helper includes the host ID and has tests. Either choice is local and reversible.
+context: Both helpers pass the same tests for two hosts at the same path. Only the local cache key changes.
 affected_paths:
   - src/cache.ts
 options:
   - id: reuse
     label: Reuse the existing helper
-    description: Use the shared format and add a test for two hosts at the same path.
+    description: The shared helper keeps the key format consistent across callers. Revert the import and call.
   - id: separate
-    label: Write a local helper
-    description: Keep the format independent at the cost of maintaining two implementations.
+    label: Use the local helper
+    description: The local helper avoids a new dependency on another module. Revert the call.
 ```
 
 ## 4. Review the morning report
 
-Only implement the selected option after `DECIDE`. Include `OwlGate-Decision: <case_id>` at the end of the commit message after a blank line, separate from unrelated work. If Oracle requests human input, leave the affected action pending.
+Only implement a submitted option on exit `0` with `data.result` equal to `DECIDE` and the matching `data.option_id`. Otherwise leave the affected action pending. Include `OwlGate-Decision: <case_id>` at the end of the commit message after a blank line, separate from unrelated work.
 
 ```bash
 # Inspect delegated decisions and review outcomes

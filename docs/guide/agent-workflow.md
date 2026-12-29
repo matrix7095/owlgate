@@ -11,7 +11,7 @@ The owner sets the direction. An agent finds an improvement, makes it and tests 
 | [Set up a project](./agent-workflow.md#set-up-a-project) that you have never seen | The owner agreed to a scope and the hand-off is written. Without an answer, nothing has changed. |
 | [Improve a project](./agent-workflow.md#improve-a-project): a request, a defect or your own idea | The result is recorded: delivered, no change, failed, missed or not verified. |
 | Check a [plan](./agent-workflow.md#1-plan-review-before-coding) or a [commit](./agent-workflow.md#2-pre-push-code-review) | You acted on the answer, as listed below. |
-| Settle [a small choice](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) while the owner is away | The answer is `DECIDE`, or the choice waits. |
+| Break [a tie between reversible options](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) | The answer is `DECIDE`, or the choice waits. |
 | [Preview](./agent-workflow.md#start-with-a-preview) what would happen | You showed the preview. It starts nothing. |
 
 ### Read the answer
@@ -38,7 +38,7 @@ Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for 
 
 Ask about decisive evidence only after checking available local facts. If policy returns only a refusal, explain it without inventing options. A one-time exception covers the object, action and period it names, and nothing after that. No answer means no change. The owner can stop new plan and code reviews at any time with `owlgate pause` and allow them again with `owlgate resume`.
 
-Everything else inside an approved plan is yours to settle. Do not ask the owner to pick between engineering options that you can compare and undo.
+Settle routine choices inside an approved plan using local evidence. If two authorized, reversible engineering options still tie, [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking the owner, even in plain text. A reminder cannot intercept questions.
 
 ## Set up a project
 
@@ -242,17 +242,21 @@ Preview reads the working copy. Review reads the trusted base commit. Adding, ch
 
 ## 3. Overnight delegation when a choice comes up
 
-A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Start delegation**. Confirm the effective state with `owlgate presence status`. Delegation does not start a background coding job.
+A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Start delegation**. Delegation does not start a background coding job. Use `owlgate presence status` for diagnostics. The agent can call `oracle decide` directly when a tie arises. It checks current authority even if presence changed during the turn.
 
 ![Orca delegation settings with eight hours and the current repository selected.](../media/lease.png)
 
-During authorized delegation, the coding agent describes two reversible approaches, the affected paths and relevant constraints. Put the shared outcome and constraints in `context`. Compare at least two reversible choices under the same conditions. Put evidence and rollback in each `options[].description`. Declare the union of affected paths, commands and change types across all options. A cache key can separate hosts at the same path. The panel must also reject a late reply from host A after B has returned. Check both and confirm A's cached data still works when switching back. The [sample options](../../skills/owlgate/examples/options.yaml) compare reusing a tested key helper with writing a separate one.
+If one helper already meets the requirement and the other adds maintenance with no benefit, use the first. For a genuine tie, put the shared outcome and constraints in `context`. Compare at least two authorized, reversible choices under the same conditions. Put evidence and rollback in each `options[].description`. Declare the union of affected paths, commands and change types across all options.
+
+The [sample options](../../skills/owlgate/examples/options.yaml) illustrate the file format. A cache key can separate hosts at the same path. The panel must also reject a late reply from host A after B has returned. Check both and confirm A's cached data still works when switching back. Replace the sample with the choices that remain tied in your task.
 
 ```sh
 owlgate oracle decide skills/owlgate/examples/options.yaml --json
 ```
 
-Continue only on `DECIDE` with a valid `data.option_id`. The coding agent implements the choice. Keep the case ID in the commit trailer as described in the [operator skill](../../skills/owlgate/SKILL.md). On `ask_human`, `ESCALATE_HUMAN` or exit code 3, leave the affected action pending. See [delegation limits](./overnight-autopilot.md).
+Continue only on exit `0` with `data.result` equal to `DECIDE` and a `data.option_id` you submitted. Keep the case ID in the commit trailer as described in the [operator skill](../../skills/owlgate/references/delegation.md).
+
+For any other outcome leave the affected action pending. While the owner is online, the CLI returns `ask_human` for an eligible tie without dispatching Oracle. For `ask_human` or `ESCALATE_HUMAN`, follow [owner decisions](../../skills/owlgate/references/owner.md). See [delegation limits](./overnight-autopilot.md).
 
 ## How OwlGate shipped a change
 

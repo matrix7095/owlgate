@@ -52,7 +52,7 @@ On GitHub, `owlgate doctor --json` checks whether the default branch requires `o
 
 ## Avoid duplicate reminders
 
-New users get brief plan and review reminders without configuration. The skill links to individual operations. Looking up an issue or following a repository link needs no manual.
+The default session reminder covers plan and review and tells the agent how to resolve a tie. The tie advice appears only alongside an uncovered default. The skill links to individual operations. Looking up an issue or following a repository link needs no manual.
 
 If Codex already receives both instructions in this clone, declare their names and keep the rules in their original location.
 
@@ -139,11 +139,11 @@ When you push, the push check only reminds. An unreviewed commit still goes out,
 
 ## Overnight delegation
 
-**Keep work moving overnight.** At 1:20 a.m. your agent has to choose between reusing a function and writing a new one. If you turned on delegation, it can ask Oracle to compare both options and then continue. High-risk decisions, or ones without enough evidence, wait for you.
+**Keep work moving overnight.** Your agent makes routine choices directly. If two tested helpers both fit and their trade-offs leave a tie, the agent can [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking you. Product direction, missing permissions and high-risk decisions stay with you.
 
 ![Example. The owner turns on delegation for eight hours in one repository. When a small choice comes up, Oracle picks the existing function and the agent continues writing tests.](../media/delegation.gif)
 
-Check `owlgate presence status` first. During authorized delegation, the running agent submits at least two reversible options with `owlgate oracle decide <file>`. Follow the selection only on `DECIDE`. Delegation covers the repository and the hours you grant, then it stops. Unclear or high-risk choices stay with you. In the morning, run `owlgate report`.
+For an authorized, reversible tie, `owlgate oracle decide <file>` checks delegation at the time of the choice. The agent can proceed only on a valid `DECIDE`. Use `owlgate presence status` to diagnose the current route and `owlgate report` to review past decisions.
 
 [Example options](../../skills/owlgate/examples/options.yaml) · [Set an eight-hour window](../media/lease.png) · [Delegation guide](./overnight-autopilot.md)
 

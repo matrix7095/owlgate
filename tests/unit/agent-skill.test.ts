@@ -57,6 +57,9 @@ describe("agent skill install", () => {
     installAgentSkill("codex", options());
     const dir = at(".agents"), entry = read(dir);
     expect(entry.length).toBeLessThan(1600);
+    const delegation = read(dir, "references/delegation.md");
+    expect(delegation).toContain(reminderRule("delegation"));
+    expect(delegation).toMatch(/owlgate oracle decide[\s\S]*DECIDE[\s\S]*data\.option_id[\s\S]*owlgate presence status/);
     for (const file of files(dir)) {
       if (/\.(md|yaml)$/.test(file)) expect(read(dir, file), file).not.toMatch(/\p{Script=Han}/u);
     }
