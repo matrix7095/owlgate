@@ -9,6 +9,7 @@ import { closeReviewDrawer, drawerHost, type DrawerPage, drawerPageAtom, drawerP
 import { formatDurationCompact, formatSyncTime, worktreeLeafLabel } from "./format/values.js";
 import { type ActiveWorktreeSummary, locateWorktree, ProjectIndex, type TimelineScope } from "./timeline/scope.js";
 import { Btn, GhostIcon, Grow, HRow, Muted, SplitRow } from "./ui/layout.js";
+import { CARD } from "./ui/surfaces.js";
 
 interface DrawerProps { readonly snap: V1PanelSnapshot; readonly scope: TimelineScope; readonly hostLabel: string; readonly activeWt: ActiveWorktreeSummary | null; readonly selected: string | null; readonly locale: SupportedLocale; /** Nothing else has the accent color. */ readonly canAccent: boolean }
 interface Content { readonly body: OrcaNode; readonly actions?: OrcaNode }
@@ -105,7 +106,7 @@ export function ReviewDrawer(props: DrawerProps) {
     set(drawerSessionAtom, { ...session, period: value === "week" || value === "today" ? value : "day" });
   };
   return (
-    <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border shrink={false} maxHeight={280}>
+    <Box {...CARD} shrink={false} maxHeight={280}>
       <SplitRow><Text size="sm" weight="semibold">{m.review_diag_title({}, lo)}</Text><GhostIcon icon="close" label={m.common_close({}, lo)} onPress={closeReviewDrawer} /></SplitRow>
       <SplitRow><Grow><Muted truncate>{name}</Muted></Grow><Select label={m.review_diag_period({}, lo)} labelHidden value={session.period} options={periods} onChange={choosePeriod} /></SplitRow>
       <Box direction="column" gap="xs" grow minHeight={0} scroll="y">

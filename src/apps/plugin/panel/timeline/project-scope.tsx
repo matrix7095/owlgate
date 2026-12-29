@@ -50,10 +50,9 @@ export function ProjectScope({ t }: { readonly t: TimelineContext }) {
     <Stack gap="sm">
       <Stack gap="sm">
         <GroupHeader t={t} items={items} title={name} subtitle={m.timeline_project_subtitle({ count: items.length }, lo)} />
-        <TotalsGrid totals={computeTodayTotals(items)} locale={locale} />
+        <TotalsGrid caption={m.timeline_updated_today({}, lo)} totals={computeTodayTotals(items)} locale={locale} />
         <StaleLine t={t} />
       </Stack>
-      <Separator />
       <PendingDecisions t={t} items={pendingDecisions.filter(({ caseId }) => cases.has(caseId))} />
       <AttentionFilter t={t} items={items} />
       {shown.length === 0

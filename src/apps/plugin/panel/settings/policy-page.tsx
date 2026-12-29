@@ -5,8 +5,9 @@ import { unsetKeys } from "../flow/save-policy.js";
 import { chooseScope, openScope } from "../flow/tabs.js";
 import { GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
 import { pendingScopeAtom } from "../state/atoms.js";
-import { RESULT_BOX } from "../ui/cards.js";
+import { SectionCard } from "../ui/cards.js";
 import { Btn, Muted, Segmented, SplitRow } from "../ui/layout.js";
+import { INSET } from "../ui/surfaces.js";
 import { isOverridden, type SettingsView } from "../view/settings-view.js";
 import { CandidateEditor } from "./candidate-editor.js";
 import { DelegationSection } from "./delegation-section.js";
@@ -51,7 +52,7 @@ function ScopeQuestion({ view: { host: { locale } } }: { readonly view: Settings
   const lo = { locale }, wanted = read(pendingScopeAtom);
   if (!wanted) return null;
   return (
-    <Box {...RESULT_BOX}>
+    <Box {...INSET}>
       <Text size="xs" weight="medium">{m.settings_discard_prompt({}, lo)}</Text>
       <Row gap="xs">
         <Btn v="outline" onPress={() => set(pendingScopeAtom, null)}>{m.common_cancel({}, lo)}</Btn>
@@ -69,18 +70,13 @@ export function PolicyPage({ view, canAccent }: { readonly view: SettingsView; r
     <Stack gap="sm">
       <ScopeChoice view={view} />
       <ScopeQuestion view={view} />
-      <Separator />
       {models.length === 0 && !loading && warnings.length > 0 ? <Muted>{m.settings_no_models_warn({}, lo)}</Muted> : null}
-      <CandidateEditor view={view} role="reviewer" />
-      <Separator />
-      <CandidateEditor view={view} role="oracle" />
-      <Separator />
+      <SectionCard><CandidateEditor view={view} role="reviewer" /></SectionCard>
+      <SectionCard><CandidateEditor view={view} role="oracle" /></SectionCard>
       <RubricsSection view={view} canAccent={canAccent} />
-      <DelegationSection view={view} />
-      <Separator />
-      <QuotaSection view={view} />
-      <Separator />
-      <LoopSection view={view} />
+      <SectionCard fold><DelegationSection view={view} /></SectionCard>
+      <SectionCard fold><QuotaSection view={view} /></SectionCard>
+      <SectionCard fold><LoopSection view={view} /></SectionCard>
     </Stack>
   );
 }

@@ -2,11 +2,9 @@ import { Badge, Box, Image, Row, Stack, Switch, Text, type OrcaNode } from "orca
 import type { Tone } from "../format/status.js";
 import { abbreviateHomePath } from "../format/values.js";
 import { GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow } from "./layout.js";
+import { CARD, CARD_FOLD } from "./surfaces.js";
 
 export const OWLGATE_ICON_PATH = "assets/icon.png";
-const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" } as const;
-export const PICKER_BOX = { ...CARD_BASE, radius: "sm", background: "card" } as const;
-export const RESULT_BOX = { ...CARD_BASE, radius: "sm", background: "muted" } as const;
 
 export const BrandIcon = ({ src, size = 16 }: { readonly src: string | null; readonly size?: number }) =>
   !src ? null : <Box width={size} height={size} shrink={false} align="center" justify="center"><Image src={src} alt="" size="full" fit="contain" /></Box>;
@@ -18,7 +16,7 @@ export const SysRow = ({ label, right }: { readonly label: string; readonly righ
   </Row>
 );
 /** One block of the settings. Every block of a page has the same frame. */
-export const SectionCard = ({ children }: { readonly children?: OrcaNode }) => <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>{children}</Box>;
+export const SectionCard = ({ fold, children }: { /** The card holds only a `Collapsible`. */ readonly fold?: boolean; readonly children?: OrcaNode }) => <Box {...(fold ? CARD_FOLD : CARD)}>{children}</Box>;
 export const SysCard = ({ title, right, children }: { readonly title: string; readonly right?: OrcaNode; readonly children?: OrcaNode }) => (
   <SectionCard>
     <SplitRow><Text size="sm" weight="semibold">{title}</Text>{right ? <NoShrink>{right}</NoShrink> : null}</SplitRow>

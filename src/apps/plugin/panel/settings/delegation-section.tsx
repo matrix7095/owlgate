@@ -9,6 +9,7 @@ import { isScriptSaved, resolveQuietWindowOverrideHint } from "../policy/delegat
 import { buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, detectSystemTimezone } from "../policy/timezones.js";
 import { customTimezoneAtom, scriptDemoAtom, type ScriptTestState, scriptTestAtom } from "../state/atoms.js";
 import { Btn, Grow, HRow, Muted, NoShrink, SplitRow } from "../ui/layout.js";
+import { INSET } from "../ui/surfaces.js";
 import type { SettingsView } from "../view/settings-view.js";
 import { SourceReset } from "./source-reset.js";
 
@@ -67,7 +68,7 @@ function QuietWindow({ view }: { readonly view: SettingsView }) {
 function ScriptDemo({ locale, isLocked, id }: { readonly locale: SupportedLocale; readonly isLocked: boolean; readonly id: string }) {
   const lo = { locale }, demos = getDelegationScriptDemos(locale), shown = demos.find((demo) => demo.id === id) ?? demos[0]!, { fileName, code, summary, suggestedPath } = shown;
   return (
-    <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
+    <Box {...INSET}>
       <SplitRow wrap>
         <HRow>{demos.map((demo) => <Btn key={demo.id} v={demo === shown ? "outline" : "ghost"} tone={demo === shown ? "accent" : "neutral"} onPress={() => set(scriptDemoAtom, { isOpen: true, id: demo.id })}>{demo.label}</Btn>)}</HRow>
         <HRow>

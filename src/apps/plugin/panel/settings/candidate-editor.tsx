@@ -8,6 +8,7 @@ import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow } from "../ui/lay
 import type { SettingsView } from "../view/settings-view.js";
 import { CandidatePicker, type CandidateProps } from "./candidate-picker.js";
 import { addCandidate, describeCandidate, moveCandidate, removeCandidate, togglePicker } from "./candidates.js";
+import { EDITING } from "../ui/surfaces.js";
 import { SourceReset } from "./source-reset.js";
 
 function OrderButtons({ view: { host: { locale, isLocked }, draft }, role, title, index }: CandidateProps) {
@@ -28,13 +29,13 @@ function CandidateRow(props: CandidateProps) {
     <>
       <HRow>
         <Text size="xs" muted weight="regular">{index + 1}</Text>
-        <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
+        <Box grow minWidth={0} {...(isOpen ? EDITING : {})}>
           <List label={m.settings_cand_list_aria({ role: title, index: String(index + 1) }, lo)}>
             {/* A row that is only read is not pale. */}
             <ListItem current={isOpen} {...(isLocked ? {} : { onPress: () => togglePicker(role, index, candidate.agent) })}>
               <IconTitleRow
                 icon={modelIconPath(candidate.agent, candidate.model, isDark) ?? OWLGATE_ICON_PATH} title={name} titleSize="xs" titleWeight="medium" {...(isFirst ? { badge: m.settings_cand_primary({}, lo), badgeTone: isOpen ? "accent" : "neutral" } : {})}
-                meta={meta} warnMeta={warning} right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null}
+                meta={meta} warnMeta={warning} right={isOpen ? <NoShrink><Text size="xs" tone="accent">{m.common_collapse({}, lo)}</Text></NoShrink> : null}
               />
             </ListItem>
           </List>

@@ -4,12 +4,12 @@ import { readFileSync } from "node:fs";
 // theme, with the presses that open the view each image shows. `pnpm run panel:update` redraws them.
 // They are not compared in CI, so a release (which bumps the version they show) never fails the check.
 const view = (out, scenario, press) => ({ out, scenario, acts: press ? [{ press }] : [] });
-const step = (label) => ({ type: "ListItem", text: { re: `▸ ${label}` } });
+const step = (label) => ({ type: "ListItem", text: { re: `^●\\s*${label}` } });
 
 // Views whose rows are full. CI draws them, in both languages, at 360 px as well.
 export const NARROW_VIEWS = [
   "timeline_worktree", "timeline_worktree_empty", "timeline_project", "timeline_host", "timeline_owner",
-  "delegation_active", "lease_drawer", "review_drawer", "settings_policy", "settings_system", "settings_system_ready", "settings_system_outdated", "settings_policy_dirty",
+  "delegation_active", "lease_drawer", "review_drawer", "settings_policy", "settings_system", "settings_system_ready", "settings_system_outdated", "settings_policy_dirty", "timeline_step_open", "settings_rubric_open",
 ];
 
 export const README_VIEWS = [

@@ -2,7 +2,7 @@ import { read, set } from "orca";
 import type { V1WorkspaceHostResponse } from "../../views/replies.js";
 import type { V1PanelSnapshot } from "../../views/snapshot.js";
 import { buildDraftFromPolicy, GLOBAL_SCOPE, sameScopePath } from "../policy/draft.js";
-import { checkSeedAtom, draftAtom, followWorkspaceAtom, knownHostsAtom, leaseDrawerAtom, liveSnapshotAtom, scopedPolicyAtom, selectedHostAtom, selectedRepoAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom } from "../state/atoms.js";
+import { checkSeedAtom, draftAtom, expandedStepAtom, followWorkspaceAtom, knownHostsAtom, leaseDrawerAtom, liveSnapshotAtom, scopedPolicyAtom, selectedHostAtom, selectedRepoAtom, settingsScopeAtom, snapshotAtom, staleSnapshotAtom } from "../state/atoms.js";
 import { dropOldStores, findPolicy, snapshotCache } from "../state/caches.js";
 import { curHost, curLocalePref, curScope, FRESH_MS, isFresh, isGoodSnap, isHostSnap, isInSettings, isScopedPolicy, readStoredSnapshot, shownSnapshot, snapshotTime } from "../state/reads.js";
 import { sequences } from "../state/sequences.js";
@@ -10,6 +10,7 @@ import { applySnapshot, snapshotForRepo } from "./apply-snapshot.js";
 import { hasChanges, resetDraft } from "./draft.js";
 import { refreshSnapshot, tellActiveHost, tellLocale } from "./refresh.js";
 import { drawerHost, toggleReviewDrawer } from "./review-drawer.js";
+import { patchRubricsView } from "./rubrics.js";
 import { loadPolicy, showKnownPolicy } from "./scoped-policy.js";
 import { loadSettingsData, showKnownData } from "./settings-data.js";
 import { askWorker, askWorkspace } from "./switch-host.js";
@@ -93,9 +94,11 @@ function loadSettings(snap: V1PanelSnapshot | null): void {
 }
 /** The panel check starts the panel in a certain state to take a picture of it. */
 function applyCheckSeed(snap: V1PanelSnapshot | null): void {
-  const { reviewDrawerOpen, leaseDrawerOpen, draftPatch } = read(checkSeedAtom) ?? {}, scopeKey = curScope(), draft = read(draftAtom);
+  const { reviewDrawerOpen, leaseDrawerOpen, stepOpen, rubricOpen, draftPatch } = read(checkSeedAtom) ?? {}, scopeKey = curScope(), draft = read(draftAtom);
   if (reviewDrawerOpen && snap && !drawerHost()) void toggleReviewDrawer(snap.hostId);
   if (leaseDrawerOpen) set(leaseDrawerAtom, { ...read(leaseDrawerAtom), isOpen: true });
+  if (stepOpen) set(expandedStepAtom, stepOpen);
+  if (rubricOpen) patchRubricsView({ expandedId: rubricOpen });
   if (!draftPatch) return;
   const policy = (scopeKey === GLOBAL_SCOPE ? snap?.globalPolicy : undefined) ?? snap?.policy;
   set(draftAtom, { ...(draft.baseline || !policy ? draft : buildDraftFromPolicy(policy, scopeKey, curHost())), ...draftPatch, dirty: true, scope: scopeKey });

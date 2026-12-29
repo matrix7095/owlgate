@@ -5,6 +5,7 @@ import { isUndoOpen, saveOverConflict, undoUnset } from "./flow/save-policy.js";
 import type { NoticeView } from "./format/status.js";
 import { conflictAtom, noticeAtom, savesInFlightAtom } from "./state/atoms.js";
 import { Btn, Grow, HRow, NoShrink, SplitRow } from "./ui/layout.js";
+import { STRIP } from "./ui/surfaces.js";
 import type { HostView } from "./view/host-view.js";
 import type { HostNotice } from "./view/notice.js";
 
@@ -36,7 +37,7 @@ function Receipt({ notice, notice: { tone, title, text }, view, hasDanger }: { r
   const lo = { locale: view.locale }, canSaveAgain = canOverwrite(view), close = <Btn onPress={dismiss}>{m.common_close({}, lo)}</Btn>;
   if (!canSaveAgain && !title && (tone === "success" || tone === "neutral")) {
     return (
-      <Box paddingX="sm" paddingY="xs" radius="sm" background="muted">
+      <Box {...STRIP}>
         <SplitRow>
           <Grow><Text size="xs" {...(tone === "success" ? { tone } : { muted: true })} truncate>{text}</Text></Grow>
           <NoShrink><HRow>{isUndoOpen(notice) ? <UndoButton notice={notice} view={view} /> : null}{close}</HRow></NoShrink>

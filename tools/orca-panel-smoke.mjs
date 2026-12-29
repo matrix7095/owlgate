@@ -352,7 +352,7 @@ test("timeline scopes, settings policy (with rubrics expand), and host/system pa
     await settle(p);
     assertClean(p, "settings policy rubric expanded");
 
-    const expandedRow = p.find({ type: "ListItem", text: /挑出死代码、多余封装与重复造轮子.*▾/ });
+    const expandedRow = p.find({ type: "ListItem", text: /挑出死代码、多余封装与重复造轮子/ });
     assert.ok(expandedRow, "pressing rubric ListItem should expand it in-place");
     const idMeta = p.find({ type: "Code", text: /owlgate\/reviewer-lean-diff/ });
     assert.ok(idMeta, "expanded rubric should show its internal id in Code");

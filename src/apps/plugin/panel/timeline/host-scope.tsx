@@ -1,10 +1,11 @@
-import { Box, Collapsible, List, ListItem, Separator, Stack, Text } from "orca";
+import { Box, Collapsible, List, ListItem, Stack, Text } from "orca";
 import { classifyPipelineAttention, needsAttention, resolvePipelineAttention } from "../../../../kernel/pipeline/attention.js";
 import { type WorktreePipelineView } from "../../../../kernel/pipeline/types.js";
 import { m, type SupportedLocale } from "../../i18n/index.js";
 import { computeTodayTotals, formatStepLabel, formatWorktreeBriefSummary, pipelineStateTone } from "../format/status.js";
 import { worktreeLeafLabel } from "../format/values.js";
 import { Grow, HRow, NoShrink, RelTime, SplitRow } from "../ui/layout.js";
+import { LIST_INSET } from "../ui/surfaces.js";
 import type { TimelineContext } from "./context.js";
 import { AttentionFilter, GroupHeader, groupStates, PendingDecisions, StaleLine, TotalsGrid } from "./parts.js";
 import { ProjectIndex } from "./scope.js";
@@ -27,8 +28,8 @@ function WaitingForOwner({ t: { locale, localePref, actions }, items, projects }
   const lo = { locale }, title = m.timeline_waiting_title({}, lo);
   if (items.length === 0) return null;
   return (
-    <Stack gap="xs">
-      <Text size="sm" weight="semibold">{title}</Text>
+    <Box {...LIST_INSET}>
+      <Box paddingX="sm"><Text size="sm" weight="semibold">{title}</Text></Box>
       <List label={title}>
         {items.map((pipeline) => {
           const { worktreePath, updatedAt } = pipeline, step = resolvePipelineAttention(pipeline)?.step;
@@ -49,8 +50,7 @@ function WaitingForOwner({ t: { locale, localePref, actions }, items, projects }
           );
         })}
       </List>
-      <Separator />
-    </Stack>
+    </Box>
   );
 }
 
@@ -63,10 +63,10 @@ export function HostScope({ t }: { readonly t: TimelineContext }) {
     <Stack gap="sm">
       <Stack gap="sm">
         <GroupHeader t={t} items={pipelines} title={m.timeline_host_subtitle({ projects: groups.length, worktrees: pipelines.length }, lo)} />
-        <TotalsGrid totals={computeTodayTotals(pipelines)} locale={locale} />
+        <TotalsGrid caption={m.timeline_updated_today({}, lo)} totals={computeTodayTotals(pipelines)} locale={locale} />
         <StaleLine t={t} />
       </Stack>
-      {pendingDecisions.length === 0 ? <Separator /> : <PendingDecisions t={t} items={pendingDecisions} hasSeparatorBefore />}
+      <PendingDecisions t={t} items={pendingDecisions} />
       {attentionOnly ? null : <WaitingForOwner t={t} items={waiting} projects={projects} />}
       <AttentionFilter t={t} items={pipelines} />
       {shown.length === 0 ? <Text size="xs" muted>{attentionOnly ? m.timeline_filter_empty({}, lo) : m.timeline_host_empty({}, lo)}</Text> : (
