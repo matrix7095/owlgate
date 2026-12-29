@@ -13780,7 +13780,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18606,7 +18606,7 @@ function reviewDecision(request3) {
   let store = new SqliteV1Store(request3.v1DbPath ?? defaultV1DbPath());
   try {
     let decision = store.getDelegationDecision(caseId), record = store.getCase(caseId);
-    return !decision || !record ? failure2("DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report") : request3.accept ? accept(store, decision) : rollBack(store, decision, record, !!request3.confirmManual);
+    return !decision || !record ? failure2("DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report") : decision.reviewStatus === "rolled_back" ? done({ caseId, reviewStatus: decision.reviewStatus, executed: !1, alreadyRolledBack: !0, decision }) : request3.accept ? accept(store, decision) : rollBack(store, decision, record, !!request3.confirmManual);
   } finally {
     store.close();
   }
@@ -18617,9 +18617,7 @@ function accept(store, decision) {
   return done(decision.reviewStatus === "accepted" ? { caseId, reviewStatus: "accepted", alreadyAccepted: !0, decision } : mark(store, caseId, "accepted"));
 }
 function rollBack(store, decision, record, isDoneByHand) {
-  let { caseId, reviewStatus } = decision;
-  if (reviewStatus === "rolled_back") return done({ caseId, reviewStatus, executed: !1, alreadyRolledBack: !0, decision });
-  let undo = parseCompensation(decision.compensationJson);
+  let { caseId, reviewStatus } = decision, undo = parseCompensation(decision.compensationJson);
   if (!undo) return failure2("NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
   let baseSha = record.baseSha?.trim() || undo.base_sha?.trim(), outcome = !isDoneByHand && undo.kind === "git_revert" && isObjectIdPrefix(baseSha) ? revertCommits({ record, undo, baseSha }) : checkManualSteps(record, undo);
   if (Array.isArray(outcome)) return done({ ...mark(store, caseId, "rolled_back"), executed: !0, revertedCommits: outcome, compensation: undo });
