@@ -55,7 +55,9 @@ A failure is only one kind of evidence. Distinguish what others report from what
 - For simplification or removal, trace who depends on each copy of a rule, piece of state or fallback. Check compatibility and remaining callers.
 - For a defect, compare the promised and observed results under the same conditions.
 
-Look for evidence that could overturn the idea. An existing feature, a required safeguard or a constraint in the deployed version may settle it. Verify what changed before revisiting an earlier decision.
+For example, a review succeeds after querying five model catalogs. Could it query just one? The next plan check uses a different agent and shares the cache. In a sandbox, compare fetching one catalog with fetching both. Both approaches work while services are healthy. When the second catalog times out during the plan check, only the two-query approach keeps the configured model available. Fewer calls are measurable. Time saved remains unknown.
+
+An existing feature, a required safeguard or a constraint in the deployed version may settle the question. Verify what changed before revisiting an earlier decision.
 
 ## Check history twice
 
@@ -80,4 +82,4 @@ Keep one discussion per opportunity. Serialize writes per repository. Read back 
 
 Zero submissions is a valid result. In the original task, briefly record the revision, what you explored, links to the evidence and any submissions or unconfirmed writes. Say what you ruled out, what you couldn't verify and where to resume. Keep this separate from public submissions.
 
-Discovery ends here. A separate project agent can use [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) to evaluate the evidence.
+Discovery ends here. [Improve a project](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) includes a sample brief for an authorized coordinator comparing independent findings and the intake steps for a separate project agent.

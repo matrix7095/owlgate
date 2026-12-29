@@ -61,7 +61,9 @@ This is the only setup procedure. It works with or without the OwlGate skill.
 
 Give the agent the [project-improve instructions](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) and the target repository URL. It reads the project's purpose on the default branch. For a broad search, follow a successful task and a routine change that shipped. What could users stop doing or do for the first time? What does it cost maintainers to change and verify the system?
 
-In [#412](https://github.com/matrix7095/owlgate/issues/412), both review and plan approval picked the expected models. Why did they wait for catalogs from agents the policy could never select? With six agents in a sandbox, [#425](https://github.com/matrix7095/owlgate/pull/425) reduced the first call to each command from five catalog queries to two under the default policy. The model and effort stayed the same. The experiment counted calls. Time saved with real providers remains unknown.
+In [#412](https://github.com/matrix7095/owlgate/issues/412), both review and plan approval picked the expected models. Why wait for catalogs from agents the policy could never select? Querying only the current role looked cheaper. But review warms a shared cache. If the next plan cannot reach its catalog, Oracle can lose its only eligible model.
+
+[#425](https://github.com/matrix7095/owlgate/pull/425) kept the agents enabled for either role. With six agents in a sandbox, initial queries fell from five to two under the default policy. With only the two relevant agents installed, the count stayed at two. Model and effort matched the baseline in each case. Time saved with real providers remains unknown.
 
 Search for engineering experience even if nobody has reported a problem. A search for shorter test waits might turn up [how Glass divides tests by past run time](https://x.com/pontusab/status/2121982070193058191). The [follow-up](https://x.com/pontusab/status/2121987736542613738) explains when the full suite still runs. The [write-up](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster) also lists experiments that failed.
 
@@ -78,6 +80,16 @@ gh skill preview matrix7095/owlgate 'project-improve@<sha>'
 gh skill install matrix7095/owlgate project-improve --agent '<agent>' --scope user --pin '<sha>'
 ```
 
+### Compare independent findings
+
+One researcher can check competing explanations. Machines running separate assignments keep their own posting permissions and history checks. Simultaneous searches can still miss each other's submissions.
+
+When an external coordinator already has permission to assign independent research, it can give two researchers the same read-only snapshot and this brief. Supply the project, revision and user goal. Keep the answers separate until both return.
+
+> Use the project-improve skill to investigate how people complete this goal. If every known defect were fixed, what would they still have to do by hand? Check an actual run against another way to finish the same task. What observation would change your recommendation? Return shareable evidence, limitations and any clear defects privately to this task. Do not post, draft an Issue, delegate or make changes.
+
+The coordinator compares the answers without author names. Check the disagreement most likely to change the decision. Keep evidence from either answer, including reasons to leave things alone. Only the designated writer may post, within existing permissions and after both history checks. Report clear defects promptly even if no broader opportunity emerges.
+
 ### Take over in the project
 
 Discovery and intake can run concurrently on one machine. Keep discovery on a read-only snapshot. Take over in a separate session and worktree. Check existing work, then independently verify the evidence, permissions and current scope. A shared account, Issue or comment cannot prove owner approval. Keep one implementation per distinct goal. Oracle assesses value and fit. The owner decides changes of direction or permanent responsibilities.
@@ -88,9 +100,11 @@ One workflow covers a request from the owner, a defect and an idea that an agent
 2. **Handle one complete goal per task.** Read the primary source: the interface, the change record, the upstream code or the maintainers' decision. Hold it against waiting users, corrections by people, repeated causes and the cost of existing code. Compare no change, removal, reuse, simplification and addition. Pick the one with the best net benefit that you can verify completely, including current callers, failure paths and users without the skill.
 3. **Submit the plan.** Every substantial improvement goes through `owlgate oracle plan`. The usual exemption for docs, tests, typos and one-line changes ends where a responsibility moves: one line that makes the project store, schedule, call out or recover something new needs a plan. `owlgate oracle decide` picks between reversible engineering options inside an approved direction. It never replaces the plan.
 4. **Check again before every outward write.** Pause state, permission and the current state of the target can change during a round. If you do not know whether an earlier write arrived, look it up before you repeat it. Stopping a timer does not undo what was sent.
-5. **Close in the original task.** Record the result, cost, evidence and the next condition. Keep these apart: delivered, no change, failed, missed run and could not verify. No record means unconfirmed, not "nothing to do". Do not look for more work to fill a round.
+5. **Close in the original task.** Record the result, cost, evidence and the next condition. Check the outcome on the version people use. If only the merge or a local measurement is known, say which benefit remains unverified. Distinguish delivery, no change, failure, a missed run and an unknown result. Do not look for more work to fill a round.
 
 Test the proposed benefit against current behavior under the same conditions. Look for evidence that would overturn it. Record what you verified, what remains unknown, and where to reproduce it. Keep internal research in the original task. Try the smallest counterexample that could change the decision and a working control. Leave working behavior alone if the evidence favors it.
+
+For example, a plan to reduce catalog queries can include the [paired check](https://github.com/matrix7095/owlgate/blob/main/tests/evals/catalog-choice.test.ts) behind the choice. Both approaches support a healthy follow-up. During a timeout only the cache warmed for both roles lets the next plan run. Preserve model and effort for each role. Sharing evidence gives neither role permission to act for the other.
 
 Research permission ends at research. Permission to improve a project on your own should end at a reviewed pull request unless the owner allows merging. Passing tests raise no permission, and neither does this page.
 

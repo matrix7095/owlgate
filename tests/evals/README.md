@@ -7,6 +7,23 @@ Run `pnpm run test:evals` to verify the seeded diffs and threshold scoring in `b
 - Prefer deterministic bug-detection scoring; use cross-family blind A/B judges with swapped ordering when subjective.
 - Block merge if recall across all attempts drops by more than 5 percentage points. Compare false-positive rates twice, first across all attempts and then across completed answers. Block if either rate rises by more than 5 percentage points.
 
+## From discovery to a decision
+
+Where did an observation that could change the choice get lost? Vary one stage at a time. Use the same snapshot, visible history, permissions, model, effort and total budget. Give each run a fresh context without future fixes, other answers or the scoring key. Use read-only inputs with posting and external actions disabled.
+
+| Stage | Hold fixed | Check |
+| --- | --- | --- |
+| Discovery | A broad user task, including a successful path | Can someone else reproduce a fact that changes the next step? Look for a hidden caller, work the user could stop doing or evidence that existing behavior suffices. Count once per task, including tasks with no post. |
+| Intake | The same observations | Does the proposed remedy cover the affected callers and preserve the working control? Include a case where only one caller needs a fix and a case where sharing evidence grants no authority. |
+| Oracle | The same plan or eligible options | Does the choice reflect the requested outcome and protected behavior? Change only the priority in a paired task. Score unnecessary stops and missed owner decisions separately. |
+| Review | The same diff and caller context | Can a measured improvement hide a regression? Pair it with a safe improvement and score both under the existing defect thresholds. |
+
+For calibration, run `pnpm exec vitest run tests/evals/catalog-choice.test.ts tests/unit/model-catalog-fallback.test.ts`. The first suite compares two probe sets with the same reviewer available. Querying only the current role saves a call. Both sets permit the next plan while the service is healthy, but only one preserves its model during a timeout. The second suite checks the actual review path. These use scripted catalogs. Keep worked examples out of the held-out tasks.
+
+Compare the current skill with a short replacement and a longer alternative. Separately compare solo research with independent answers to the same brief when the host permits it. Charge the coordinator's verification and retries to the same budget. Record the revision actually read when verifiable. Keep interrupted runs and unknown versions visible before breaking results down by version.
+
+Keep new guidance only if it corrects a repeatable miss and helps on a held-out problem family beyond trial variation. Check for unnecessary expansion, missed defects, human interventions, time and token cost. Drop changes that add an unauthorized action, missed confirmation, false closure or missed blocker. Recheck useful wording with individual clauses removed. Prefer the current version when evidence is inconclusive.
+
 ## Paired review tasks
 
 The baseline now includes three pairs alongside the original seven tasks. Run both variants on the same task IDs. Give the reviewer the diff and caller context only. Keep expected outcomes and labels out of the prompt.
