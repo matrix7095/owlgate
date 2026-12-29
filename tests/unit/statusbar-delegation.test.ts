@@ -191,6 +191,17 @@ describe("status bar delegation display & live expiry resolution", () => {
       tooltip: "OwlGate（本地）：托管中（剩 9h，默认托管时段 23:00-08:30） — 点击切换侧边栏",
     });
 
+    const earlier = makeSnap({
+      presence: "online",
+      delegation: { ...leaseSnap.delegation!, presence: "online", route: "pep_blocked", reasonCode: "lease_requires_renewal",
+        activeLease: { ...leaseSnap.delegation!.activeLease!, requiresRenewal: true } },
+    });
+    const lastSecond = at2330 - 2000;
+    expect(deriveStatusBarUpdate(earlier, null, "en", lastSecond).text).toBe("OwlGate · Not delegated");
+    expect(computeNextStatusBarTick(earlier, lastSecond)).toMatchObject({ delayMs: 1050 });
+    expect(deriveStatusBarUpdate(earlier, null, "en", at2330).tone).toBe("success");
+    expect(computeNextStatusBarTick(earlier, at2330).kind).toBe("delegated_quiet_window");
+
     // Without quiet window, expired lease falls back cleanly to Online
     const noWindowLease = makeSnap({
       presence: "resting",

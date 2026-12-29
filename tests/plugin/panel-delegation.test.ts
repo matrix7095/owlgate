@@ -538,6 +538,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
             { hostId: "env:AutoDecideAccept", label: "AutoDecideAccept", kind: "environment", envName: "AutoDecideAccept" },
             { hostId: "env:CapableNoReceipt", label: "CapableNoReceipt", kind: "environment", envName: "CapableNoReceipt" },
             { hostId: "env:CapableValid", label: "CapableValid", kind: "environment", envName: "CapableValid" },
+            { hostId: "env:WrongDuration", label: "WrongDuration", kind: "environment", envName: "WrongDuration" },
           ],
         }),
         remoteOps: {
@@ -613,7 +614,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                       scopeType: isRepo ? "repo" : "global",
                       repo: isRepo ? "matrix7095/owlgate" : null,
                       grantedAt: "2026-12-11T00:00:00.000Z",
-                      expiresAt: "2026-12-11T08:00:00.000Z",
+                      expiresAt: envName === "WrongDuration" ? "2026-12-11T08:00:00.000Z" : "2026-12-11T02:00:00.000Z",
                     },
                   },
                 },
@@ -632,7 +633,8 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
       expect(handlers.has("v1.delegation.grantLease")).toBe(false);
       const grant = handlers.get("v2.delegation.grantLease")!;
-      for (const invalid of [{}, { scopeType: "global", maxDecisions: 2 }]) {
+      for (const invalid of [{}, { scopeType: "global", maxDecisions: 2 }, { scopeType: "global", untilClock: " " },
+        { scopeType: "global", forDuration: "" }, { scopeType: "global", forDuration: "1h", untilClock: "09:00" }]) {
         expect(await grant({ hostId: "local", ...invalid })).toMatchObject({ ok: false });
       }
 
@@ -660,6 +662,8 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         })) as V1DelegationLeaseActionResult;
         expect(res.ok).toBe(false);
         expect(res.error?.toLowerCase()).toContain("receipt");
+        const wrong = await grant({ hostId: "env:WrongDuration", scopeType, repoRoot: "/srv/owlgate", forDuration: "2h" });
+        expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining("duration") });
       }
 
       const directGlobalOk = (await grant({ hostId: "env:CapableValid", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
@@ -981,8 +985,10 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         expect(txt).not.toContain("开始托管");
       }
 
-      const completeSnap = await mkSnapFrom(completeData);
-      expect(completeSnap.hostError).toBeNull();
+      const legacySnap = await mkSnapFrom(completeData);
+      expect(legacySnap).toMatchObject({ hostError: null, supportsTimedGrant: false });
+      const completeSnap = await mkSnapFrom({ ...completeData, ...currentStatus() });
+      expect(completeSnap).toMatchObject({ hostError: null, supportsTimedGrant: true });
       const hGood = mountPanel(
         {
           "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/srv/owlgate", worktreePath: "/srv/owlgate", displayName: "owlgate" }),
@@ -997,6 +1003,10 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(delegateBtn).toBeDefined();
       (delegateBtn!.props["onPress"] as () => void)();
       expect(collectText(hGood.Panel())).toContain("开始托管");
+      hGood.emitEvent("v1.snapshot.updated", { ...legacySnap, refreshedAt: new Date().toISOString() });
+      await flush();
+      expect(collectText(hGood.Panel())).not.toContain("开始托管");
+      expect(findNodes(hGood.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]?.props["disabled"]).toBe(true);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -21,7 +21,7 @@ import { listSessions } from "../../src/apps/plugin/hosts/local/sessions.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
-import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import { buildPairedEnvSnapshot, currentStatus } from "../helpers/paired-host.js";
 import { buildV1PanelSnapshot, jumpToV1Session } from "../helpers/local-host.js";
 import { buildWorktreePipelines } from "../helpers/pipelines.js";
 import { type PipelineGroupState, type PipelineStepView, type StepVerdict, type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
@@ -2563,11 +2563,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                   command: "status",
                   protocol_version: 1,
                   data: {
-                    cliVersion: "1.7.1",
-                    presence: "online",
-                    paused: false,
-                    delegation: { presence: "online", route: "default_online" },
-                    pipelines: [],
+                    cliVersion: "5.4.17",
+                    ...currentStatus(),
                     policy: makeRemotePolicy(targetRepo, targetRepo === "/B" ? 9 : 4),
                     globalPolicy: globalPolPayload,
                   },

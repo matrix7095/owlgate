@@ -12,7 +12,7 @@ const untilNextMinute = (remainingMs: number): number => (remainingMs % MINUTE_M
 
 function delayFor(state: StatusBarDelegation): number | null {
   if (state.kind === "delegated_lease" || state.kind === "delegated_quiet_window") return untilNextMinute(state.remainingMs);
-  if (state.kind === "online_override") return Math.min(MAX_WAIT_MS, state.remainingMs + MARGIN_MS);
+  if (state.kind === "online_override" || state.kind === "lease_requires_renewal") return Math.min(MAX_WAIT_MS, state.remainingMs + MARGIN_MS);
   return state.kind === "online_scheduled" && state.msUntilStart ? Math.min(MAX_WAIT_MS, state.msUntilStart + MARGIN_MS) : null;
 }
 

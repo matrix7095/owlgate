@@ -1,4 +1,4 @@
-import { isValidDelegationRouteState } from "../../../kernel/delegation.js";
+import { isValidDelegationRouteState, parseClockMinutes, parseDurationMs } from "../../../kernel/delegation.js";
 import { isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../../kernel/worktree-badge.js";
 import { hostKeyLabel } from "../host-key.js";
 import type { DecisionAction, Done, HostClient, LeaseTerms } from "../hosts/client.js";
@@ -47,7 +47,11 @@ export class Presence {
 
   async grant({ scopeType: scope, forDuration, untilClock, ...request }: HostRequest & Partial<LeaseTerms>): Promise<V1DelegationLeaseActionResult> {
     const { hostId, locale, lo } = this.about(request), { repoRoot } = request;
-    if ((scope !== "repo" && scope !== "global") || "maxDecisions" in request) return { ok: false, error: m.delegation_grant_failed({}, lo) };
+    if ((scope !== "repo" && scope !== "global") || "maxDecisions" in request ||
+        (forDuration != null && (untilClock != null || typeof forDuration !== "string" || parseDurationMs(forDuration) === null)) ||
+        (untilClock != null && (typeof untilClock !== "string" || parseClockMinutes(untilClock) === null))) {
+      return { ok: false, error: m.delegation_grant_failed({}, lo) };
+    }
     const client = await this.parts.clients.for(hostId, locale), refusal = client.isRemote ? await this.refuseLease(hostId) : null;
     if (refusal) return { ok: false, error: refusal };
     const { ok, lease, error } = await client.grantLease({ scopeType: scope, repoRoot: repoRoot ?? null, forDuration: forDuration ?? null, untilClock: untilClock ?? null });

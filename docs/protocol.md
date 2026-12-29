@@ -17,6 +17,8 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 
 Status format 2 reports the grant ID, repository scope, start and expiry. An earlier grant can carry `requiresRenewal: true` and does not authorize decisions. `remainingLeaseMs` reports time. The count fields and exhaustion reason are retired. The CLI envelope and the script's `resting` response are unchanged.
 
+The paired panel checks format 1 replies against the shared fields and the original grant counters. It can display reviews, pending decisions and the End delegation action. Only a live format 2 reply allows the panel to request a new grant. When the owner selects a duration, the receipt must cover exactly that interval.
+
 To grant, use `owlgate presence delegate` or the panel's `v2.delegation.grantLease` request. Older grant requests fail without changing the current authority. `presence online` and `presence revoke` retain their meanings. See [migration instructions](guide/overnight-autopilot.md#upgrading-from-a-version-with-a-decision-limit) and [ADR-0027](adr/0027-time-limited-delegation.md).
 
 ### Publishing a missing status

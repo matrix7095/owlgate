@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +9,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import type { StatusSnapshot } from "../../src/contracts/index.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import { buildPairedEnvSnapshot } from "../helpers/paired-host.js";
+import type { V1ActionResult } from "../../src/apps/plugin/views/replies.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import { readForwardedDelegation } from "../../src/usecases/delegation/state.js";
@@ -18,13 +21,14 @@ import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
 type Payload = StatusSnapshot & Record<string, unknown> & { snapshotVersion?: unknown };
 const lease = { leaseId: "l1", scopeType: "repo", repo: "o/r", grantedAt: "2026-12-20T00:00:00Z", expiresAt: "2026-12-22T00:00:00Z" } as const;
 
+const caseRecord: CaseRecord = {
+  caseId: "rev-1", role: "reviewer", kind: "review", repo: "o/r", branch: "feat/x", worktreePath: "/r", status: "block", round: 1, baseSha: null, lastReviewedSha: "abc",
+  planPath: null, planHash: null, createdAt: "2026-12-20T10:00:00Z", updatedAt: "2026-12-20T10:05:00Z",
+};
+
 function payload(edit: (data: any) => void = () => {}): Payload {
   const store = new SqliteV1Store(":memory:");
   try {
-    const caseRecord: CaseRecord = {
-      caseId: "rev-1", role: "reviewer", kind: "review", repo: "o/r", branch: "feat/x", worktreePath: "/r", status: "block", round: 1, baseSha: null, lastReviewedSha: "abc",
-      planPath: null, planHash: null, createdAt: "2026-12-20T10:00:00Z", updatedAt: "2026-12-20T10:05:00Z",
-    };
     const round: RoundRecord = {
       caseId: "rev-1", round: 1, headSha: "abc", trigger: "manual", ruleIndex: null, reason: "r", agent: "codex", model: "m", effort: "high", family: "openai", orcaRunId: null, orcaTaskId: null,
       orcaDispatchId: null, terminalHandle: null, sessionId: null, startedAt: "2026-12-20T10:00:00Z", endedAt: "2026-12-20T10:05:00Z",
@@ -39,6 +43,23 @@ function payload(edit: (data: any) => void = () => {}): Payload {
     edit(data);
     return data;
   } finally { store.close(); }
+}
+const decision = { caseId: "dec-1", leaseId: lease.leaseId, route: "auto_decide", optionId: "opt_a", confidence: "high", rationale: "Keep the cache", compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: "2026-12-20T01:00:00Z" } as const;
+function upgrading(version: 1 | 2, scopeType: "repo" | "global", ended = false): Payload {
+  return payload((d) => {
+    const previous = version === 1, running = previous && !ended, terms = { ...lease, scopeType, repo: scopeType === "repo" ? lease.repo : null };
+    d.snapshotVersion = version;
+    if (previous) d.cliVersion = "5.4.17";
+    d.presence = running ? "resting" : "online";
+    Object.assign(d.delegation, {
+      presence: d.presence, route: running ? "lease" : ended ? "default_online" : "pep_blocked", allowOracleDecide: running,
+      reason: running ? "Matched active delegation lease l1 (remaining quota 4/5)." : "Online",
+      reasonCode: running ? "lease_active" : ended ? "default_online" : "lease_requires_renewal",
+      activeLease: ended ? null : previous ? { ...terms, maxDecisions: 5, usedDecisions: 1 } : { ...terms, requiresRenewal: true },
+      remainingLeaseMs: ended ? null : 3_600_000, pendingDecisions: [decision], recentDecisions: [decision],
+      ...(previous ? { remainingBudget: ended ? null : 4 } : {}), ...(running ? { reasonParams: { leaseId: lease.leaseId, remaining: 4, max: 5 } } : {}),
+    });
+  });
 }
 const output = (data: unknown) => ({ ok: true, forwarded: true, output: { schema_version: 1 as const, ok: true, command: "status", protocol_version: 1, data: data as Record<string, unknown> } });
 const remote = (data: unknown, onPreview?: (p: V1PanelSnapshot) => void) => buildPairedEnvSnapshot("Gcp", {
@@ -58,7 +79,8 @@ describe("versioned status format", () => {
     ["verdict", (d) => { d.pipelines[0].steps[0].verdict = "postponed"; }, "/pipelines/0/steps/0/verdict"],
     ["finding status", (d) => { d.pipelines[0].findings[0].status = "parked"; }, "/pipelines/0/findings/0/status"],
     ["group state", (d) => { d.pipelines[0].state = "parked"; }, "/pipelines/0/state"],
-    ["previous version", (d) => { d.snapshotVersion = 1; }, "/snapshotVersion"],
+    ["unrecognized version", (d) => { d.snapshotVersion = 0; }, "/snapshotVersion"],
+    ["missing format 1 budget", (d) => { d.snapshotVersion = 1; }, "/delegation/remainingBudget"],
     ["version type", (d) => { d.snapshotVersion = "1"; }, "/snapshotVersion"],
     ["missing part", (d) => { delete d.delegation; }, "/delegation"],
     ["finding without its review", (d) => { delete d.pipelines[0].findings[0].caseId; }, "/pipelines/0/findings/0/caseId"],
@@ -72,6 +94,18 @@ describe("versioned status format", () => {
     expect(snap).toMatchObject({ pipelines: [], cliUpdateAvailable: true, hostError: expect.stringContaining(`(${path}); upgrade remote owlgate CLI`) });
     expect(snap.delegation).toBeUndefined();
     expect(previews).toEqual([]);
+  });
+
+  it.each<[string, (d: any) => void]>([
+    ["missing maximum", (d) => { delete d.delegation.activeLease.maxDecisions; }],
+    ["negative use", (d) => { d.delegation.activeLease.usedDecisions = -1; }],
+    ["overuse", (d) => { d.delegation.activeLease.usedDecisions = 6; }],
+    ["inconsistent amount", (d) => { d.delegation.remainingBudget = 0; }],
+    ["bad finding", (d) => { d.pipelines[0].findings.push(d.pipelines[0].findings[0]); }],
+  ])("rejects format 1 with %s", async (_name, edit) => {
+    const data = upgrading(1, "repo");
+    edit(data);
+    expect(await remote(data)).toMatchObject({ pipelines: [], supportsTimedGrant: false, hostError: expect.stringContaining("cannot read") });
   });
 
   it("accepts a consistent lease", () => {
@@ -99,21 +133,89 @@ describe("versioned status format in the worker", () => {
   let dir = "";
   afterEach(async () => { await deactivate(); rmSync(dir, { recursive: true, force: true }); });
 
-  it("does not bring back old rows after an unreadable payload", async () => {
+  async function worker(status: () => Payload, send: (args: readonly string[]) => void = () => {}) {
     dir = mkdtempSync(join(tmpdir(), "owlgate-status-schema-"));
-    const handlers = new Map<string, (req: unknown) => Promise<V1PanelSnapshot>>();
-    let data = payload(), now = Date.parse("2026-12-20T12:00:00Z");
+    const handlers = new Map<string, (req: unknown) => Promise<unknown>>();
+    let now = Date.parse("2026-12-20T12:00:00Z");
     createPluginWorker({
       v1DbPath: join(dir, "v1.sqlite"), now: () => now,
       discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "Local", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] }),
       listModels: async () => ({ models: [] }),
-      remoteOps: { listRepos: async () => [{ path: "/r", name: "r" }], runRemote: async (_env, args) => (args[0] === "status" ? output(data) : { ok: false, output: null, error: "unused" }) },
+      remoteOps: { listRepos: async () => [{ path: "/r", name: "r" }], runRemote: async (_env, args) => {
+        if (args[0] !== "status") send(args);
+        return output(status());
+      } },
     })({
       log: () => {}, host: { call: async () => null }, panels: { handle: (name: string, fn: never) => { handlers.set(name, fn); }, post: () => {} },
       hooks: { on: () => {} }, storage: { get: async () => null, set: async () => {} },
     } as unknown as OrcaWorkerApi);
     await Promise.resolve();
-    const read = () => { now += 60_000; return handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/r", force: true }); };
+    const read = (hostId = "env:Gcp", repoRoot = "/r") => { now += 60_000; return handlers.get("v1.snapshot")!({ hostId, repoRoot, force: true }) as Promise<V1PanelSnapshot>; };
+    return { read, handlers };
+  }
+
+  async function endFromPanel(snap: V1PanelSnapshot, handlers: Map<string, (req: unknown) => Promise<unknown>>) {
+    let result: Promise<V1ActionResult> | undefined;
+    const h = mountPanel({
+      initialStorage: { activeHost: snap.hostId, followWorkspace: false, panelTab: "timeline" },
+      requests: {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+        "v1.activeHost.set": () => ({ ok: true }), "v1.snapshot": () => snap,
+        "v1.delegation.revokeLease": (req: unknown) => (result = handlers.get("v1.delegation.revokeLease")!(req) as Promise<V1ActionResult>),
+      },
+    });
+    try {
+      h.setup(); await h.flush(12);
+      if (snap.hostId !== "local") expect(collectText(h.Panel())).toContain("feat/x");
+      const end = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "结束托管")[0];
+      expect(end).toBeDefined();
+      if (snap.delegation?.activeLease?.requiresRenewal) expect(end!.props["tooltip"]).not.toContain("正在托管");
+      h.press(end!); await h.flush(12);
+      expect(h.requestsSent.filter(({ method }) => method.includes(".delegation."))).toMatchObject([{ method: "v1.delegation.revokeLease", payload: { hostId: snap.hostId } }]);
+      expect(await result).toMatchObject({ ok: true, snapshot: { delegation: { presence: "online", activeLease: null, pendingDecisions: [decision] } } });
+    } finally { h.dispose(); }
+  }
+
+  it.each([[1, "repo"], [1, "global"], [2, "repo"], [2, "global"]] as const)("retains history and ends a format %i %s grant", async (version, scope) => {
+    const sent: string[][] = [];
+    let ended = false;
+    const { read, handlers } = await worker(() => upgrading(version, scope, ended), (args) => { sent.push([...args]); ended = args[0] === "presence" && args[1] === "online"; });
+    const snap = await read();
+    expect(snap).toMatchObject({ hostError: null, supportsTimedGrant: version === 2, delegation: { pendingDecisions: [decision], allowOracleDecide: version === 1, activeLease: { scopeType: scope } } });
+    expect(JSON.stringify(snap.delegation)).not.toMatch(/remainingBudget|usedDecisions|maxDecisions|quota|"(remaining|max)":/);
+    await endFromPanel(snap, handlers);
+    expect((await read()).pipelines).toHaveLength(1);
+    if (version === 1) {
+      const grant = handlers.get("v2.delegation.grantLease")!;
+      for (const scopeType of ["repo", "global"]) expect(await grant({ hostId: "env:Gcp", repoRoot: "/r", scopeType, forDuration: "2h" })).toMatchObject({ ok: false });
+    }
+    expect(sent).toEqual([["presence", "online"]]);
+  });
+
+  it.each(["repo", "global"] as const)("revokes a local legacy %s grant without renewing", async (scopeType) => {
+    const { handlers, read } = await worker(payload);
+    execFileSync("git", ["init", "--quiet", dir]);
+    execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/o/r.git"]);
+    const dbPath = join(dir, "v1.sqlite"), store = new SqliteV1Store(dbPath), db = new DatabaseSync(dbPath);
+    try {
+      const repo = scopeType === "repo" ? lease.repo : null;
+      store.grantDelegationLease({ ...lease, scopeType, repo, revokedAt: null });
+      store.upsertCase({ ...caseRecord, caseId: decision.caseId, role: "oracle", kind: "decide", worktreePath: dir });
+      store.upsertDelegationDecision(decision);
+      db.prepare("UPDATE delegation_leases SET max_decisions = 5, used_decisions = 1 WHERE lease_id = ?").run(lease.leaseId);
+      const before = await read("local", dir);
+      expect(before.delegation).toMatchObject({ presence: "online", allowOracleDecide: false, activeLease: { requiresRenewal: true, scopeType }, pendingDecisions: [decision] });
+      await endFromPanel(before, handlers);
+      expect(store.getActiveDelegationLease("2026-12-20T12:05:00Z", repo)).toBeNull();
+      expect(store.getDelegationDecision(decision.caseId)).toEqual(decision);
+      expect(handlers.has("v1.delegation.grantLease")).toBe(false);
+      expect(await handlers.get("v2.delegation.grantLease")!({ hostId: "local", repoRoot: dir, scopeType, forDuration: "2h" })).toMatchObject({ ok: true, lease: { scopeType } });
+    } finally { db.close(); store.close(); }
+  });
+
+  it("does not bring back old rows after an unreadable payload", async () => {
+    let data = payload();
+    const { read } = await worker(() => data);
     expect((await read()).pipelines).toHaveLength(1);
     data = payload((d) => { d.pipelines[0].steps[0].verdict = "postponed"; });
     for (let i = 0; i < 2; i++) expect(await read()).toMatchObject({ pipelines: [], hostError: expect.stringContaining("/pipelines/0/steps/0/verdict") });

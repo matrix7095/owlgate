@@ -105,7 +105,7 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
       {
         name: "delegate", summary: "Delegate reversible choices until expiry or revocation, with no decision count",
         usage: "owlgate presence delegate [--for <duration> | --until <HH:MM>] [--repo | --global] [--repo-root <dir>] [--json]", examples: ["owlgate presence delegate --for 4h --repo", "owlgate presence delegate --until 09:00 --global"],
-        flags: [option("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)"), option("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)"), flag("repo", "Scope lease to the current repository only"), flag("global", "Scope lease globally across repositories (default)")],
+        flags: [option("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)", { missingValueCode: "INVALID_LEASE_ARGS" }), option("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)", { missingValueCode: "INVALID_LEASE_ARGS" }), flag("repo", "Scope lease to the current repository only"), flag("global", "Scope lease globally across repositories (default)")],
       },
       {
         name: "online", summary: "Return to online mode, revoking leases and overriding quiet window or resting script",

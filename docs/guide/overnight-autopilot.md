@@ -44,7 +44,9 @@ owlgate presence test-script --quiet-window 20:00-09:00
 
 Upgrade the CLI and plugin on both hosts before granting again. Remove `delegation.max_decisions_per_lease` from your personal settings and update any scripts that used `--max-decisions`. The old `presence resting` command fails without changing authority. Only use `presence delegate` if you intend to authorize eligible choices for the whole duration.
 
-Existing grants, including ones with an explicit limit, need a new decision from the owner. Until you renew, revoke or reach the original expiry, a live legacy grant blocks automatic choices in its scope. `presence status` reports `lease_requires_renewal`. Decision history remains available. After expiry or revocation, your script and quiet window apply again. Use `presence online` to override them.
+If you upgrade the plugin first, you can still read the paired host's history and select **End delegation**. Until the CLI also upgrades, its existing grants follow the old terms. The panel cannot create another grant on that host.
+
+After the CLI upgrades, existing grants need a new decision from the owner. Select **End delegation** to revoke an earlier grant without granting anything. To delegate again, open **Delegate** and confirm the scope and duration. Until you renew, revoke or reach the original expiry, a live legacy grant blocks automatic choices in its scope. `presence status` reports `lease_requires_renewal`. Decision history remains available. After expiry or revocation, your script and quiet window apply again. Use `presence online` to override them.
 
 ## 3. Deterministic PEP & Oracle Decide
 

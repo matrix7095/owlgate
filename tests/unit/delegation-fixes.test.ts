@@ -68,7 +68,13 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
     try {
       writeFileSync(policy, MINIMAL_GLOBAL_POLICY);
       for (const scope of ["--global", "--repo"]) {
+        const malformed = [["--for"], ["--for", " "], ["--for="], ["--for", "1h", "--for", "8h"],
+          ["--until"], ["--until", ""], ["--until= "], ["--until", "09:00", "--until", "18:00"]];
+        const rejectTimes = async () => {
+          for (const args of malformed) expect((await presence("delegate", scope, ...args)).exitCode, args.join(" ")).toBe(2);
+        };
         const current = await presence("delegate", scope, "--for", "1h");
+        await rejectTimes();
         expect(current.exitCode).toBe(0);
         const lease = current.output.data?.["lease"];
         expect(lease).not.toHaveProperty("maxDecisions");
@@ -86,6 +92,7 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
         const target = scope === "--repo" ? ["--repo"] : [];
         expect((await presence("online", ...target, "--for", "2h")).output.data).toMatchObject({ revoked: 1 });
         expect((await presence("resting", scope, "--for", "1h")).exitCode).toBe(2);
+        await rejectTimes();
         expect((await presence("status")).output.data).toMatchObject({ activeLease: null, reasonCode: "online_override" });
       }
     } finally { rmSync(home, { recursive: true, force: true }); }

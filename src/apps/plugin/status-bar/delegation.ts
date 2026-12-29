@@ -6,7 +6,7 @@ import type { DelegationSnapshotView, V1PanelSnapshot } from "../views/snapshot.
 export type StatusBarDelegation =
   | { readonly kind: "delegated_lease"; readonly remainingMs: number }
   | { readonly kind: "delegated_quiet_window"; readonly remainingMs: number; readonly quietWindow: PolicyDelegationQuietWindowView }
-  | { readonly kind: "online_override"; readonly remainingMs: number }
+  | { readonly kind: "online_override" | "lease_requires_renewal"; readonly remainingMs: number }
   | { readonly kind: "online_scheduled"; readonly quietWindow: PolicyDelegationQuietWindowView; readonly msUntilStart: number | null }
   | { readonly kind: "disabled_in_repo" | "delegated_script" | "delegated_other" | "online_script" | "online" };
 export type StatusBarDelegationKind = StatusBarDelegation["kind"];
@@ -19,7 +19,6 @@ const isOff = (delegation: DelegationSnapshotView | undefined): boolean => deleg
 export function readDelegation(snap: V1PanelSnapshot, givenMs?: number): StatusBarDelegation {
   const { delegation, presence } = snap, isLive = Number.isFinite(givenMs), nowMs = isLive ? givenMs! : timeOf(snap.refreshedAt) ?? Date.now();
   if (!delegation) return { kind: presence === "resting" ? "delegated_other" : "online" };
-  if (delegation.activeLease?.requiresRenewal) return { kind: "online" };
   if (isOff(delegation)) return { kind: "disabled_in_repo" };
   const { route } = delegation, lease = readLease(snap, delegation, nowMs, isLive);
   if (lease) return lease;
@@ -40,7 +39,7 @@ function readLease({ refreshedAt }: V1PanelSnapshot, delegation: DelegationSnaps
   if (!lease && route !== "lease") return null;
   const elapsedMs = isLive ? Math.max(0, nowMs - (timeOf(refreshedAt) ?? nowMs)) : 0, remainingMs = lease?.expiresAt ? (timeOf(lease.expiresAt) ?? nowMs) - nowMs : typeof remainingLeaseMs === "number" ? remainingLeaseMs - elapsedMs : 0;
   if (!(remainingMs > 0) || remainingMs === Infinity) return null;
-  return { kind: "delegated_lease", remainingMs };
+  return { kind: lease?.requiresRenewal ? "lease_requires_renewal" : "delegated_lease", remainingMs };
 }
 
 function findQuietWindow({ delegation, policy, globalPolicy }: V1PanelSnapshot): PolicyDelegationQuietWindowView | null {

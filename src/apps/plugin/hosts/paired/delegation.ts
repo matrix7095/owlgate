@@ -1,3 +1,4 @@
+import { parseDurationMs } from "../../../../kernel/delegation.js";
 import { m } from "../../i18n/index.js";
 import { formatDecisionReviewOutcome, hasDecisionOutcome } from "../../decision-outcome.js";
 import { PLUGIN_VERSION } from "../../plugin-version.js";
@@ -32,6 +33,9 @@ export async function grantLease(host: PairedAccess, { scopeType, repoRoot, forD
   if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${host.name}` };
   const lease = readLease(res.output?.data?.["lease"]);
   if (lease?.scopeType !== scopeType || lease.requiresRenewal) return { ok: false, error: `Remote host ${host.name} CLI did not return a valid bounded delegation lease receipt; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
+  if (forDuration && Date.parse(lease.expiresAt) - Date.parse(lease.grantedAt) !== parseDurationMs(forDuration)) {
+    return { ok: false, error: `Remote host ${host.name} reported a different grant duration. Check the remote grant and end it if necessary.` };
+  }
   return { ok: true, lease };
 }
 export const revokeLease = (host: PairedAccess, repoRoot: string | null): Promise<Done> =>

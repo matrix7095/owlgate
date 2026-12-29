@@ -56,6 +56,7 @@ function describeDelegation(state: StatusBarDelegation, host: string, o: Locale)
     case "online_override": return online(left ? m.statusbar_tip_online_override({ host, rem: left }, o) : m.statusbar_tip_online({ host }, o));
     case "online_scheduled": return online(m.statusbar_tip_online_window({ host, start: state.quietWindow.start, end: state.quietWindow.end }, o), m.statusbar_online_next({ start: state.quietWindow.start }, o));
     case "online_script": return online(m.statusbar_tip_online_script({ host }, o));
+    case "lease_requires_renewal":
     case "online": return online(m.statusbar_tip_online({ host }, o));
   }
 }

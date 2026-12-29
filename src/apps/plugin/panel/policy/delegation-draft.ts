@@ -54,6 +54,7 @@ export function formatDelegationSectionSummary({ enabled, quietWindowText, scrip
     return window ? m.delegation_summary_repo_allowed_window({ window }, o) : m.delegation_summary_repo_allowed_inherit({}, o);
   }
   if (window || hasScript) return [window, hasScript ? m.delegation_summary_custom_script({}, o) : ""].filter(Boolean).join(" · ");
+  if (snap?.activeLease?.requiresRenewal) return m.delegation_reason_lease_requires_renewal({}, o);
   return snap?.activeLease ? m.delegation_summary_temp_lease({}, o) : m.delegation_summary_no_window({}, o);
 }
 

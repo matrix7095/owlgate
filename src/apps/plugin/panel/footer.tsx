@@ -32,7 +32,7 @@ const SaveBar = ({ canSave, reason, view: { locale, isBusy } }: SaveBarView & { 
 interface LeaseLimits { readonly isRepoOff: boolean; readonly isGlobalOff: boolean; /** Nothing can be delegated. */ readonly isOff: boolean }
 function leaseLimits({ snap }: HostView): LeaseLimits {
   const isRepoOff = isRepoDelegationOff(), isGlobalOff = snap?.globalPolicy?.delegation?.enabled === false;
-  return { isRepoOff, isGlobalOff, isOff: !hasDelegationTarget() || (isGlobalOff && (isRepoOff || !curRepo())) };
+  return { isRepoOff, isGlobalOff, isOff: !hasDelegationTarget() || snap?.supportsTimedGrant === false || (isGlobalOff && (isRepoOff || !curRepo())) };
 }
 /** For how long, and where, the agents may decide alone. */
 function LeaseDrawer({ view: { locale, isBusy, pending }, limits: { isRepoOff, isGlobalOff, isOff }, hasSaveBar }: { readonly view: HostView; readonly limits: LeaseLimits; readonly hasSaveBar: boolean }) {
@@ -83,17 +83,19 @@ function Versions({ view, view: { snap, locale, cli, isBusy, pending }, diagnose
   return both && !diagnosedScope ? <Muted truncate>{both}</Muted> : <HRow>{version}{both ? cliText : null}{diagnosis(Boolean(both))}</HRow>;
 }
 
-function PresenceButton({ view: { locale, isBusy, isResting, pending }, isOff, canAccent }: { readonly view: HostView; readonly isOff: boolean; readonly canAccent: boolean }) {
+function PresenceButton({ view: { locale, isBusy, snap, pending }, showEnd, isOff, canAccent }: { readonly view: HostView; readonly showEnd: boolean; readonly isOff: boolean; readonly canAccent: boolean }) {
   const lo = { locale }, { isOpen } = read(leaseDrawerAtom);
-  if (isResting && hasDelegationTarget()) {
+  if (showEnd) {
     const label = pending === "revoke-lease" ? m.delegation_footer_revoking : m.delegation_footer_revoke;
-    return <Btn {...accentIf(canAccent)} tip={m.delegation_footer_revoke_tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
+    const tip = snap?.delegation?.activeLease?.requiresRenewal ? m.delegation_reason_lease_requires_renewal : m.delegation_footer_revoke_tip;
+    return <Btn {...accentIf(canAccent)} tip={tip({}, lo)} disabled={isBusy} onPress={() => void revokeLease()}>{label({}, lo)}</Btn>;
   }
   const toggle = () => {
     closeReviewDrawer();
     patchLeaseDrawer(isOpen ? { isOpen: false } : { isOpen: true, scope: curRepo() && !isRepoDelegationOff() ? "repo" : "global" });
   };
-  return <Btn v={isOpen ? "ghost" : "outline"} tone="neutral" tip={isOff ? m.delegation_footer_disabled_tip({}, lo) : m.delegation_footer_btn_tip({}, lo)} disabled={isBusy || isOff} onPress={toggle}>{m.delegation_footer_btn({}, lo)}</Btn>;
+  const tip = snap?.supportsTimedGrant === false ? m.system_footer_upgrade_tip({ version: snap.pluginVersion }, lo) : isOff ? m.delegation_footer_disabled_tip({}, lo) : m.delegation_footer_btn_tip({}, lo);
+  return <Btn v={isOpen ? "ghost" : "outline"} tone="neutral" tip={tip} disabled={isBusy || isOff} onPress={toggle}>{m.delegation_footer_btn({}, lo)}</Btn>;
 }
 function PauseButton({ view: { snap, locale, isBusy } }: { readonly view: HostView }) {
   const isPaused = Boolean(snap?.paused), label = isPaused ? m.footer_resume_dispatch({}, { locale }) : m.footer_pause_dispatch({}, { locale });
@@ -102,15 +104,17 @@ function PauseButton({ view: { snap, locale, isBusy } }: { readonly view: HostVi
 
 /** Only one button of the panel may have the accent color: save, then the lease, then an upgrade. */
 export function PanelFooter({ view, saveBar, diagnosedScope, hasNoticeAccent }: { readonly view: HostView; readonly saveBar: SaveBarView | null; /** The scope of the review data, or null when it cannot be shown now. */ readonly diagnosedScope: TimelineScope | null; readonly hasNoticeAccent: boolean }) {
-  const { isReady, isResting } = view, limits = leaseLimits(view), hasSaveBar = saveBar !== null, isDrawerOpen = isReady && read(leaseDrawerAtom).isOpen && !limits.isOff, isFree = !hasSaveBar && !isDrawerOpen, isRestingFirst = isReady && isResting && isFree;
+  const { isReady, isResting, snap } = view, limits = leaseLimits(view), hasSaveBar = saveBar !== null;
+  const showEnd = isReady && hasDelegationTarget() && (isResting || Boolean(snap?.delegation?.activeLease));
+  const isDrawerOpen = isReady && !showEnd && read(leaseDrawerAtom).isOpen && !limits.isOff, isFree = !hasSaveBar && !isDrawerOpen;
   return (
     <Box direction="column" gap="xs" shrink={false}>
       {saveBar ? <SaveBar {...saveBar} view={view} /> : null}
       {isDrawerOpen ? <LeaseDrawer view={view} limits={limits} hasSaveBar={hasSaveBar} /> : null}
       <Separator />
       <SplitRow>
-        <Grow><HRow><Versions view={view} diagnosedScope={diagnosedScope} canAccent={isFree && !isRestingFirst && !hasNoticeAccent} /></HRow></Grow>
-        {isReady ? <NoShrink><HRow><PresenceButton view={view} isOff={limits.isOff} canAccent={isRestingFirst} /><PauseButton view={view} /></HRow></NoShrink> : null}
+        <Grow><HRow><Versions view={view} diagnosedScope={diagnosedScope} canAccent={isFree && !showEnd && !hasNoticeAccent} /></HRow></Grow>
+        {isReady ? <NoShrink><HRow><PresenceButton view={view} showEnd={showEnd} isOff={limits.isOff} canAccent={isFree} /><PauseButton view={view} /></HRow></NoShrink> : null}
       </SplitRow>
     </Box>
   );
