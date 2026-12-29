@@ -11187,7 +11187,24 @@ function readRateLimits(jsonRaw) {
 
 // src/adapters/orca-cli/commands.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var option = (name, value) => value === void 0 || value === "" ? [] : [name, String(value)], buildWorkerStartArgs = (req) => [
+var option = (name, value) => value === void 0 || value === "" ? [] : [name, String(value)], buildWorkerStartArgs = (req) => req.followUpOf ? [
+  "orchestration",
+  "send",
+  "--environment",
+  req.environment ?? "local",
+  "--to",
+  `dispatch:${req.followUpOf.dispatchId}`,
+  "--type",
+  "handoff",
+  "--subject",
+  req.taskTitle ?? "Correct the reviewer conclusion",
+  "--body-file",
+  req.specPath,
+  ...option("--run", req.runId),
+  ...option("--from", req.fromTerminal),
+  ...option("--retry-request", req.retryRequestId),
+  "--json"
+] : [
   "orchestration",
   "worker-start",
   "--environment",
@@ -11275,8 +11292,22 @@ function isRecoverableStartUnknown(start) {
   let { terminal, state, runId, taskId, dispatchId } = result;
   return typeof terminal != "string" || !terminal.trim() || terminal.startsWith("orca_session_id:") || !(isUnknownState(state) || isUnobservedTurnStart(result)) ? null : { runId, taskId, dispatchId, terminal, state: typeof state == "string" ? state : "start_unknown" };
 }
-function workerStartResult(ended) {
-  let classification = classifyReceipt(ended), { receipt, result, status, notes } = classification, error = isPlainObject(receipt?.error) ? receipt.error : null, known2 = isRecoverableStartUnknown({ timedOut: ended.timedOut, classification, receipt, process: { exit_code: ended.exitCode, timed_out: ended.timedOut, signal: ended.signal } }), field = (key) => known2?.[key] ?? textOf(result?.[key]), keptOpen = result?.keptOpen;
+function isContinuation(req, result) {
+  let prior = req.followUpOf;
+  if (!prior || !hasRequiredIds(result) || result.runId !== req.runId || result.followUpOf !== prior.dispatchId || textOf(result.dispatchId) === prior.dispatchId || textOf(result.taskId) === prior.taskId || !textOf(result.terminal)) return !1;
+  for (let key of ["agent", "model", "effort"])
+    if (result[key] !== void 0 && result[key] !== req[key]) return !1;
+  return result.delivery === "reopened" || result.delivery === "follow_up" && result.terminal === req.terminal;
+}
+function unconfirmedCorrection(req, { status, notes }, message) {
+  let detail = message ?? "Orca did not confirm a follow-up with the original reviewer.", inspect = req.retryRequestId ? `Inspect delivery with \`orca orchestration request-show --request ${req.retryRequestId} --environment local --json\`.` : "Inspect the original dispatch in Orca.";
+  return { status: status === "failed" ? "failed" : "unknown", recoverableStartUnknown: !1, notes, errorMessage: `${detail} Do not resend the correction. ${inspect}` };
+}
+function workerStartResult(ended, req) {
+  let classification = classifyReceipt(ended), { receipt, result, status, notes } = classification, error = isPlainObject(receipt?.error) ? receipt.error : null, known2 = isRecoverableStartUnknown({ timedOut: ended.timedOut, classification, receipt, process: { exit_code: ended.exitCode, timed_out: ended.timedOut, signal: ended.signal } }), errorMessage = textOf(error?.message) ?? textOf(result?.lastError);
+  if (req?.followUpOf && (!(status === "ready" || status === "starting" || known2) || !isContinuation(req, result)))
+    return unconfirmedCorrection(req, classification, errorMessage);
+  let field = (key) => known2?.[key] ?? textOf(result?.[key]), keptOpen = result?.keptOpen;
   return compact({
     status,
     recoverableStartUnknown: known2 !== null,
@@ -11289,7 +11320,7 @@ function workerStartResult(ended) {
     blockedReason: textOf(result?.blockedReason),
     keptOpen: typeof keptOpen == "boolean" ? keptOpen : void 0,
     errorCode: textOf(error?.code),
-    errorMessage: textOf(error?.message) ?? textOf(result?.lastError) ?? textOf(ended.stderr),
+    errorMessage: errorMessage ?? textOf(ended.stderr),
     notes
   });
 }
@@ -11371,7 +11402,7 @@ var CALL_TIMEOUT_MS = 15e3, WORKER_TIMEOUT_MS = 2e4, START_TIMEOUT_MS = 12e4, QU
     return agents;
   }
   async workerStart(req) {
-    return workerStartResult(await this.run(buildWorkerStartArgs(req), { cwd: req.cwd, timeoutMs: req.timeoutMs ?? START_TIMEOUT_MS }));
+    return workerStartResult(await this.run(buildWorkerStartArgs(req), { cwd: req.cwd, timeoutMs: req.timeoutMs ?? START_TIMEOUT_MS }), req);
   }
   async workerSucceeded(dispatchId) {
     return confirmedWorkerSuccess(await this.result(buildWorkerShowArgs(dispatchId)), dispatchId);
@@ -13780,7 +13811,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.4", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.4
+
+### Patch Changes
+
+- 8bba517: Let a supervised Orca worker ask its original reviewer to correct an invalid answer. OwlGate checks the corrected reply against the same commit and deadline.
+
 ## 6.0.3
 
 ### Patch Changes
