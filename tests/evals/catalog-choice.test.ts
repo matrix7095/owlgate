@@ -30,15 +30,18 @@ it.each([
     expect(calls.sort()).toEqual(warmBoth ? ["claude", "codex"] : ["codex"]);
     expect(first.available).toContainEqual(expect.objectContaining({ agent: "codex", model: "gpt-6.2-astra" }));
 
+    const nextCalls: string[] = [];
     p.ctx.orca.listModels = async (agent) => {
+      nextCalls.push(agent);
       if (outage && agent === "claude") throw new Error("timeout");
       return listModels!(agent);
     };
     const plan = await p.ask("# Plan\nCheck the catalog.\n", verdict("APPROVE"));
+    expect(nextCalls).toContain("claude");
     if (outage && !warmBoth) {
       expect(plan).toMatchObject({ exit: 4, result: "NO_AVAILABLE_MODEL", dispatched: 0 });
     } else {
-      expect(plan).toMatchObject({ exit: 0, dispatched: 1, data: { agent: "claude", model: "claude-opus-5-5", effort: "high" } });
+      expect(plan).toMatchObject({ exit: 0, result: "APPROVE", dispatched: 1, data: { agent: "claude", model: "claude-opus-5-5", effort: "high" } });
       if (outage) expect(plan.data["catalogNote"]).toContain("Using cached model catalog");
     }
   } finally {

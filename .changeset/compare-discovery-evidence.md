@@ -2,4 +2,4 @@
 "owlgate": patch
 ---
 
-Guide project discovery toward work people could stop doing. Show how to compare alternatives and carry evidence about affected callers into the implementation plan.
+Add a reusable brief for independent project research and a worked example of checking how fewer queries in one step affect the next caller.
