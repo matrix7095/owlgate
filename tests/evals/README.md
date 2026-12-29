@@ -18,7 +18,7 @@ Where did an observation that could change the choice get lost? Vary one stage a
 | Oracle | The same plan or eligible options | Does the choice reflect the requested outcome and protected behavior? Change only the priority in a paired task. Score unnecessary stops and missed owner decisions separately. |
 | Review | The same diff and caller context | Can a measured improvement hide a regression? Pair it with a safe improvement and score both under the existing defect thresholds. |
 
-For calibration, run `pnpm exec vitest run tests/unit/model-catalog-fallback.test.ts -t "probes both roles"`. A review must skip unrelated agents but still warm the next role's cache. Querying only the current role saves another call and fails the later selection check. Keep worked examples out of the held-out tasks.
+For calibration, run `pnpm exec vitest run tests/evals/catalog-choice.test.ts tests/unit/model-catalog-fallback.test.ts`. The first suite compares two probe sets with the same reviewer available. Querying only the current role saves a call. Both sets permit the next plan while the service is healthy, but only one preserves its model during a timeout. The second suite checks the actual review path. These use scripted catalogs. Keep worked examples out of the held-out tasks.
 
 Compare the current skill with a short replacement and a longer alternative. Separately compare solo research with independent answers to the same brief when the host permits it. Charge the coordinator's verification and retries to the same budget. Record the revision actually read when verifiable. Keep interrupted runs and unknown versions visible before breaking results down by version.
 
