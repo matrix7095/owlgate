@@ -463,20 +463,21 @@ describe("evaluateQuietWindowMerge", () => {
 describe("release workflow wiring", () => {
   it("pins identical 40-char setup-node SHAs and uses changesets/action v2 inputs guarded to refs/heads/main", () => {
     const ciYml = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8");
+    const governanceYml = readFileSync(join(REPO_ROOT, ".github/workflows/pr-governance.yml"), "utf8");
     const releaseYml = readFileSync(join(REPO_ROOT, ".github/workflows/release.yml"), "utf8");
     const autoMergeYml = readFileSync(join(REPO_ROOT, ".github/workflows/release-auto-merge.yml"), "utf8");
 
     const ciSetupNode = ciYml.match(/actions\/setup-node@([0-9a-f]+)/)?.[1];
     expect(ciSetupNode).toMatch(/^[0-9a-f]{40}$/);
 
-    for (const yml of [releaseYml, autoMergeYml]) {
+    for (const yml of [governanceYml, releaseYml, autoMergeYml]) {
       const refs = [...yml.matchAll(/actions\/setup-node@([0-9a-f]+)/g)].map((m) => m[1]);
       expect(refs.length).toBeGreaterThan(0);
       for (const ref of refs) {
         expect(ref).toBe(ciSetupNode);
       }
-      expect(yml).toContain("github.ref == 'refs/heads/main'");
     }
+    for (const yml of [releaseYml, autoMergeYml]) expect(yml).toContain("github.ref == 'refs/heads/main'");
 
     expect(releaseYml).toContain("version-script: pnpm run version-packages:ci");
     expect(releaseYml).toContain("publish-script: pnpm run release:publish-github");
@@ -544,12 +545,13 @@ describe("release workflow wiring", () => {
     expect(release?.name).toBeUndefined();
     const runsFor = (github: { event_name: string; head_ref?: string }): boolean =>
       (new Function("github", `return ${release?.if}`) as (context: typeof github) => boolean)(github);
+    const governance = YAML.parse(governanceYml) as { jobs: { "pr-governance": { name: string } } };
     const ciChecks = (headRef: string) => [
       ...includeList.map((entry) => `Verify (${entry.os} · Node ${entry.node})`),
       ...(runsFor({ event_name: "pull_request", head_ref: headRef })
         ? (release?.strategy?.matrix?.os ?? []).map((os) => `verify-release (${os})`)
         : []),
-      "PR Governance (ADR & Changeset)",
+      governance.jobs["pr-governance"].name,
     ];
     const linuxChecks = ["Verify (ubuntu-latest · Node 24)", "Verify (ubuntu-latest · Node 26)", "PR Governance (ADR & Changeset)"];
     expect(ciChecks("fix/something")).toEqual(linuxChecks);
