@@ -138,11 +138,14 @@ export function findGitDirs(cwd: string): GitDirs | null {
 
 export function resolveRepoRoot(cwd: string): string {
   const found = process.env["GIT_DIR"] || process.env["GIT_WORK_TREE"] ? null : findRepository(cwd);
-  if (found && !found.bare) {
-    const dotGit = join(found.dir, ".git");
-    try { if (!statSync(dotGit).isDirectory() || isNonBarePrimaryGitDir(dotGit, found.dir)) return found.dir; } catch {}
+  const checkout = found && !found.bare ? found.dir : null;
+  if (checkout) {
+    const dotGit = join(checkout, ".git");
+    // Git must validate gitfile targets and apply any per-worktree overrides.
+    if (isNonBarePrimaryGitDir(dotGit, checkout) && !existsSync(join(dotGit, "config.worktree"))) return checkout;
   }
-  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  const root = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  return checkout && isSameFsPath(checkout, root) ? checkout : root;
 }
 
 export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
