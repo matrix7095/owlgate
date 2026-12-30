@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseNamesZ, parseNumstatZ, parseStatusZ, type StatusRow } from "../../kernel/git-output.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
-import { resolveHeadSha } from "./refs.js";
-import { runGitRaw, tryRunGit } from "./run.js";
+import { isUnbornHead, resolveHeadSha } from "./refs.js";
+import { runGit, runGitRaw } from "./run.js";
 
 /** What a checkout holds beyond its last commit. */
 
@@ -30,10 +30,16 @@ export function countFileLines(filePath: string): number {
   try { return countLines(readFileSync(filePath)); } catch { return 0; }
 }
 
-/** A new repository has no HEAD to compare with, so its index is compared with nothing. */
+/** Empty input gives the empty tree ID in the repository's object format without writing it. */
+export const EMPTY_TREE_ARGS = ["hash-object", "-t", "tree", "--stdin"] as const;
+
+function readTrackedDiff(repoRoot: string, options: readonly string[]): string {
+  const base = isUnbornHead(repoRoot) ? runGit(repoRoot, EMPTY_TREE_ARGS, "") : "HEAD";
+  return runGitRaw(repoRoot, ["--no-optional-locks", "diff", "-z", ...options, base, "--"]);
+}
+
 function diffTracked(repoRoot: string, options: readonly string[]): string {
-  for (const against of ["HEAD", "--cached"]) try { return runGitRaw(repoRoot, ["diff", "-z", ...options, against]); } catch {}
-  return "";
+  try { return readTrackedDiff(repoRoot, options); } catch { return ""; }
 }
 
 function listUntracked(repoRoot: string): readonly string[] {
@@ -45,8 +51,7 @@ export const collectDirtyFileStats = (repoRoot: string): readonly ChangedFileSta
 
 /** The same, but throws when Git cannot tell, for a caller that must not show a wrong number. */
 export function readDirtyFileStats(repoRoot: string): readonly ChangedFileStat[] {
-  const against = tryRunGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]) === null ? "--cached" : "HEAD";
-  return sumByPath(repoRoot, runGitRaw(repoRoot, ["diff", "-z", "--numstat", against]), parseNamesZ(runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])));
+  return sumByPath(repoRoot, readTrackedDiff(repoRoot, ["--numstat"]), parseNamesZ(runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])));
 }
 
 /** A file can be listed twice, once for each part of its change. */
