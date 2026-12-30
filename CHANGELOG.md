@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.10
+
+### Patch Changes
+
+- 98a08dc: Paired settings now show the host's global policy validation errors on direct reads and in status snapshots. The raw global layer remains available for inspection.
+
 ## 6.0.9
 
 ### Patch Changes
