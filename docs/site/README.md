@@ -1,13 +1,18 @@
 # Maintaining the OwlGate documentation
 
-Run `pnpm run docs:build` after editing the English README, usage guide, `docs/guide/agent-workflow.md`, or a Skill sample. Preview `dist/site/index.html` and `dist/site/index-zh.html` locally. Keep generated files outside Git.
+Run `pnpm run docs:build` to render the site into `dist/site/`. Open `index.html` and `index-zh.html` locally. Only the main branch publishes to GitHub Pages. Keep generated HTML out of Git.
 
-The builder uses the task headings as section boundaries. Rename a heading and its selector together. The home page takes its overview, table of roles and list of what is proven from the README. A guide link to a section that has its own page, such as `agent-workflow.md#improve-a-project`, leads to that page on the site and to the heading on GitHub.
+## Editing a topic
 
-`llms.txt` is the entry for agents that open the site. It names the workflow guide, the skill and the protocol. Keep the steps out of it, so there is one procedure to maintain. The site only renders trusted, reviewed Markdown from this repository. Never render a user-provided file or point Pages at the repository root.
+Each file in [pages](pages) has a matching `-zh.md` file. Edit both. The opening comment supplies the page description. It is followed by a single title, a link to the other language and the body. Keep the files readable on GitHub. Use relative `.md` links, including for examples and images. The builder converts them for Pages and checks language links, runnable blocks, destinations and anchors. Keep explicit English anchors for existing links in either language.
 
-Verify each legacy `*-zh.html` URL opens the same English topic and defaults to the page heading for obsolete anchors. Check the home page, the agent pages (start, set up, improve), the three task pages, project scope, model routing, the JSON preview, cleanup and report interpretation. Inspect 360 px and desktop widths with both themes. Make sure copying a command only writes to the clipboard. GitHub Pages builds pull requests without deployment credentials. Only main publishes the generated directory.
+[The layout](layout.mjs) defines the guide groups and navigation. The two home pages use three section anchors. Keep the two parts of the noodle shop story under `why-owlgate`, the three steps under `how-it-works` and the research prompt under `explore`. Keep the calls to action together in the last paragraph before the next heading. Avoid historical issues, pull requests and private session data on these surfaces.
 
-## Checking the evidence
+The source of [llms.txt](../../llms.txt) lives at the repository root. The build copies it unchanged. Link to the [agent workflow](../guide/agent-workflow.md) for the full procedure and [the protocol](../protocol.md) for machine-readable results. Keep commands, prompts and answer fields in English in both editions. Never translate a decision or add a separate procedure to the site.
 
-Each result needs a source, denominator and time window. Keep the site's worked example separate from local operational measurements. Use the aggregate fields in the [workflow guide](../guide/agent-workflow.md#measure-outcomes). Never upload reports, private project names or raw usage transcripts.
+## Checking the result
+
+- Run `pnpm run docs:check` and `pnpm run docs:build`. Stage new media first. Check the topic switcher, links from both READMEs, primary actions and old bookmarks. The two languages should work without JavaScript. Copying a command only writes to the clipboard.
+- Check a narrow phone and desktop in both color schemes. Test keyboard focus, larger text, the guide menu and the research link. Review the [showcase playbook](../guide/maintaining-showcase.md) when replacing media.
+- The start pages use 480 px wide Orca panels captured at 2× with synthetic data. The example uses the `timeline_owner` view in the [panel renderer](../../tools/panel-render/) with a build report asking whether to retry failed builds. The captures show the question, choices and fallback through the last instruction, excluding the version footer. Recheck all four captures after changing that view.
+- Label illustrative examples. For a measured result include the source, denominator and time window. Never publish reports, private project names or raw transcripts. Only render reviewed repository Markdown and local assets.

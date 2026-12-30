@@ -1,8 +1,8 @@
 # Maintaining Showcase Docs & Orca Plugin Assets
 
-This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `docs/guide/usage.md`, `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
+Keep both READMEs, the [documentation site](../site/README.md), the usage guide, the agent index, the Orca manifest and its listing artwork aligned with shipped capabilities.
 
-Follow the [identity guide](../design/identity.md). Start the first screen with the two problems of agents that work alone and what OwlGate does about them, then the plugin install command. Then show one real case, who does what and the entry for agents. Write for a developer who has never heard of the project, as [How we talk](../design/identity.md#how-we-talk) describes. Plan review, code review and overnight delegation are the three tasks behind it. Keep the detailed CLI index and the quick-start commands in English. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
+Follow the [identity guide](../design/identity.md). Lead with why an owner can delegate improvements while keeping the project’s direction. Use an illustrative example and identify the agent, OwlGate and the owner. Keep the entries for [using OwlGate](../../skills/owlgate/SKILL.md) and [changing OwlGate](../../AGENTS.md) distinct.
 
 ## Cadence & Precheck
 
@@ -19,7 +19,7 @@ Keep `orca plugin install matrix7095/owlgate` as the first installation option a
 
 ## Agent Sync Procedure
 
-Run `pnpm run docs:build` to check the [English site and old routes](../site/README.md). The Pages build reads the overview, the table of roles and the list of what is proven from the README, usage guide, workflow guide, and the packaged Skill examples. It also writes `llms.txt` for agents, which points to the workflow guide and holds no procedure of its own. When renaming headings, update the builder in the same PR.
+Run `pnpm run docs:build` to check [both editions](../site/README.md). Edit the Markdown pairs in `docs/site/pages/` and keep [the agent index](../../llms.txt) linked to the existing procedure. Recheck the navigation, language links and existing bookmarks when changing headings.
 
 1. **Inspect capability delta**:
    ```bash
@@ -27,14 +27,14 @@ Run `pnpm run docs:build` to check the [English site and old routes](../site/REA
    ```
    Review `featCommits`, `cliChanged`, `panelChanged`, and `docsCheck.errors`.
 
-2. **Sync `README.md`, `docs/guide/usage.md`, and `orca-plugin.json`**:
+2. **Sync both READMEs, the site, the usage guide and the Orca listing**
    - Match GitHub About, package and catalog descriptions to the lead and the same three tasks. The Skill description says when an agent should load it. Change repository settings only when authorized. Preserve the `orca-plugin` topic for [community catalog discovery](https://github.com/stablyai/orca-community-plugins).
-   - Check the [agent workflow](agent-workflow.md) against the packaged inputs in `skills/owlgate/examples/`. Distinguish example configurations from real PR data. Link to a merged case and state which claims rely on local records.
-   - Check the list of what is proven in the README against public pull requests. Look for a newer round that shows more than PR #357, such as a scheduled one that ended at a reviewed pull request, or a later check that kept or withdrew a change.
-   - Keep the English `improve.gif`, `review.gif`, `delegation.gif`, `host.png`, `model-routing.png`, `plan-results.png`, `review-scope.png` and `push-check.png` in `docs/media/`. Preserve `-zh` copies only for actual panel captures. The scenes and the cover are drawn in code under `tools/media/` (one shared kit in `owl.mjs`, the three GIF walkthroughs in `demos.mjs`): edit the copy there, run `pnpm run media` to re-render them and `pnpm run media:check` to compare them with the committed images and screenshot the docs site (see [Check images and the docs site](../../CONTRIBUTING.md#check-images-and-the-docs-site)). The panel images (`host`, `attention`, `plan`, `fix`, `lease`, `policy`) are drawn from the real panel code by Orca's renderer: `pnpm run panel:update` redraws them with the baselines (see [Panel shots](../../CONTRIBUTING.md#panel-shots)); which scenario and press each one shows is in `tools/panel-render/views.mjs`. Use a standalone Markdown image with English alt text and a relative `./docs/media/` path. Stage new media before `pnpm run docs:check`. Read each scene at README width and make the surrounding prose useful without motion.
+   - Check the [agent workflow](agent-workflow.md) against the packaged inputs in `skills/owlgate/examples/`. Use illustrative examples on the public entry pages. Keep historical issues and pull requests off those pages and out of their screenshots and animations.
+   - Check claims about available features against shipped behavior. Keep longer-term goals and illustrative data clearly identified.
+   - Maintain `improve.gif` and `improve-zh.gif` in `tools/media/demos.mjs`. Keep the matching branch SVGs in `docs/media/`. Use Inter and Noto Sans SC for the illustrated frames. Run `pnpm run media:check` to inspect the render and only update reviewed assets. See [media checks](../../CONTRIBUTING.md#check-images-and-the-docs-site) and [panel shots](../../CONTRIBUTING.md#panel-shots). Stage new media before `pnpm run docs:check`. Verify each frame and its alt text in the intended language.
    - Keep the README a short landing page ([identity rules](../design/identity.md#visual-sources)); detail goes in the usage guide.
    - Ensure every command in `src/apps/cli/command-table.ts` is documented accurately in the README or its usage guide (the CLI reference lives in the guide).
-   - Keep the README, guides and agent material in English. The former `*.zh-CN.md` entry points must link to the matching English document.
+   - Keep both READMEs and all site topics in English and Simplified Chinese. Match commands and prompts exactly. The usage and operator guides stay in English with links from their former Chinese paths.
    - Update the Orca Plugin Panel section and `orca-plugin.json` (`description`, `cover.alt`) if panel views, settings, or host capabilities changed.
    - Update the bottom watermark in `README.md` to match the current `package.json` `version`:
      ```markdown

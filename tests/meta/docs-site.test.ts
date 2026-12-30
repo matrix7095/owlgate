@@ -1,0 +1,48 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { buildSite } from "../../tools/build-docs.mjs";
+
+const dir = mkdtempSync(join(tmpdir(), "owlgate-pages-"));
+const content = join(process.cwd(), "docs/site/pages");
+const output = join(dir, "dist");
+const read = (file: string) => readFileSync(join(output, file), "utf8");
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("GitHub Pages", () => {
+  it("publishes searchable topic pairs, working bookmarks and the repository's agent index", () => {
+    expect(buildSite(content, output)).toBe(26);
+    const map = read("sitemap.xml");
+    for (const [, topic] of map.matchAll(/\/owlgate\/([a-z]+)\.html<\/loc>/g)) {
+      for (const zh of [false, true]) {
+        const name = topic + (zh ? "-zh.html" : ".html");
+        const page = read(name);
+        expect(page).toContain(`<html lang="${zh ? "zh-CN" : "en"}">`);
+        expect(page).toContain(`rel="canonical" href="https://matrix7095.github.io/owlgate/${name}"`);
+        expect(page).toContain(`hreflang="${zh ? "en" : "zh-CN"}" href="${topic}${zh ? "" : "-zh"}.html"`);
+        expect(map).toContain(`/owlgate/${name}</loc>`);
+        expect(page).not.toMatch(/http-equiv="refresh"|\/(?:issues|pull)\/\d+|\bPR #\d+/i);
+        expect(page.match(/<h1>/g)).toHaveLength(1);
+      }
+    }
+    expect(map.match(/<loc>/g)).toHaveLength(26);
+    expect(read("index-zh.html")).toContain("我提的需求也得审");
+    expect(read("index.html")).toContain('id="how-it-works"');
+    expect(read("agents-zh.html")).toContain('id="read-the-answer"');
+    expect(read("start.html")).toContain('id="orca-plugin-panel"');
+    expect(read("cli.html")).toContain('id="unified-exit-codes"');
+    expect(read("llms.txt")).toBe(readFileSync("llms.txt", "utf8"));
+  });
+
+  it("rejects a broken topic link or a command that differs in translation", () => {
+    const source = join(dir, "pages");
+    cpSync(content, source, { recursive: true });
+    const path = join(source, "start-zh.md");
+    const original = readFileSync(path, "utf8");
+    writeFileSync(path, original + "\n[Missing](./agents-zh.md#missing)\n");
+    expect(() => buildSite(source, output)).toThrow("Missing anchor agents-zh.html#missing");
+    writeFileSync(path, original.replace("owlgate policy test --explain", "owlgate review"));
+    expect(() => buildSite(source, output)).toThrow("Different commands or prompts in start");
+  });
+});

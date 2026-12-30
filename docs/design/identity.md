@@ -10,10 +10,10 @@ The reader writes code. They know git, pull requests, code review and tests, and
 
 - **Use the normal engineering words.** Plan, code review, commit, merge and scope need no substitute.
 - **Explain only what is specific to OwlGate,** once, at first use: the project scope is what the project does and does not do. Oracle reviews plans, Reviewer reviews commits.
-- **Start from the problem and give the facts.** Tell a real case with its numbers and a link. Do not open with a label such as "decision gate".
+- **Start with the owner’s concern.** Individually reasonable changes can give a project new responsibilities over time. Explain why the owner’s own requests follow the same review.
 - **Vary the sentences.** Avoid slogans, matched halves and rows that all have the same shape.
-- **No baby talk.** No comparisons with school or home, no jokes in place of a term.
-- **Write in English outside the Orca UI.** Localize UI labels in the catalogs. Preserve source quotes, commands and paths exactly.
+- **Use a short, hypothetical example.** Explain the real engineering decision immediately afterward. Keep historical issues and pull requests out of the landing pages and listing.
+- **Publish both READMEs and the site in English and Simplified Chinese.** Preserve source quotes, commands, agent prompts and paths. The CLI, operator material and catalog listing use English. Localize UI labels in the catalogs.
 
 | | English |
 | --- | --- |
@@ -27,8 +27,8 @@ Test the first screen: can a developer say what OwlGate does, what they do and w
 
 | Audience | First question | Show first | Where to go next |
 | --- | --- | --- | --- |
-| Owner evaluating OwlGate | What do I still have to do? | The two problems, then a real case. In PR #357 an agent found a wasted turn after most reviews. OwlGate approved its plan, another agent reviewed the code and the owner merged it. | [Install the plugin](../../README.md#quick-start) |
-| Developer who doubts the review | What did the reviewer catch? | PR #178. `--skip false` should mean "do not skip", and the new code treated it as `--skip`. Another agent blocked the commit, then passed the fix. | [Code review](../guide/usage.md#pre-push-code-review) |
+| Owner evaluating OwlGate | What do I still have to do? | Choosing to offer delivery every day is a different decision from delivering two bowls once. | [Install the plugin](../../README.md#quick-start) |
+| Developer who doubts the review | What could the reviewer catch? | A link for a failed build opens the wrong log after a retry. Show how to reproduce it and check the fix. | [Code review](../guide/usage.md#pre-push-code-review) |
 | Author planning a change | What could fail before I write the code? | A reply from a previous host can arrive after switching. Ask for a test of that case. | [Plan example](../../skills/owlgate/examples/plan.md) |
 | Coding agent | What can I do now, and when do I stop? | The task, the one procedure for it, what each answer means and what only the owner decides | [Start here](../guide/agent-workflow.md#start-here) |
 | Owner away overnight | Which choices can wait? | An authorized, routine choice between two approaches. Reserve uncertain or high-risk choices for the owner. | [Delegation](../guide/overnight-autopilot.md) |
@@ -51,7 +51,7 @@ Use the outcome as the headline. Name the actor in the explanation. Reviewer ins
 
 Keep public examples about the choice, the evidence and the next action. Avoid promises of unattended completion, automatic merging or guaranteed use of a different model family. OwlGate does not search, schedule or write code: say that the owner or their scheduler starts a round.
 
-Keep three kinds of claims apart, on the README and on the site: what is available now, what was done once with a public pull request, and what is not verified yet. Move a claim up only with new public evidence. A tested design, a replay or a simulated round is not a shown result. Keep operational recovery steps in the relevant reference. For UI strings use the [panel vocabulary](panel-design-system.md) and both message catalogs.
+Separate available features, illustrative examples and longer-term goals. Claims about results need evidence. For UI strings use the [panel vocabulary](panel-design-system.md) and both message catalogs.
 
 ## Visual sources
 
@@ -60,11 +60,11 @@ Keep three kinds of claims apart, on the README and on the site: what is availab
 - **Catalog.** Use the same owl on charcoal `#12161E` with amber `#E8A33A`. Keep [the cover](../../assets/cover.png) a static English PNG, 1600 × 1000, at most 1 MiB. At 400 px wide the name, the lead and all three tasks must still read. Describe the visible content in `cover.alt`. Leave out versions and live identifiers.
 - **Plugin page screenshots.** Keep up to six 1600 × 1000 English PNGs in `assets/screenshots/`, each at most 1.5 MiB. Each frames a real panel image from `docs/media/` with one short benefit and an “Example data” label. Leave out the panel footer, which shows a version.
 - **Orca screenshots.** Use the 480 px panel with synthetic projects. In the usage guide, show the Host list and link to its filtered view. Pair a plan note with a verified fix in the guide. Show the selected duration and scope for delegation. Label replays and possible icon placeholders. Keep account names, paths, private projects and actual quotas out of published examples.
-- **README.** Keep it a landing page a newcomer takes in within half a minute: the two problems and what OwlGate does about them, the plugin install command, one real case, who does what, a minimal quick start, the entry for agents, what is proven so far and links. Keep the install command above the animation, and show one animation only. Everything else lives in [the usage guide](../guide/usage.md). Use the icon once at the title. Link the pull request of every real case and say which facts come only from local records. Keep every GIF readable as prose when motion is unavailable. In the alt text, name the improvement and review GIFs as real cases and the delegation GIF as an example. Write tutorial frames and alt text in English. Preserve both locales for actual UI captures.
-- **Site home.** It reuses the README's overview, table of roles and list of what is proven, so change them there. The four steps of the real round, the two entries (new people, agents) and the three tasks are written in `tools/build-docs.mjs`.
-- **Motion.** Keep each walkthrough near ten seconds, with a stable layout and a single sequence of changes. The improvement round follows PR #357 from the finding to the owner's merge and names who did each step. The review case follows PR #178 from plan to verified fix, with the steps and verdicts as recorded. The overnight example follows a choice about reusing a function and uses synthetic data. Times illustrate a sequence, never a latency claim. Keep demonstrations in `docs/media/`, separate from the plugin runtime.
+- **README.** Start with the owl and branch artwork, the design rationale, who does what and the plugin install command. Keep one hypothetical story, the quick start, an agent entry and the limits of the workflow. Put the optional animation below the install command. Keep both languages useful without motion.
+- **Site home.** Use the same artwork and explain the design on the first screen. Keep the noodle shop story text-only. Follow it with scope, plan review, independent code review and a research prompt. See [site maintenance](../site/README.md).
+- **Motion.** The two README walkthroughs show what the agent can do, what needs fixing and when the owner decides. The first frame must work by itself. Keep timing illustrative and supply meaningful alt text. The detailed usage guide has separate review and delegation examples.
 - **Live panel.** Follow [the panel system](panel-design-system.md). Use Orca components and theme tokens. Keep motion and brand colors in the presentation assets.
 
 ## Change a surface
 
-Start from [the showcase playbook](../guide/maintaining-showcase.md). Update the English example and any affected UI labels in both catalogs, then check the next action against the current CLI help or panel. Record which parts you inspected in the PR. Screenshots of panel content cannot verify the sidebar button that hosts it.
+Start from [the showcase playbook](../guide/maintaining-showcase.md). Update both public editions and check the next action against the current CLI help or panel. Record what you inspected in the PR. A panel screenshot cannot verify the sidebar button that hosts it.

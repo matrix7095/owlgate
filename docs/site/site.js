@@ -1,30 +1,32 @@
-const root = document.documentElement;
-const theme = document.querySelector('#theme');
-function setTheme(dark) {
-  root.dataset.theme = dark ? 'dark' : 'light';
-  theme.textContent = dark ? 'Light' : 'Dark';
-}
-let preference;
-try { preference = localStorage.getItem('theme'); } catch {}
-setTheme((preference || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark');
-theme.onclick = () => {
-  setTheme(root.dataset.theme !== 'dark');
-  try { localStorage.setItem('theme', root.dataset.theme); } catch {}
-};
-for (const code of document.querySelectorAll('pre > code')) {
-  const button = document.createElement('button');
-  const label = 'Copy';
-  button.textContent = label;
-  button.onclick = async () => {
+const zh = document.documentElement.lang === "zh-CN";
+const label = zh ? "复制" : "Copy";
+for (const code of document.querySelectorAll("pre > code")) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML =
+    '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M11 9h8q2 0 2 2v9q0 2-2 2h-8q-2 0-2-2v-9q0-2 2-2ZM15 6V4q0-2-2-2H5q-2 0-2 2v9q0 2 2 2h1"/></svg>';
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  let timeout;
+  button.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(code.textContent);
-      button.textContent = 'Copied';
+      await navigator.clipboard.writeText(code.textContent.replace(/\n$/, ""));
+      status.textContent = zh ? "已复制" : "Copied";
     } catch {
-      button.textContent = 'Select and copy manually';
+      status.textContent = zh ? "请手动选中并复制" : "Select and copy manually";
     }
-    setTimeout(() => button.textContent = label, 2500);
-  };
-  code.before(button);
+    clearTimeout(timeout);
+    timeout = setTimeout(() => (status.textContent = ""), 2500);
+  });
+  code.after(button, status);
 }
-const navigation = document.querySelector('nav details');
-if (navigation && matchMedia('(max-width: 850px)').matches) navigation.open = false;
+
+// Direct links to the research prompt should reveal the instructions as well as the heading.
+function showResearch() {
+  const research = document.querySelector("details#explore");
+  if (research && location.hash === "#explore") research.open = true;
+}
+showResearch();
+window.addEventListener("hashchange", showResearch);

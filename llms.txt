@@ -1,0 +1,17 @@
+# OwlGate
+
+> An open source Orca plugin and CLI for autonomous coding agents. OwlGate checks a plan against the project's scope, then asks another agent for independent code review. The owner keeps product direction and new responsibilities. Works with Claude Code, Codex and Antigravity in Orca.
+
+## Start here
+
+- [Agent workflow](https://raw.githubusercontent.com/matrix7095/owlgate/main/docs/guide/agent-workflow.md) is the operating procedure. Start with the original request and current permissions. Check the result, including when to stop.
+- [Research only](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md) uses an external agent. You can investigate a repository without installing OwlGate. Research grants no permission to write, schedule, post or delegate.
+- [Operator skill](https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/owlgate/SKILL.md) covers project setup, plan review, commit review and reversible decisions. With the CLI installed, `owlgate version` and `owlgate doctor --json` inspect the setup. Get agreement before writing to a new project.
+- [Protocol](https://raw.githubusercontent.com/matrix7095/owlgate/main/docs/protocol.md) explains JSON fields and exit codes. Stop on `NO_CHANGE`. Pause the affected action on `ASK_OWNER`, `CONFIRM`, `SCOPE_OWNER_REQUIRED` or when permission ends.
+
+## Reference
+
+- [Usage guide](https://raw.githubusercontent.com/matrix7095/owlgate/main/docs/guide/usage.md) covers installation, settings and the Orca sidebar. External agents and schedulers start work. OwlGate's local push hook only reminds.
+- [Repository](https://github.com/matrix7095/owlgate) has the source, MIT license and releases.
+- [AGENTS.md](https://raw.githubusercontent.com/matrix7095/owlgate/main/AGENTS.md) applies when changing OwlGate itself.
+- [For agents](https://matrix7095.github.io/owlgate/agents.html) and [简体中文](https://matrix7095.github.io/owlgate/agents-zh.html) link to the task guides.
