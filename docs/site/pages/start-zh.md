@@ -10,7 +10,7 @@
 
 ## 在实际使用的主机上安装
 
-需要 Node.js 24+、Orca 1.4.292+ 和一个已配置好的编程 Agent，例如 Claude Code、Codex 或 Antigravity。在终端运行[插件](https://orca.dev/plugins/matrix7095/owlgate)安装命令。
+需要 Node.js 24+、Orca 1.4.292+ 和一个已配置好的编程 Agent，例如 Claude Code、Codex 或 Antigravity。OpenCode 和 Pi 也支持。在终端运行[插件](https://orca.dev/plugins/matrix7095/owlgate)安装命令。
 
 ```sh
 orca plugin install matrix7095/owlgate

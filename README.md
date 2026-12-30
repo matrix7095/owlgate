@@ -71,7 +71,7 @@ This is how we run OwlGate on itself. The project-improve skill, plan review and
 
 ## Quick Start
 
-Use Node.js 24+, Orca 1.4.292+ and a coding agent such as Claude Code, Codex or Antigravity configured in Orca.
+Use Node.js 24+, Orca 1.4.292+ and a coding agent such as Claude Code, Codex or Antigravity configured in Orca. OpenCode and Pi work too.
 
 1. Install the [Orca plugin](https://orca.dev/plugins/matrix7095/owlgate). Check the source, permissions and fingerprint. Run the approval command Orca shows only if you trust the plugin.
 
