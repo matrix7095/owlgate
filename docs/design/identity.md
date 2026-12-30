@@ -1,6 +1,6 @@
 # OwlGate identity and writing guide
 
-Agents that improve a project on their own tend to cause two problems: they build features nobody needs, and the author is the only one who checks the code. Start public pages there. Then say what OwlGate does about it: it reviews the plan before any code is written, a different agent reviews the commit, and the owner decides the direction. The headline is "You set the direction. Agents make the improvements." Below it, keep the three tasks recognizable across the CLI, plugin, repository and agent instructions: plan review, code review and overnight delegation.
+Owners want their agents to work out what to improve next without the project drifting from its purpose. Start public pages there: a one-time request can become a long-term obligation, and individually reasonable changes add up. Then define OwlGate by the outcome: agents keep improving the project on their own, and the owner keeps its direction. The headline is "You set the direction. Agents make the improvements." Plan review, code review and time-limited delegation are how OwlGate gets there. Name them after the definition and keep those names the same across the CLI, plugin, repository and agent instructions.
 
 Land two readers. A person should know within half a minute what they decide and how to start. An agent should find at once what it may do, the one procedure to follow and when to stop. Both procedures live in [How agents work with OwlGate](../guide/agent-workflow.md). Other pages link there and never repeat the steps.
 
@@ -19,7 +19,7 @@ The reader writes code. They know git, pull requests, code review and tests, and
 | --- | --- |
 | Too abstract | OwlGate is the decision gate between your coding agents and you. |
 | Too childish | Agents grade their own homework. OwlGate sends someone to look for mistakes. |
-| Right | The author is the only one who checks the code. OwlGate has a different agent review the commit. |
+| Right | Agents choose the next improvement. OwlGate checks the plan against the project scope, and a different agent reviews the commit. |
 
 Test the first screen: can a developer say what OwlGate does, what they do and what the agent does?
 
@@ -28,7 +28,7 @@ Test the first screen: can a developer say what OwlGate does, what they do and w
 | Audience | First question | Show first | Where to go next |
 | --- | --- | --- | --- |
 | Owner evaluating OwlGate | What do I still have to do? | Choosing to offer delivery every day is a different decision from delivering two bowls once. | [Install the plugin](../../README.md#quick-start) |
-| Developer who doubts the review | What could the reviewer catch? | A link for a failed build opens the wrong log after a retry. Show how to reproduce it and check the fix. | [Code review](../guide/usage.md#pre-push-code-review) |
+| Developer who doubts the review | What could the reviewer catch? | A link for a failed build opens the wrong log after a retry. Show how to reproduce it and check the fix. | [Code review](../guide/usage.md#independent-code-review) |
 | Author planning a change | What could fail before I write the code? | A reply from a previous host can arrive after switching. Ask for a test of that case. | [Plan example](../../skills/owlgate/examples/plan.md) |
 | Coding agent | What can I do now, and when do I stop? | The task, the one procedure for it, what each answer means and what only the owner decides | [Start here](../guide/agent-workflow.md#start-here) |
 | Owner away overnight | Which choices can wait? | An authorized, routine choice between two approaches. Reserve uncertain or high-risk choices for the owner. | [Delegation](../guide/overnight-autopilot.md) |
@@ -45,7 +45,7 @@ Use the outcome as the headline. Name the actor in the explanation. Reviewer ins
 | Improvement round | One pass through [Improve a project](../guide/agent-workflow.md#improve-a-project). It can end with a reviewed pull request or without a change. |
 | Plan review | Lead with “Is the change worth making?”. `APPROVE` applies to the plan. The commit still needs its own review. |
 | No change | `NO_CHANGE` is a valid result. For people it is “not worth doing”. Give the reason and what would reopen the question. Never show it as a failure. |
-| Overnight delegation | The agent can ask for a decision during authorized work. State the scope and give a small example. |
+| Time-limited delegation | The agent can ask for a decision during authorized work. State the scope and give a small example. |
 | Human input required | Say which decision needs the owner and why. |
 | Policy preview | Describe what would happen. A preview provides no review verdict. |
 

@@ -34,7 +34,7 @@
     {
       "path": "assets/screenshots/delegation.png",
       "alt": "The delegation controls show eight hours and the current repository only.",
-      "caption": "Limit overnight delegation to one repository and choose when it ends."
+      "caption": "Limit delegation to one repository and choose when it ends."
     }
   ],
   "engines": {

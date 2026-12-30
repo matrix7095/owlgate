@@ -13,7 +13,7 @@
 
 为满足临时需求而增加的功能，可能需要维护多年。即使每次改动都解决了实际问题，项目也可能逐渐偏离初衷。
 
-OwlGate 是面向编程 Agent 的 [Orca](https://orca.dev/) 开源插件。无论需求由你还是 Agent 提出，OwlGate 都依据项目定位审核方案。代码提交后，由另一个 Agent 独立审查。
+OwlGate 让编程 Agent 持续自主改进项目，又不把项目改歪。它是 [Orca](https://orca.dev/) 的开源插件：无论需求由你还是 Agent 提出，都依据项目定位审核方案；代码提交后，由另一个 Agent 独立审查。
 
 Agent 在授权范围内选择下一项改进。**项目是否承担新职责，由你决定。**
 
@@ -132,7 +132,7 @@ Study <repository URL> read-only. If we built it today for the same users, what 
 
 ## 现在能用什么？
 
-- **现在能用。** [方案审核](https://matrix7095.github.io/owlgate/plan-zh.html)、[独立代码审查](https://matrix7095.github.io/owlgate/review-zh.html)和限时委托。推送前的本地检查只提醒。
+- **现在能用。** Agent 可以自己选一项改进，做到审过的拉取请求。途中用到[方案审核](https://matrix7095.github.io/owlgate/plan-zh.html)、[独立代码审查](https://matrix7095.github.io/owlgate/review-zh.html)和限时委托。推送前的本地检查只提醒。
 - **我们的目标。** 让任何项目都能接上这套做法。每一轮，Agent 先检查上次的改动有没有用，再找下一件事。换了工具，项目约定仍然算数。
 - **怎么判断。** 看用户少了哪一步、你少回答了哪些问题、往后需要多维护什么。[检查实际效果](https://matrix7095.github.io/owlgate/report-zh.html)。
 

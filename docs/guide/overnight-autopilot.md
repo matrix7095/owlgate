@@ -1,6 +1,6 @@
-# Overnight decisions in Orca
+# Time-limited delegation in Orca
 
-Reuse a tested function when it clearly fits best. If two authorized, reversible approaches remain tied after comparing the evidence, [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking the owner. The command checks the current route when the choice arises.
+Reuse a tested function when it clearly fits best. If two authorized, reversible approaches remain tied after comparing the evidence, [ask Oracle](./agent-workflow.md#3-time-limited-delegation-when-a-choice-comes-up) before asking the owner. The command checks the current route when the choice arises.
 
 Delegation gives a running agent a way to ask for help. It starts no background coding task. The agent submits the options and implements the decision. During authorized delegation, Oracle can choose between close, well-supported options. It prefers less ongoing maintenance, existing patterns and simpler rollback. Missing evidence, high-risk changes and personal preferences still go to the owner. An online owner can grant a bounded repository lease. Without an eligible delegation route, the CLI still returns `ask_human` for an otherwise eligible choice.
 
