@@ -1,5 +1,15 @@
 # Changelog
 
+## 6.0.14
+
+### Patch Changes
+
+- 37edc7c: Make OwlGate easier for agents to find and assess: `llms.txt` now says when it fits, what it requires and how to install it, the site home page carries structured data and a descriptive title, and the package lists more search keywords.
+- a30e80e: Replace the sample owner question in the README, the site and the catalog screenshot with a simpler one (translate one page, or keep every page in two languages), and shorten the noodle shop story.
+- 54b8b9a: Use a format converter as the sample project: a Rust rewrite, new formats and fixes go ahead, and extracting JSON fields is the question for the owner. The lead paragraphs and the noodle shop story now make the same point: what matters is whether a change stays on the goal, whatever its size.
+- ca78e9c: Add version, CI and license badges to both READMEs and link the stability policy.
+- 7cca2f6: State the project scope in terms of agent-led improvement, and say in the README, the start page and the agent index that OpenCode and Pi are supported as well as Claude Code, Codex and Antigravity.
+
 ## 6.0.13
 
 ### Patch Changes
