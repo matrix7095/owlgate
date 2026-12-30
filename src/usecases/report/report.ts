@@ -9,7 +9,7 @@ import type { CaseKind, CaseRecord, CaseRole, CaseStatus, DelegationDecisionReco
 import { isRenamedWorktreeLineage } from "../evidence/lineage.js";
 import type { RuntimeContext } from "../runtime.js";
 import { readLedger } from "../status/ledger.js";
-import { locateProject, projectScope, REAL_GIT, type ProjectGit } from "../status/locate.js";
+import { commonDirKey, isCheckoutInCommonDir, isCheckoutRoot, locateProject, projectScope, REAL_GIT, type ProjectGit } from "../status/locate.js";
 import { matchesReportProjectScope, type ReportProjectScope } from "../status/same-project.js";
 import { oncePerFolder } from "../status/snapshot.js";
 import { summarizeActivity } from "./activity.js";
@@ -21,7 +21,10 @@ export interface ReportHost extends ProjectGit {
   readonly isDirectory: (dir: string) => boolean; readonly pathExists: (dir: string) => boolean; readonly isRenamedWorktreeLineage: IsRenamedLineage;
 }
 export const REAL_HOST: ReportHost = { ...REAL_GIT, isDirectory: (dir) => statSync(dir).isDirectory(), pathExists: existsSync, isRenamedWorktreeLineage };
-export interface ReportProject { readonly scope: ReportProjectScope; readonly primaryRoot: string }
+export interface ReportProject {
+  readonly scope: ReportProjectScope; readonly primaryRoot: string;
+  readonly hasPrimary: boolean; readonly commonDir: string;
+}
 export interface ReportQuery { readonly sinceMs: number; readonly days: number | null; readonly project: ReportProject | null; readonly includeUsage: boolean }
 export type Report = ReturnType<typeof buildReport>["report"];
 
@@ -29,8 +32,9 @@ export type Report = ReturnType<typeof buildReport>["report"];
 export function locateReportProject(dir: string, host: ReportHost): ReportProject | null {
   try {
     if (!host.isDirectory(dir)) return null;
-    const project = locateProject(dir, host), primaryRoot = host.resolveEffectivePrimaryRoot(project.repoRoot) ?? project.repoRoot;
-    return { scope: projectScope(project, primaryRoot, host), primaryRoot };
+    const project = locateProject(dir, host), primary = host.resolveEffectivePrimaryRoot(project.repoRoot);
+    const primaryRoot = primary ?? project.repoRoot;
+    return { scope: projectScope(project, primaryRoot, host), primaryRoot, hasPrimary: primary !== null, commonDir: commonDirKey(project.repoRoot, host) };
   } catch { return null; }
 }
 
@@ -38,7 +42,7 @@ export const readReport = (query: ReportQuery, ctx: RuntimeContext, host: Report
 
 function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsage }: ReportQuery, { env }: RuntimeContext, host: ReportHost) {
   const since = new Date(sinceMs).toISOString(), scope = project?.scope ?? null, excluded = new Set<string>(), rounds = store.reportRounds(since);
-  const isInScope = scopeFilter(scope, host, excluded, rounds), cases = store.listCases({ sinceIso: since }).filter(isInScope);
+  const isInScope = scopeFilter(project, host, excluded, rounds), cases = store.listCases({ sinceIso: since }).filter(isInScope);
   const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
   const planCoverage = computeReportPlanCoverage({
     reviews, approvedPlans: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(isInScope), rounds, priorVerdicts: store.reportPriorVerdicts(since), scopeRepo: scope?.repo ?? null, isRenamedWorktreeLineage: host.isRenamedWorktreeLineage,
@@ -69,38 +73,61 @@ function buildReport(store: SqliteV1Store, { sinceMs, days, project, includeUsag
   return { report, warnings: excluded.size > 0 && scope ? [`Excluded ${excluded.size} removed worktree path(s) under "${scope.repo}" without verified worktree ancestry.`] : [] };
 }
 
+function checkoutLookup({ scope, commonDir, hasPrimary }: ReportProject, host: ReportHost, excluded: Set<string>) {
+  const pathExists = oncePerFolder(host.pathExists);
+  const onUnprovenRemovedWorktree = (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); };
+  const sameOrigin = oncePerFolder((path) => {
+    try { return remoteIdentity(host.resolveOriginUrl(path)) === scope.origin; }
+    catch { return false; }
+  });
+  const isLiveSibling = oncePerFolder((path) => {
+    const linked = hasPrimary
+      ? canonicalProjectPathKey(host.resolveEffectivePrimaryRoot(path)) === scope.primaryRoot && isCheckoutRoot(path, host)
+      : isCheckoutInCommonDir(path, commonDir, host);
+    return linked && sameOrigin(path);
+  });
+  const belongsToOrigin = oncePerFolder((path) => {
+    const key = canonicalProjectPathKey(path);
+    if (key === scope.repoRoot) return true;
+    // Submodules have a checkout root even when they have no linked primary worktree.
+    if (pathExists(path)) return isCheckoutRoot(path, host) && sameOrigin(path);
+    if (scope.registeredWorktreeKeys?.has(key)) return true;
+    onUnprovenRemovedWorktree(path);
+    return false;
+  });
+  return { isLiveSibling, belongsToOrigin, pathExists, onUnprovenRemovedWorktree };
+}
+
 type ReportRow = CaseRecord | ReturnType<SqliteV1Store["reportActivity"]>[number];
-function scopeFilter(scope: ReportProjectScope | null, host: ReportHost, excluded: Set<string>, rounds: ReadonlyMap<string, RoundRecord>): (target: ReportRow) => boolean {
-  if (!scope) return () => true;
-  const resolveEffectivePrimary = oncePerFolder(host.resolveEffectivePrimaryRoot);
-  const lookup = { resolveEffectivePrimary, pathExists: host.pathExists, onUnprovenRemovedWorktree: (path: string) => { excluded.add(canonicalProjectPathKey(path) || path); } };
-  const { origin } = scope;
-  if (!origin) return (target) => matchesReportProjectScope(target, scope, lookup);
+function scopeFilter(project: ReportProject | null, host: ReportHost, excluded: Set<string>, rounds: ReadonlyMap<string, RoundRecord>): (target: ReportRow) => boolean {
+  if (!project) return () => true;
+  const { scope, commonDir } = project, { origin } = scope;
+  const lookup = checkoutLookup(project, host, excluded);
+  const sourceOf = (target: ReportRow) => {
+    const round = "caseId" in target ? rounds.get(target.caseId) : target.round;
+    return decodeRoundOutcome(round?.result)?.projectSource;
+  };
+  const matchesSource = (target: ReportRow) => {
+    const source = sourceOf(target);
+    if (!source) return true;
+    return source.origin ? source.origin === origin : !!commonDir && canonicalProjectPathKey(source.common_dir) === commonDir;
+  };
+  const local = (target: ReportRow) => matchesReportProjectScope(target, scope, lookup) && matchesSource(target);
+  if (!origin) return local;
 
   // URL labels keep two encoded segments. scp labels keep the original path, including any leading slash.
   const full = origin.slice(origin.indexOf("/") + 1), short = full.split("/").slice(-2).join("/");
   const paths = new Set([full]);
   try { paths.add(decodeURI(full)); } catch { /* A literal percent can occur in a Git path. */ }
-  const belongs = oncePerFolder((path) => {
-    const key = canonicalProjectPathKey(path);
-    if (key === scope.repoRoot) return true;
-    if (host.pathExists(path)) {
-      // Submodules have a checkout root even when they have no linked primary worktree.
-      try { return canonicalProjectPathKey(host.resolveRepoRoot(path)) === key && remoteIdentity(host.resolveOriginUrl(path)) === origin; }
-      catch { return false; }
-    }
-    if (scope.registeredWorktreeKeys?.has(key)) return true;
-    lookup.onUnprovenRemovedWorktree(path);
-    return false;
-  });
   return (target) => {
     if (target.kind === "plan") {
-      const round = "caseId" in target ? rounds.get(target.caseId) : target.round;
-      const recorded = decodeRoundOutcome(round?.result)?.projectSource?.origin;
+      const recorded = sourceOf(target)?.origin;
       if (recorded) return recorded === origin;
     }
-    if (target.repo === scope.repo || target.repo === short || paths.has(target.repo.replace(/^\/+/, ""))) return belongs(target.worktreePath);
-    return (!target.repo || /^local\//i.test(target.repo)) && matchesReportProjectScope(target, scope, lookup);
+    if (target.repo === scope.repo || target.repo === short || paths.has(target.repo.replace(/^\/+/, ""))) {
+      return lookup.belongsToOrigin(target.worktreePath) && matchesSource(target);
+    }
+    return (!target.repo || /^local\//i.test(target.repo)) && local(target);
   };
 }
 
