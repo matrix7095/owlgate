@@ -183,9 +183,11 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
     }
   });
 
-  it("does not inherit rounds from a blocker that was lowered to major in between", async () => {
-    const V3 = V2.replace("no job", "no background job"), V4 = V2.replace("no job", "no hidden job"), lowered = { ...blocker("P1", "Tests", { prior_id: "P1" }), severity: "major" };
-    for (const [limit, confirm] of [[2, false], [2, true], [3, false], [3, true]] as const) {
+  it.each([[2, false], [2, true], [3, false], [3, true]] as const)(
+    "does not inherit rounds from a blocker that was lowered to major in between (plan_max_rounds: %i, confirm_plans: %s)",
+    async (limit, confirm) => {
+      const V3 = V2.replace("no job", "no background job"), V4 = V2.replace("no job", "no hidden job");
+      const lowered = { ...blocker("P1", "Tests", { prior_id: "P1" }), severity: "major" };
       const p = project({ policy: `oracle:\n  plan_max_rounds: ${limit}\n  confirm_plans: ${confirm}\n` });
       await p.ask(V1, P1);
       expect(await p.ask(V2, revise([lowered, blocker("P2", "Tests")]))).toMatchObject({ exit: 1, round: 2 });
@@ -195,8 +197,8 @@ describe("rework inherits rounds only for the same plan (A02, A03, A10, A11)", (
         expect(res).toMatchObject({ exit: 1, result: "REVISE", round: 3 + i, data: { softLanded: false, advisoryWatchpointIds: [] } });
         expect(res.trailer).toBeUndefined();
       }
-    }
-  });
+    },
+  );
 
   it("applies the round limit of the default branch, not of the working tree, and starts over when it changes", async () => {
     const limit = (n: number) => ({ ".owlgate/policy.yaml": `version: 1\noracle:\n  plan_max_rounds: ${n}\n` });
