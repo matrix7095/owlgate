@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { parseChangesetFile } from "@changesets/parse";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -267,7 +268,13 @@ export function hasMajorChangeset(changesetDir: string): boolean {
   for (const file of readdirSync(changesetDir)) {
     if (!file.endsWith(".md") || file === "README.md") continue;
     const text = readFileSync(join(changesetDir, file), "utf8");
-    if (/^["']?owlgate["']?\s*:\s*major\b/m.test(text)) {
+    let changeset;
+    try {
+      changeset = parseChangesetFile(text);
+    } catch {
+      continue;
+    }
+    if (changeset.releases.some(({ name, type }) => name === "owlgate" && type === "major")) {
       return true;
     }
   }
