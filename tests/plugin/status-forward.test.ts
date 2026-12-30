@@ -112,6 +112,7 @@ it("matches fresh status across two confirmation gaps on one unconditional HTTPS
     expect(await check(900_000, heartbeat)).not.toBe(second);
     expect(store.getCase(running.caseId)).toEqual(running);
   } finally {
+    vi.useRealTimers();
     agent.destroy();
     if (server?.listening) await new Promise<void>((done) => server!.close(() => done()));
     store.close();
@@ -149,6 +150,7 @@ it("reuses stable history and round details while confirmation changes in either
     vi.setSystemTime(start + 180_000);
     expect(store.readStatusHistory()[1]!.c.status).toBe("pass");
   } finally {
+    vi.useRealTimers();
     ledger.close();
     writer.close();
     rmSync(home, { recursive: true, force: true });
