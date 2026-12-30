@@ -1,5 +1,13 @@
 # Changelog
 
+## 6.0.9
+
+### Patch Changes
+
+- 64de174: Show the last worker contact in forwarded status after three minutes without confirmation, even when the ledger has no new writes.
+- e9b3afa: Keep the original plan file and repository in confirmation retry commands, even when paths contain spaces or quotes. Reject extra `oracle plan` arguments before starting a review.
+- e35f96b: Link each review in `owlgate report` to its recorded plan approval when multiple checkouts approved the same plan. Show unconfirmed coverage when the receipt conflicts with the records. Reviews without receipts keep their existing matching rules.
+
 ## 6.0.8
 
 ### Patch Changes
