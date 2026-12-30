@@ -26,7 +26,7 @@ svg{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;--ink:#1d1d
 <g transform="translate(23 315) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
 <g transform="translate(1 325) scale(0.6875)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="M32 18V8M4 31v7m56-7v7" stroke-width="3.6"/><rect x="9.5" y="17" width="45" height="35" rx="11" stroke-width="3.5" fill="var(--paper)"/><path d="M23 31v6m16-6v5" stroke-width="4.5"/><circle cx="32" cy="6" r="4" fill="var(--tone)" stroke="none"/><circle cx="49" cy="47.5" r="12.5" stroke="var(--tone)" fill="var(--paper)" stroke-width="3.3"/><path d="M49 41v7l4 2" stroke="var(--tone)" stroke-width="2.85"/></g>
 <text x="67" y="343" font-family="inherit" font-size="18" font-weight="660" fill="var(--ink)" letter-spacing="-0.48">Orca bot</text>
-<text x="67" y="368" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Triage every 10 minutes</text>
+<text x="67" y="368" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Check &amp; assign every 10 min</text>
 <path d="M23 379v34" fill="none" stroke="var(--tone)" stroke-width="2"/>
 <g transform="translate(23 413) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
 <rect x="1" y="423" width="44" height="44" rx="9.68" fill="#12161e"/><g transform="translate(1 423) scale(0.171875)">

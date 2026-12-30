@@ -7,7 +7,7 @@ const copy = {
     steps: [
       ["External agent", "Daily project-improve scan"],
       ["GitHub Issue", "Post if authorized"],
-      ["Orca bot", "Triage every 10 minutes"],
+      ["Orca bot", "Check & assign every 10 min"],
       ["OwlGate", "Plan and code review"],
     ],
     feedback: "Check the result before the next change",
