@@ -158,8 +158,8 @@ export function improveDemo(lang = "en") {
 export const reviewDemo = () => caseDemo(REVIEW, "PR #178", REVIEW_DONE, [2400, 2750, 2550, 3000]);
 
 const DELEGATION = {
-  context: "Overnight delegation", counter: "EXAMPLE",
-  head: ["Keep work moving", "overnight."], body: ["While you are away, Oracle settles", "small choices within your limits."],
+  context: "Time-limited delegation", counter: "EXAMPLE",
+  head: ["Keep work moving", "while you are away."], body: ["Oracle settles small choices", "within the limits you set."],
   note: "High-risk decisions wait for you.",
   rows: [["23:00", "Delegation starts", "Just this repo, for 8 hours."], ["01:20", "A choice comes up", "Reuse a function or write a new one?"], ["01:21", "Oracle picks reuse", "The agent continues writing tests."]],
 };

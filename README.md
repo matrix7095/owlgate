@@ -11,11 +11,11 @@ English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095
 
 **You set the direction. Agents make the improvements.**
 
-A one-time request can lead to years of maintenance. Even useful changes can gradually steer a project away from its original purpose.
+Let a coding agent improve a project on its own and two things tend to go wrong. A one-time request becomes a feature you maintain for years. And nobody but the author reads the code.
 
-OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source [Orca](https://orca.dev/) plugin. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
+OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source plugin for [Orca](https://orca.dev/), the agent development environment. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
 
-Agents choose what to improve within the limits you set. **You decide what the project takes on.**
+Day-to-day changes go ahead without you. When a change would give the project a new job, OwlGate stops and asks you.
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -23,13 +23,22 @@ orca plugin install matrix7095/owlgate
 
 [Set up your project](#quick-start) · [How it works](#how-owlgate-works) · [Explore without installing](#find-opportunities-with-an-external-agent)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-en-dark.png">
+    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the reporting tool retry failed builds automatically? Two options with a recommendation, and the answer goes back to the agent.">
+  </picture>
+</p>
+
+Example data. You asked the agent to rerun one failed build. Whether the tool should retry every failed build from now on is a new job for the project, so OwlGate brings the question to you.
+
 ## Two bowls or a delivery service?
 
-Imagine you run a noodle shop. Your goal is to serve lunch within ten minutes. A staff member notices the line to order blocks pickup. After visiting other shops, they suggest opening a second window. The manager spots some unused counter space and suggests moving pickup there first. A colleague checks wait times and order mix-ups during the lunch rush.
+You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member sees the order line blocking pickup and proposes a second window. The manager notices unused counter space and suggests moving pickup there first. That serves the goal you already set, so it goes ahead.
 
-If you ask someone to take two bowls next door, should the shop start accepting delivery orders?
+Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
 
-**The agent is the staff member who finds and makes the improvement. OwlGate plays the manager’s role, reviewing the plan and arranging an independent check.** Moving pickup serves your existing goal. You decide whether to offer delivery.
+In a repository, linking a build report to the failed step is moving the pickup counter. Making the tool retry builds is opening a delivery service.
 
 ## How OwlGate works
 
@@ -45,7 +54,7 @@ You can start a round yourself or step in at any time. For reversible engineerin
 
 ## How agents find the next improvement
 
-Our Orca bot assigns eligible tasks. Agents research and implement changes. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
+This is how we run OwlGate on itself. The project-improve skill, plan review and code review come with OwlGate. Orca provides the schedule and the Orca bot. The intervals are our own settings. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
 
 <p align="center">
   <picture>
@@ -135,6 +144,15 @@ Start with the [operator skill](./skills/owlgate/SKILL.md). For a new repository
 - **Available today.** Your agent can pick an improvement and take it to a reviewed pull request. It uses [plan review](https://matrix7095.github.io/owlgate/plan.html), [independent code review](https://matrix7095.github.io/owlgate/review.html) and time-limited delegation on the way. The local push hook only sends a reminder.
 - **Our goal.** Make this easy to adopt in any project. Each time your agent returns, it checks whether the last change helped and looks for the next opportunity. The project’s purpose carries across tools.
 - **What to check.** Which step has disappeared for users? Which questions no longer reach you? What will you have to maintain? [Check the result](https://matrix7095.github.io/owlgate/report.html).
+
+## When OwlGate fits
+
+| You want | A good fit |
+| --- | --- |
+| Agents that keep improving a project while you keep its direction | OwlGate |
+| A second opinion on one diff | A review plugin is lighter. OwlGate adds the question of whether the change belongs in the project. |
+| A written spec before every feature | A spec-driven toolkit such as Spec Kit or OpenSpec |
+| A loop that pushes one measurable number | A goal-driven loop. OwlGate judges against a written scope, with no score. |
 
 ## Learn more
 

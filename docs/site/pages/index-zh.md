@@ -4,53 +4,62 @@
 
 [English](./index.md)
 
-为满足临时需求而增加的功能，可能需要维护多年。即使每次改动都解决了实际问题，项目也可能逐渐偏离初衷。
+让编程 Agent 自己改项目，常出两个问题：顺手加的功能，后面要维护好几年；代码写完，只有它自己看过。
 
-OwlGate 让编程 Agent 持续自主改进项目，又不把项目改歪。它是 Orca 的开源插件：无论需求由你还是 Agent 提出，都依据项目定位审核方案；代码提交后，由另一个 Agent 独立审查。
+OwlGate 让编程 Agent 持续自主改进项目，又不把项目改歪。它是 [Orca](https://orca.dev/)（一个开源的 Agent 开发环境）的开源插件：无论需求由你还是 Agent 提出，都依据项目定位审核方案；代码提交后，由另一个 Agent 独立审查。
 
-Agent 在授权范围内选择下一项改进。**项目是否承担新职责，由你决定。**
+日常改动不用找你。只有改动会让项目多管一摊事，OwlGate 才停下来问你。
 
-[接入你的项目](./start-zh.md) · [如何实现](#how-it-works)
+```sh
+orca plugin install matrix7095/owlgate
+```
+
+[接入你的项目](./start-zh.md) · [如何实现](#how-it-works) · [没装 Orca 也能试](#explore)
 
 <a id="why-owlgate"></a>
 
-## 假如你开了一家面馆
-
-你的目标是让顾客在进店后十分钟内吃上热面。
-
-店员发现，面已经做好，点单的队伍却挡住了取餐口。他参考了几家同行的做法，建议增设一个取餐窗口。
-
-店长发现柜台另一端还有空位，建议先把取餐区移过去。调整后，另一位店员在午餐高峰核实等候时间是否缩短、取餐是否准确。
-
 ## 送一次，还是天天送？
 
-有一天，你请店员给隔壁送两碗面。如果把「提供外送」写进菜单，门店今后就需要安排人手，保证午餐高峰也能按时送达。
+假如你开了一家面馆，目标是顾客进店十分钟内吃上面。店员发现点单的队伍挡住了取餐口，提议加开一个窗口。店长看到柜台另一头空着，建议先把取餐挪过去。这没有超出你定的目标，直接做。
 
-**Agent 是提出并落实改进的店员，OwlGate 是审核方案、安排复查的店长。** 调整取餐区符合现有目标。是否长期提供外送服务，仍由你决定。
+后来你让店员给隔壁送两碗面。面馆从此就送外卖了吗？把「提供外送」写上菜单，意味着每个午高峰都得留人送餐。这件事得你来定。
+
+## 同样的问题，放到仓库里
+
+有个工具负责解释构建为什么失败。你让 Agent 把某次失败的构建重跑一遍。那以后每次失败，工具都该自动重试吗？它得有运行任务的权限，还得防止重复任务，而且要一直维护下去。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
+  <img src="../../media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。报告工具要不要自动重试失败的构建？给出两个选项和推荐，答案交回给 Agent。">
+</picture>
+
+**在报告里加一个指向失败步骤的链接，是工具本来就在做的事，Agent 直接做。自动重试是多管一件事，OwlGate 把问题交给你。** 以上为示例数据。
 
 <a id="how-it-works"></a>
 
 ## OwlGate 如何把关
 
-项目定位和审查流程保存在仓库中。更换模型或开发工具后，Agent 仍可沿用这些约定。你可以手动发起改进，也可以随时介入。
+项目定位和审查流程都存在仓库里，换了模型或工具，约定照样有效。你可以自己发起一轮改进，也可以随时插手。
 
 ### 确认项目定位
 
-你确认[项目定位](./scope-zh.md)后，Agent 将其写入仓库根目录 `AGENTS.md` 的 `Project Scope`。审核以默认分支上的版本为准。当前方案无法通过修改定位自行扩大权限。
+你同意后，Agent 把[项目定位](./scope-zh.md)写进仓库根目录 `AGENTS.md` 的 `Project Scope`。审核只认默认分支上的版本。方案里顺手改了定位也没用，审核看的还是你确认过的那一版。
 
 ### 实施前审核方案
 
-Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](./plan-zh.md)，评估能否用更简单的方式实现同一目标。若收益不足以抵消维护成本，可以保留现状。
+Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](./plan-zh.md)，先看有没有更简单的做法。要是好处抵不上以后的维护，结论可以是「不做」。
 
 ### 提交后独立审查代码
 
-作者运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查提交](./review-zh.md)。发现缺陷后，作者根据证据修复并提交复查。本地推送检查只作提醒，流程仍由 Agent 遵守。
+作者运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查提交](./review-zh.md)。作者按证据修好，再请它复查。这套流程靠 Agent 自觉遵守，本地推送检查只提醒。
 
 <a id="explore"></a>
 
+<a id="what-if-everything-works"></a>
+
 ## 如何发现下一项改进
 
-我们用 Orca Bot 派单，由 Agent 调研和实施。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
+这是我们在 OwlGate 自己身上的用法。project-improve 技能、方案审核和代码审查随 OwlGate 提供，定时任务和 Orca Bot 由 Orca 提供，间隔是我们自己的设置。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
 
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-zh-mobile.svg">
@@ -67,3 +76,16 @@ Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
 Study <repository URL> read-only. If we built it today for the same users, what could they do for the first time, or stop doing? Check a real workflow, past decisions and recent work elsewhere. Give me the revision, evidence and open questions here. Do not edit, post, schedule or delegate.
 ```
+
+<a id="fit"></a>
+
+## 什么时候适合用 OwlGate
+
+| 你想要 | 合适的选择 |
+| --- | --- |
+| Agent 持续改进项目，方向仍由你定 | OwlGate |
+| 只想给一次改动找个第二意见 | 用审查类插件更轻。OwlGate 多问一句：这个改动该不该归这个项目。 |
+| 每个功能先写一份规格说明 | Spec Kit、OpenSpec 这类规格驱动的工具 |
+| 让循环去优化一个可量化的指标 | 目标驱动的循环工具。OwlGate 对照的是写下来的定位，不打分。 |
+
+目前 OwlGate 在 Orca 里运行，配合 Claude Code、Codex 或 Antigravity。 [看看现在能用什么](https://github.com/matrix7095/owlgate/blob/main/README.zh-CN.md#现在能用什么)
