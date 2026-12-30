@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type StepVerdict, type WorktreePipelineView } from "../../src/kernel/pipeline/types.js";
+import { LOCAL_HOST, toHostKey } from "../../src/apps/plugin/host-key.js";
+import { PolicyTests } from "../../src/apps/plugin/policy/tests.js";
 import type { PolicyTestView } from "../../src/apps/plugin/views/policy.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, type MountedPanel, type VNode } from "./helpers/panel-harness.js";
@@ -40,6 +42,85 @@ describe("a worktree without reviews", () => {
     try {
       expect(nodes(h, "Text", (n) => collectText(n) === expected)).toHaveLength(1);
       expect(nodes(h, "Button", (n) => collectText(n) === "查看策略 ›")).toHaveLength(1);
+    } finally { h.dispose(); }
+  });
+
+  const review = { ok: true, action: "review", agent: "codex", model: "new" };
+  const expectedReview = "现在送审会由 Codex · new 审查";
+  async function openPreviews(name = "timeline_worktree_empty") {
+    const probes: Array<PromiseWithResolvers<PolicyTestView> & { path: string }> = [];
+    const tests = new PolicyTests(Date.now, (_, path) => {
+      const probe = Promise.withResolvers<PolicyTestView>();
+      probes.push({ path, ...probe });
+      return probe.promise;
+    });
+    const workspace = (path: string) => ({ hostId: LOCAL_HOST, workspaceId: path, repoRoot: "/repo", worktreePath: path });
+    const h = await show(name, { requests: {
+      "v1.workspaceHost": workspace("/repo/A"),
+      "v1.snapshot": ({ hostId, force }: { hostId: string; force?: boolean }) => {
+        if (force) tests.forget(toHostKey(hostId));
+        return snapOf(name);
+      },
+      "v1.policyTest": ({ hostId, repoRoot, force = false }: { hostId: string; repoRoot: string; force?: boolean }) =>
+        tests.run(toHostKey(hostId), repoRoot, force),
+    } });
+    const select = async (path: string) => { h.emitEvent("v1.workspaceHost.changed", workspace(path)); await h.flush(); };
+    const refresh = async () => { h.press(nodes(h, "IconButton", n => n.props["icon"] === "refresh")[0]!); await h.flush(); };
+    return { h, probes, tests, select, refresh };
+  }
+
+  it.each([
+    ["skip", "timeline_worktree_empty", expectedReview],
+    ["reject", "timeline_worktree_empty", expectedReview],
+    ["unsuccessful", "timeline_worktree_empty_en", "A review now would run on Codex · new"],
+  ])("keeps the refreshed A preview after late B and obsolete A (%s)", async (outcome, name, expected) => {
+    const { h, probes, tests, select, refresh } = await openPreviews(name);
+    try {
+      await select("/repo/B");
+      await refresh();
+      await select("/repo/A");
+      expect(probes.map(p => p.path)).toEqual(["/repo/A", "/repo/B", "/repo/A"]);
+      probes[2]!.resolve(review); await h.flush();
+      expect(textOf(h)).toContain(expected);
+      probes[1]!.resolve({ ok: true, action: "human" }); await h.flush();
+      expect(textOf(h)).toContain(expected);
+      if (outcome === "reject") probes[0]!.reject(new Error("obsolete preview"));
+      else probes[0]!.resolve(outcome === "skip" ? { ok: true, action: "skip" } : { ok: false });
+      await h.flush();
+      const cached = tests.run(LOCAL_HOST, "/repo/A", false);
+      await h.flush();
+      expect(probes).toHaveLength(3);
+      expect(await cached).toEqual(review);
+      expect(textOf(h)).toContain(expected);
+    } finally { h.dispose(); }
+  });
+
+  it("shares the pending A probe when returning from B without a refresh", async () => {
+    const { h, probes, select } = await openPreviews();
+    try {
+      await select("/repo/B");
+      await select("/repo/A");
+      expect(h.requestsSent.filter(r => r.method === "v1.policyTest")).toHaveLength(3);
+      expect(probes.map(p => p.path)).toEqual(["/repo/A", "/repo/B"]);
+      probes[0]!.resolve(review); await h.flush();
+      probes[1]!.resolve({ ok: true, action: "skip" }); await h.flush();
+      expect(textOf(h)).toContain(expectedReview);
+    } finally { h.dispose(); }
+  });
+
+  it("retries a rejected current preview and refreshes an unsuccessful reply", async () => {
+    const { h, probes, select, refresh } = await openPreviews();
+    try {
+      probes[0]!.reject(new Error("current preview")); await h.flush();
+      expect(textOf(h)).not.toContain("现在送审");
+      await select("/repo/A");
+      probes[1]!.resolve({ ok: false }); await h.flush();
+      expect(textOf(h)).not.toContain("现在送审");
+      await select("/repo/A");
+      expect(probes).toHaveLength(2);
+      await refresh();
+      probes[2]!.resolve(review); await h.flush();
+      expect(textOf(h)).toContain(expectedReview);
     } finally { h.dispose(); }
   });
 
