@@ -8579,6 +8579,7 @@ function countLines(bytes) {
   for (let byte of bytes) byte === 10 && (newlines += 1);
   return bytes.at(-1) === 10 ? newlines : newlines + 1;
 }
+var EMPTY_TREE_ARGS = ["hash-object", "-t", "tree", "--stdin"];
 function sumNumstat(numstat) {
   let stats = /* @__PURE__ */ new Map();
   for (let file of parseNumstatZ(numstat)) {
@@ -13871,7 +13872,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.11", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.12", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14647,12 +14648,12 @@ async function readWorktreeChange(repoRoot, { requireKnownBase = !1, ...limits }
   return status ? readLocalEdits(repoRoot, git2, status, limits) : readBranch(git2, requireKnownBase);
 }
 async function readLocalEdits(repoRoot, git2, status, { maxUntrackedFiles = 1 / 0, maxUntrackedBytes = 1 / 0 }) {
-  let hasHead = await succeeds(git2("rev-parse", "--verify", "--quiet", "HEAD")), stats = sumNumstat(await git2("diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached")), added = parseStatusUntrackedZ(status).filter((path) => !stats.has(path));
+  let head = (await git2("rev-parse", "--revs-only", "HEAD")).trim(), base = head || (await git2(...EMPTY_TREE_ARGS)).trim(), stats = sumNumstat(await git2("diff", "-z", "--numstat", base, "--")), added = parseStatusUntrackedZ(status).filter((path) => !stats.has(path));
   for (let start = 0; start < added.length; start += READS_AT_ONCE) {
     let batch = added.slice(start, start + READS_AT_ONCE), counts = await Promise.all(batch.map((path, i) => start + i < maxUntrackedFiles ? countLinesOf(join17(repoRoot, path), maxUntrackedBytes) : 0));
     batch.forEach((path, i) => stats.set(path, { path, added: counts[i], deleted: 0 }));
   }
-  return { files: [...stats.values()], baseRef: hasHead ? "HEAD" : null, target: "WORKING" };
+  return { files: [...stats.values()], baseRef: head ? "HEAD" : null, target: "WORKING" };
 }
 async function countLinesOf(path, maxBytes) {
   try {
@@ -16686,8 +16687,8 @@ var DIFF_LIMITS = { timeoutMs: 5e3, maxUntrackedFiles: 64, maxUntrackedBytes: 10
 async function readWorktreeDiff(worktreePath) {
   if (!worktreePath || !existsSync21(join25(worktreePath, ".git"))) return null;
   try {
-    let { files, target } = await readWorktreeChange(worktreePath, DIFF_LIMITS);
-    return target && sumChanges(worktreePath, files.length === 0 ? "clean" : target === "WORKING" ? "working" : "branch", files);
+    let { files, target, baseRef } = await readWorktreeChange(worktreePath, DIFF_LIMITS), clean = baseRef !== null && files.length === 0;
+    return target && sumChanges(worktreePath, clean ? "clean" : target === "WORKING" ? "working" : "branch", files);
   } catch {
     return null;
   }
