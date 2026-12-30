@@ -19,7 +19,7 @@ export function sampleQuestion(ownerScenario, en) {
       {
         id: "convert", reversible: true,
         label: text("只做格式转换", "Keep to format conversion"),
-        tradeoffs: text("换 Rust、加新格式照常做。字段提取留给别的工具。", "The Rust rewrite and new formats go ahead. Extraction stays elsewhere."),
+        tradeoffs: text("换 Rust、加新格式照常做。字段提取留给别的工具。", "Rewrites and new formats still go ahead."),
       },
       {
         id: "extract", reversible: true,

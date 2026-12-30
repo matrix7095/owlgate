@@ -27,7 +27,7 @@ Test the first screen: can a developer say what OwlGate does, what they do and w
 
 | Audience | First question | Show first | Where to go next |
 | --- | --- | --- | --- |
-| Owner evaluating OwlGate | What do I still have to do? | Choosing to offer delivery every day is a different decision from delivering two bowls once. | [Install the plugin](../../README.md#quick-start) |
+| Owner evaluating OwlGate | What do I still have to do? | Rearranging the kitchen keeps the shop what it is. Offering delivery makes it a different business. | [Install the plugin](../../README.md#quick-start) |
 | Developer who doubts the review | What could the reviewer catch? | A link for a failed build opens the wrong log after a retry. Show how to reproduce it and check the fix. | [Code review](../guide/usage.md#independent-code-review) |
 | Author planning a change | What could fail before I write the code? | A reply from a previous host can arrive after switching. Ask for a test of that case. | [Plan example](../../skills/owlgate/examples/plan.md) |
 | Coding agent | What can I do now, and when do I stop? | The task, the one procedure for it, what each answer means and what only the owner decides | [Start here](../guide/agent-workflow.md#start-here) |
