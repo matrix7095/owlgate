@@ -225,7 +225,7 @@ export class SnapshotReader {
       ...(request.previewId !== undefined && request.repoRoot ? { onPreview: (preview: V1PanelSnapshot) => this.preview(task, request.previewId!, preview) } : {}),
     });
     const isNow = isNewest() && !this.isOver(task), { shown, isFailed, isReachable } = this.judge(task, raw, isNow);
-    const snap = isNow ? board.commit(shown) : board.describe(shown);
+    const snap = isNow ? board.commitPairedStatus(shown) : board.describe(shown);
     log.add({
       level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId, durationMs: now() - task.startedAt,
       detail: `seq=${seq} source=live ${timing} statusMs=${now() - task.readyAt} pipelines=${snap.pipelines.length} stale=${isFailed} ${snap.hostError ?? ""}`,

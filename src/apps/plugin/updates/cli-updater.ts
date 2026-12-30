@@ -8,7 +8,7 @@ import type { V1PanelSnapshot } from "../views/snapshot.js";
 import type { DiagnosticsLog } from "../worker/diagnostics-log.js";
 import type { HostClients } from "../worker/host-clients.js";
 import type { WorkerSession } from "../worker/session.js";
-import { isCliOutdated, type UpdateState } from "./state.js";
+import type { UpdateState } from "./state.js";
 
 /** The panel stops waiting for an answer soon after this. */
 const REPLY_MS = 85_000, MAX_HOSTS_AT_START = 8;
@@ -21,44 +21,50 @@ export class CliUpdater {
   constructor(private readonly parts: Parts) {}
 
   install(hostId: string, options: Install = {}): Promise<V1ActionResult> {
-    this.parts.updates.succeed(hostId);
-    this.parts.updates.setDeferred(hostId, false);
     return this.runOnce(hostId, options, false);
   }
   private runOnce(hostId: string, options: Install, isAuto: boolean): Promise<V1ActionResult> {
     const { updates, board } = this.parts, running = this.running.get(hostId);
     if (running) return running;
+    if (!isAuto) updates.succeed(hostId);
     updates.setDeferred(hostId, false);
     updates.setInstalling(hostId, true);
     if (isAuto) board.repost(hostId);
     const task = this.run(hostId, options, isAuto).finally(() => {
       this.running.delete(hostId);
-      updates.setInstalling(hostId, false);
-      if (isAuto) board.repost(hostId);
+      if (updates.isInstalling(hostId)) {
+        updates.setInstalling(hostId, false);
+        if (isAuto) board.repost(hostId);
+      }
     });
     this.running.set(hostId, task);
     return task;
   }
 
   private async run(hostId: string, { repoRoot, locale }: Install, isAuto: boolean): Promise<V1ActionResult> {
-    const { session, updates, clients, reader, board, log, now } = this.parts, startedAt = now(), res = await (await clients.for(hostId, locale)).installCli(), durationMs = now() - startedAt;
+    const { updates, clients, reader, board, log, now } = this.parts, startedAt = now(), res = await (await clients.for(hostId, locale)).installCli(), durationMs = now() - startedAt;
     log.add({ level: res.ok ? "info" : "error", event: isAuto ? "cli.autoUpdate" : "v1.installCli", hostId, durationMs, detail: `v${PLUGIN_VERSION}: ${res.ok ? res.message : res.error}` });
     if (!res.ok) {
       if (isAuto) updates.fail(hostId, res.error);
       return res;
     }
     const { ok, message, isPreserved } = res, read = () => reader.read({ hostId, repoRoot, force: true, skipUpdate: true });
-    if (!isAuto && durationMs >= REPLY_MS) {
+    if (isAuto) {
+      updates.installed(hostId, isPreserved);
+      await read().catch((err: unknown) => {
+        log.add({ level: "warn", event: "cli.autoUpdate", hostId, detail: err instanceof Error ? err.message : String(err) });
+      });
+      const snapshot = board.repost(hostId);
+      return snapshot ? { ok, message, snapshot } : { ok, message };
+    }
+    if (durationMs >= REPLY_MS) {
       void read().then((snap) => board.post(snap)).catch(() => {});
       return { ok, message };
     }
     const snap = await read();
-    // The owner has another CLI on that host, and it is found first. Trying again would not change that.
-    if (isAuto && (isPreserved || isCliOutdated(snap.cliVersion))) updates.fail(hostId, isPreserved ? "SHIM-PRESERVED" : `unmanaged CLI shadowed (v${snap.cliVersion})`, { unmanaged: true });
-    else updates.succeed(hostId);
     updates.setInstalling(hostId, false);
     const snapshot = snap.dataStale ? board.describe(snap) : board.commit(snap);
-    if (!isAuto || session.activeHost === hostId) board.post(snapshot);
+    board.post(snapshot);
     return { ok, message, snapshot };
   }
 

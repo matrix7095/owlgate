@@ -101,7 +101,12 @@ describe("CliUpdater", () => {
     const snap = { hostId: "env:G", repoRoot: null, cliVersion: "0.0.1", cliMissing: false, dataStale: false, pipelines: [] } as unknown as V1PanelSnapshot, results = [{ ok: false, error: "timeout" }, { ok: true, message: "done" }, { ok: false, error: "timeout" }];
     let now = 0;
     const updates = new UpdateState({ get: async () => null, set: async () => {} } as unknown as ConstructorParameters<typeof UpdateState>[0], () => now, false), idle = { repost: () => undefined, post: () => {}, commit: (value: unknown) => value, describe: (value: unknown) => value };
-    const installCli = vi.fn(async () => results[installCli.mock.calls.length - 1]!), parts = { session: { isDisposed: false, locale: "en", activeHost: "local" }, updates, clients: { for: async () => ({ installCli }) }, reader: { read: async () => ({ ...snap, cliVersion: PLUGIN_VERSION }) }, board: idle, log: { add: () => {} }, now: () => now };
+    const read = async () => {
+      const current = { ...snap, cliVersion: PLUGIN_VERSION };
+      updates.observePairedStatus(current);
+      return current;
+    };
+    const installCli = vi.fn(async () => results[installCli.mock.calls.length - 1]!), parts = { session: { isDisposed: false, locale: "en", activeHost: "local" }, updates, clients: { for: async () => ({ installCli }) }, reader: { read }, board: idle, log: { add: () => {} }, now: () => now };
     const updater = new CliUpdater(parts as unknown as ConstructorParameters<typeof CliUpdater>[0]);
     await updates.setEnabled(true);
     for (const count of [1, 2, 3]) {
