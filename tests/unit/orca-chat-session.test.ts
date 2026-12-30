@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -234,7 +234,12 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
     }
   });
 
-  it("reuses chat-mode reviewer across review rounds and forwards disputes from a chat caller", async () => {
+  it.each([
+    { tokens: null, storedId: "rev-sess-1", reuse: true },
+    { tokens: 120_000, storedId: "rev-sess-1", reuse: true },
+    { tokens: 400_000, storedId: "rev-sess-1", reuse: false },
+    { tokens: 400_000, storedId: "different-session", reuse: true },
+  ])("forwards disputes and launches a chat re-review with $tokens tokens for $storedId (reuse=$reuse)", async ({ tokens, storedId, reuse }) => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-chat-review-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-chat-review-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
@@ -306,13 +311,14 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
         },
       };
 
-      const env = { ...process.env, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: undefined, ORCA_PANE_KEY: undefined, ORCA_AGENT_SESSION_ID: "chat-author-1", OWLGATE_GLOBAL_POLICY_PATH: policyPath };
+      const env = { ...process.env, HOME: stateDir, USERPROFILE: stateDir, OWLGATE_ACTIVE: undefined, ORCA_TERMINAL_HANDLE: undefined, ORCA_PANE_KEY: undefined, ORCA_AGENT_SESSION_ID: "chat-author-1", OWLGATE_GLOBAL_POLICY_PATH: policyPath };
       const r1 = await runCli(["review", "--json"], { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca, env });
       expect(r1.exitCode).toBe(1);
       expect(startCalls[0]?.fromTerminal).toBe("orca_session_id:chat-author-1");
 
       const store = new SqliteV1Store(dbPath);
       const caseId = store.findLatestCase({ role: "reviewer", kind: "review" })!.caseId;
+      if (storedId !== "rev-sess-1") store.upsertRound({ ...store.getRound(caseId, 1)!, sessionId: storedId });
       store.close();
 
       const disp = await runCli(["dispute", caseId, "F1", "--reason", "Intentional value", "--json"], { cwd: dir, v1DbPath: dbPath, stateDir, orca: fakeOrca, env });
@@ -320,13 +326,24 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
       expect((disp.output.data as Record<string, unknown>)["forwardedToReviewer"]).toBe(true);
       expect(sentMessages[0]).toEqual({ to: "orca_session_id:chat-reviewer-1", fromTerminal: "orca_session_id:chat-author-1" });
 
+      if (tokens !== null) {
+        const now = new Date(), pad = (n: number) => String(n).padStart(2, "0");
+        const sessions = join(stateDir, ".codex", "sessions", String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()));
+        mkdirSync(sessions, { recursive: true });
+        writeFileSync(join(sessions, "rollout.jsonl"), [
+          JSON.stringify({ timestamp: now.toISOString(), type: "session_meta", payload: { id: "rev-sess-1", cwd: dir } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: tokens } } } }),
+        ].join("\n"));
+      }
       writeFileSync(join(dir, "app.ts"), "export const x = 2;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["commit", "-m", "fix: update x"], { cwd: dir, stdio: "ignore" });
 
       const r2 = await runCli(["review", "--json"], { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca, env });
       expect(r2.exitCode).toBe(0);
-      expect(startCalls[1]?.terminal).toBe("orca_session_id:chat-reviewer-1");
+      expect(r2.output.data).toMatchObject({ caseId, round: 2, reusedSession: reuse });
+      expect(startCalls[1]?.terminal).toBe(reuse ? "orca_session_id:chat-reviewer-1" : undefined);
+      if (!reuse) expect(startCalls[1]).toMatchObject({ worktree: "current", agent: "codex", model: "gpt-6.3-astra" });
       expect(showTerminalCalls).toBe(0);
       expect(closeTerminalCalls).toBe(0);
       expect(renameTerminalCalls).toBe(0);
