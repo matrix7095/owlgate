@@ -1,26 +1,19 @@
 import { statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { applyPolicyPatch, type PolicyWriteResult, promotePolicyKeys, unsetPolicyKeys } from "../../../adapters/fs/policy-writer.js";
-import { applyPolicyOverlayLayer, loadPolicy, type LoadPolicyOptions, type PolicyLoadResult, resolveDefaultPolicyPath, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS, type RubricFieldSources } from "../../../adapters/fs/policy.js";
+import { loadGlobalPolicy, loadPolicy, type LoadPolicyOptions, type PolicyLoadResult, resolveDefaultPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { isSameFsPath, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { compact } from "../../../kernel/compact.js";
-import { DEFAULT_REVIEW_CONFIG } from "../../../kernel/policy.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
-import type { PolicyConflictKind, PolicyFieldSource, PolicySavePatch, PolicySummaryView } from "../views/policy.js";
-import { emptyPolicySummary, parsePolicyObject, type PolicyOrigin, policyObjectToSummaryView, type PolicySource } from "./summary.js";
+import type { PolicyConflictKind, PolicySavePatch, PolicySummaryView } from "../views/policy.js";
+import { emptyPolicySummary, policyObjectToSummaryView } from "./summary.js";
 
 /** Reads and changes the policy files of this machine: the owner's own file (`global`) or the one of a repository. */
 export type PolicyScope = "global" | "repo";
 interface Machine { readonly env?: NodeJS.ProcessEnv | undefined; readonly platform?: NodeJS.Platform | undefined; readonly locale?: SupportedLocale | undefined }
-type Fields = Record<string, unknown>;
-
-/** Stands for "no repository": a folder that nobody has. */
-const NO_REPO = join(tmpdir(), "owlgate-global-only-nonexistent");
 
 /** Without a repository, only the owner's own file and the built-in policy count. */
 export function loadPolicyFor(repoPath: string | null, options: LoadPolicyOptions = {}): PolicyLoadResult {
-  return repoPath ? loadPolicy(rootOrSelf(repoPath), options) : loadPolicy(NO_REPO, { ...options, repoPolicyOverride: null });
+  return repoPath ? loadPolicy(rootOrSelf(repoPath), options) : loadGlobalPolicy(options);
 }
 export function rootOrSelf(path: string): string { try { return resolveRepoRoot(path); } catch { return path; } }
 
@@ -29,7 +22,7 @@ export const summarizeLoadedPolicy = (loaded: PolicyLoadResult, locale?: Support
 } : emptyPolicySummary("error", loaded.path, loaded.error));
 
 export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | null, { env, platform, locale }: Machine = {}): PolicySummaryView {
-  const options = compact({ env, platform }), loaded = scope === "global" ? loadPolicyFor(null, options) : repoPath ? loadPolicyFor(repoPath, options) : loadPolicy(NO_REPO, options);
+  const loaded = loadPolicyFor(scope === "global" ? null : repoPath, compact({ env, platform }));
   return summarizeLoadedPolicy(loaded, locale);
 }
 
@@ -40,25 +33,9 @@ function stampOf(path: string | null): string {
 }
 /** Every snapshot needs it, and it changes seldom. */
 export function loadCachedGlobalScopedPolicy({ locale = DEFAULT_LOCALE }: { readonly locale?: SupportedLocale } = {}): PolicySummaryView {
-  const stamp = [locale, stampOf(resolveGlobalPolicyPath()), stampOf(resolveDefaultPolicyPath(process.cwd()))].join("\0");
+  const stamp = [locale, stampOf(resolveGlobalPolicyPath()), stampOf(resolveDefaultPolicyPath(null))].join("\0");
   if (cachedGlobal?.stamp !== stamp) cachedGlobal = { stamp, policy: loadLocalScopedPolicy("global", null, { locale }) };
   return cachedGlobal.policy;
-}
-
-/** The policy that the layers of another machine make, on top of the policy that is built in here. */
-export function mergeScopedPolicyOverlays(
-  globalOverlay: Fields, repoOverlay: Fields,
-  { globalPath, repoPath, globalExists, repoExists, hashes, locale }: Pick<PolicyOrigin, "locale"> & { readonly globalPath: string; readonly repoPath: string | null; readonly globalExists: boolean; readonly repoExists: boolean; readonly hashes: NonNullable<PolicyOrigin["hashes"]> },
-): PolicySummaryView {
-  const base = loadPolicy(NO_REPO, { ignoreGlobal: true, repoPolicyOverride: null });
-  const merged: Fields = base.ok ? { ...structuredClone(base.policy) } : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
-  const named = ["cross_family.reviewer", "cross_family.oracle", "roles.reviewer", "roles.oracle", "rules", ...REVIEW_SCALAR_KEYS.map((key) => `review.${key}`)];
-  const fieldSources: Record<string, PolicyFieldSource> = Object.fromEntries(named.map((key) => [key, "default"])), repoFile = repoExists ? repoPath : null;
-  const rubricFieldSources: Record<string, RubricFieldSources> = base.ok ? structuredClone(base.rubricFieldSources) : {};
-  if (globalExists) applyPolicyOverlayLayer(merged, fieldSources, globalOverlay, "global", rubricFieldSources);
-  if (repoExists) applyPolicyOverlayLayer(merged, fieldSources, repoOverlay, "repo", rubricFieldSources);
-  const source: PolicySource = repoExists ? "repo" : globalExists ? "global" : "default", path = repoFile ?? (globalExists ? globalPath : base.ok ? base.path : "policy/default.yaml");
-  return parsePolicyObject(merged, source, path, { layers: { global: globalExists ? globalPath : null, repo: repoFile }, fieldSources, rubricFieldSources, hashes, locale }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 
 interface Refused { readonly ok: false; readonly conflict?: boolean; readonly conflictKind?: PolicyConflictKind; readonly error: string }

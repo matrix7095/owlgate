@@ -57,7 +57,7 @@ function describeScopeProblem({ kind, names, issues }: ScopeProblem, filePath: s
   return kind === "timezone" ? `Invalid policy config in ${filePath}: invalid IANA timezone "${names}".` : issues[0]!.message;
 }
 
-function checkOverlay(read: YamlRead, filePath: string, source: "global" | "repo"): OverlayParseResult {
+export function checkOverlay(read: YamlRead, filePath: string, source: "global" | "repo"): OverlayParseResult {
   if (!read.ok) return read;
   const checked = validateOwlGatePolicyOverlay(read.parsed);
   if (!checked.ok) return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: ${formatIssues(checked.issues)}`, checked.issues) };

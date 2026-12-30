@@ -49,11 +49,11 @@ function checkDefault(read: ReturnType<typeof readPolicyYaml>, path: string): De
   return checked.ok ? { ok: true, path, policy: Object.freeze(checked.value) } : failLoad("default", path, `Invalid policy config in ${path}: ${formatIssues(checked.issues)}`, checked.issues);
 }
 
-function loadDefaultPolicy(repoRoot: string, override: PolicyLayerRawOverride | undefined): DefaultPolicy {
+function loadDefaultPolicy(repoRoot: string | null, override: PolicyLayerRawOverride | undefined): DefaultPolicy {
   if (override) return checkDefault(parsePolicyYaml(override.raw, override.path, "default"), override.path);
   const file = resolveDefaultPolicyPath(repoRoot), embedded = file ? null : getEmbeddedDefaultPolicyRaw(), path = file ?? EMBEDDED_DEFAULT_POLICY_PATH;
   if (!file && embedded === null) {
-    return failLoad("default", join(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+    return failLoad("default", repoRoot === null ? path : join(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
   }
   const version = file ? fileVersion(file) : "embedded", cached = DEFAULTS.get(path);
   if (version && cached?.version === version) return { ok: true, path, policy: cached.policy };
@@ -66,10 +66,10 @@ function loadDefaultPolicy(repoRoot: string, override: PolicyLayerRawOverride | 
 }
 
 type Layers = ReturnType<typeof startPolicyLayers>;
+export type GlobalInput = { readonly path: string; readonly parsed: OverlayParseResult };
 type GlobalLayer = { readonly ok: true; readonly path: string; readonly sha256: string; readonly policy: OwlGatePolicy; readonly relaxations: readonly string[] };
 
-function applyGlobalLayer({ merged, fieldSources, rubricFieldSources }: Layers, base: OwlGatePolicy, path: string): GlobalLayer | PolicyLoadError {
-  const parsed = parsePolicyOverlayFile(path, "global");
+function applyGlobalLayer({ merged, fieldSources, rubricFieldSources }: Layers, base: OwlGatePolicy, { path, parsed }: GlobalInput): GlobalLayer | PolicyLoadError {
   if (!parsed.ok) return parsed.err;
   applyPolicyOverlayLayer(merged, fieldSources, parsed.overlay as Record<string, unknown>, "global", rubricFieldSources);
   const checked = validateOwlGatePolicy(merged);
@@ -96,9 +96,9 @@ function checkMerged({ merged }: Layers, source: PolicyLayerSource, path: string
   return failLoad("repo", path, `Repo policy ${path} cannot relax global delegation boundary: ${relaxed}`, [{ path: "/delegation", keyword: "gate_relaxation", message: relaxed }]);
 }
 
-function globalPathFrom({ ignoreGlobal, globalPolicyPath, env, platform }: LoadPolicyOptions): string | null {
+function readGlobalLayer({ ignoreGlobal, globalPolicyPath, env, platform }: LoadPolicyOptions): GlobalInput | null {
   const path = ignoreGlobal ? null : globalPolicyPath !== undefined ? globalPolicyPath : resolveGlobalPolicyPath(env, platform);
-  return path && existsSync(path) ? path : null;
+  return path && existsSync(path) ? { path, parsed: parsePolicyOverlayFile(path, "global") } : null;
 }
 
 type RepoLayer = NonNullable<ReturnType<typeof findRepoLayer>>;
@@ -123,13 +123,29 @@ function applyRepoLayer({ merged, fieldSources, rubricFieldSources }: Layers, { 
   return parsed;
 }
 
-/** Merges the built-in policy, the user's own and the repository's, in this order. Each layer is checked before the next one. */
-export function loadPolicy(repoRoot: string, options: LoadPolicyOptions = {}): PolicyLoadResult {
+export const loadPolicy = (repoRoot: string, options: LoadPolicyOptions = {}): PolicyLoadResult => loadLayers(repoRoot, options);
+export const loadGlobalPolicy = (options: LoadPolicyOptions = {}): PolicyLoadResult => loadLayers(null, options);
+
+/** Use the inspected overlay and hash together. The path may belong to another host. */
+export const evaluateGlobalLayer = (input: GlobalInput | null): PolicyLoadResult => loadLayers(null, {}, input);
+
+/** Reapplying a global layer to its own effective policy must preserve the values and their origins. */
+export function reapplyGlobalLayer(input: GlobalInput | null, policy: unknown): Layers | null {
+  const base = validateOwlGatePolicy(policy);
+  if (!base.ok) return null;
+  const layers = startPolicyLayers(base.value);
+  if (input && !applyGlobalLayer(layers, base.value, input).ok) return null;
+  return layers;
+}
+
+/** Check each layer before reading the next one. */
+function loadLayers(repoRoot: string | null, options: LoadPolicyOptions, inspected?: GlobalInput | null): PolicyLoadResult {
   const base = loadDefaultPolicy(repoRoot, options.defaultPolicyOverride);
   if (!base.ok) return base;
-  const layers = startPolicyLayers(base.policy), globalPath = globalPathFrom(options), global = globalPath ? applyGlobalLayer(layers, base.policy, globalPath) : null;
+  const layers = startPolicyLayers(base.policy), input = inspected === undefined ? readGlobalLayer(options) : inspected;
+  const global = input && applyGlobalLayer(layers, base.policy, input);
   if (global && !global.ok) return global;
-  const repo = findRepoLayer(repoRoot, options.repoPolicyOverride), own = repo && applyRepoLayer(layers, repo);
+  const repo = repoRoot === null ? null : findRepoLayer(repoRoot, options.repoPolicyOverride), own = repo && applyRepoLayer(layers, repo);
   if (own && !own.ok) return own;
   const { source, path } = repo ? { source: "repo", path: repo.path } as const : global ? { source: "global", path: global.path } as const : { source: "default", path: base.path } as const;
   const below = global?.policy ?? base.policy, checked = checkMerged(layers, source, path, below);

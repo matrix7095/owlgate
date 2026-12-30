@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { loadPolicy, type PolicyLoadResult } from "../../adapters/fs/policy.js";
+import { loadPolicy } from "../../adapters/fs/policy.js";
 import { getSharedTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { inspectCheckoutRoots } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
@@ -8,7 +8,7 @@ import { normalizeWorktreePathKey } from "../../kernel/path-key.js";
 import { buildPipelines } from "../../kernel/pipeline/build.js";
 import { COMPACT_MAX_PIPELINES, compactWorktreePipelines, selectCompactPipelines } from "../../kernel/pipeline/compact.js";
 import type { PipelineCaseInput } from "../../kernel/pipeline/types.js";
-import { readPolicyLayer, resolvePolicyPath } from "../config.js";
+import { describePolicy, readPolicyLayer, resolvePolicyPath } from "../config.js";
 import { delegationScope } from "../delegation/scope.js";
 import { readForwardedDelegation, syncAndResolveDelegationSync } from "../delegation/state.js";
 import type { RuntimeContext } from "../runtime.js";
@@ -83,16 +83,8 @@ function ownReports<T extends { readonly repo: string; readonly worktreePath: st
   return reports.filter((r) => matchesReportProjectScope(r, scope, { resolveEffectivePrimary, pathExists: existsSync }));
 }
 
-function describePolicy(loaded: PolicyLoadResult): Record<string, unknown> {
-  if (!loaded.ok) return { ok: false, source: loaded.source, path: loaded.path, error: loaded.error };
-  const { source, path, layers, fieldSources, rubricFieldSources, hashes, warnings, policy } = loaded;
-  return { ok: true, source, path, layers, fieldSources, rubricFieldSources, hashes, ...(warnings.length > 0 ? { warnings } : {}), policy };
-}
-
 /** The owner's own layer, which the panel can edit. */
 function describeGlobalLayer(repoRoot: string | null, { env }: RuntimeContext): Record<string, unknown> | null {
-  const path = resolvePolicyPath(null, env), about = { scope: "global", path };
-  if (!path) return null;
-  const read = readPolicyLayer(path, "global", repoRoot, env);
-  return "error" in read ? { ok: false, ...about, exists: true, hashes: read.hashes, error: read.error } : { ok: true, ...about, ...read };
+  const path = resolvePolicyPath(null, env);
+  return path ? readPolicyLayer(path, "global", repoRoot, env) : null;
 }
