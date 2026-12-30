@@ -1,7 +1,7 @@
 import { encodeRoundResult, INTERRUPTED_SUFFIX } from "../../kernel/round-outcome.js";
 import type { CaseFilter, CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, DelegationReviewStatus, FindingRecord, FindingStatus, RoundRecord, StorePort } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../fs/path.js";
-import { type CaseHistory, findByCommit, listCases, readReviewerCasesHistory, readStatusWindow, runningSlots } from "./case-queries.js";
+import { type CaseHistory, type HistoryFilter, findByCommit, listCases, readReviewerCasesHistory, readStatusWindow, runningSlots } from "./case-queries.js";
 import { activeLease, type DecisionSettled, type DecisionSettlement, revokeLeases, settleDecision } from "./delegation-ledger.js";
 import { defaultV1DbPath } from "./paths.js";
 import * as reports from "./report-queries.js";
@@ -103,8 +103,8 @@ export class SqliteV1Store implements StorePort {
   }
   listCases(filter: CaseFilter = {}): readonly CaseRecord[] { return listCases(this.sql, filter); }
   findLatestCase(filter: CaseFilter): CaseRecord | null { return this.listCases({ ...filter, limit: 1 })[0] ?? null; }
-  readStatusHistory(repo?: string | null): readonly CaseHistory[] { return this.readStatusWindow(repo, 100).entries; }
-  readStatusWindow(repo: string | null | undefined, limit: number | "all"): { readonly entries: readonly CaseHistory[]; readonly hasMore: boolean } {
+  readStatusHistory(repo?: HistoryFilter): readonly CaseHistory[] { return this.readStatusWindow(repo, 100).entries; }
+  readStatusWindow(repo: HistoryFilter, limit: number | "all"): { readonly entries: readonly CaseHistory[]; readonly hasMore: boolean } {
     const now = Date.now();
     return readStatusWindow(this.sql, repo, limit, (c) => {
       const unconfirmedSince = this.owners.unconfirmedSince(c, now);
@@ -113,7 +113,7 @@ export class SqliteV1Store implements StorePort {
   }
   readReviewerCasesHistory(filter: { readonly sinceIso: string; readonly repo?: string | null; readonly limit?: number }): readonly CaseHistory[] { return readReviewerCasesHistory(this.sql, filter); }
 
-  findByCommit(ref: string, repo?: string): CaseWithRound | "ambiguous" | null {
+  findByCommit(ref: string, repo?: HistoryFilter): CaseWithRound | "ambiguous" | null {
     const found = findByCommit(this.sql, ref, repo), caseRecord = found && found !== "ambiguous" ? this.getCase(found.caseId) : null;
     if (!found || found === "ambiguous") return found;
     return caseRecord && { caseRecord, round: found.round === null ? null : this.getRound(found.caseId, found.round) };

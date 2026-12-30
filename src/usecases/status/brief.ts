@@ -7,6 +7,7 @@ import type { PipelineStepView, StepVerdict, WorktreePipelineView } from "../../
 import { formatRiskMatchesInline } from "../../kernel/risk.js";
 import { whyCommand } from "../desk.js";
 import type { RuntimeContext } from "../runtime.js";
+import { historyScope } from "./history.js";
 import { readLedger } from "./ledger.js";
 import { locateProject, type LocatedProject } from "./locate.js";
 
@@ -21,7 +22,8 @@ export interface BriefStatus {
 export function readBriefStatus({ dir, includeAll, onlyAttention, limit }: BriefQuery, ctx: RuntimeContext, nowMs = Date.now()): BriefStatus | null {
   const project = tryLocate(resolve(ctx.cwd, dir ?? ".")), current = normalizeWorktreePathKey(project?.repoRoot), repo = includeAll ? null : project?.repo ?? null;
   if (!project && (dir !== undefined || !includeAll)) return null;
-  const { entries, hasMore } = readLedger(ctx, (store) => store.readStatusWindow(repo, limit)), all = buildPipelines(entries.map(({ c, rounds, findings }) => ({ caseRecord: c, rounds, findings })), nowMs), waiting = all.filter(needsAttention);
+  const scope = project && !includeAll ? historyScope(project) : null;
+  const { entries, hasMore } = readLedger(ctx, (store) => store.readStatusWindow(scope, limit)), all = buildPipelines(entries.map(({ c, rounds, findings }) => ({ caseRecord: c, rounds, findings })), nowMs), waiting = all.filter(needsAttention);
   return { repo, casesRead: entries.length, hasMore, totalWorktrees: all.length, attentionCount: waiting.length, worktrees: (onlyAttention ? waiting : all).map((p) => describeWorktree(p, current)) };
 }
 
