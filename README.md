@@ -106,7 +106,7 @@ owlgate guidance install
 For a specific release, replace the npm install line with the following command.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.13.tar.gz
 ```
 
 [Avoid duplicate reminders](./docs/guide/usage.md#avoid-duplicate-reminders) · [Upgrade a paired host](./docs/guide/usage.md#upgrade-the-paired-cli)

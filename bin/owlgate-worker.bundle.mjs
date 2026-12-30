@@ -8525,7 +8525,7 @@ function localBranchExists(repoRoot, branch) {
   let ref = `refs/heads/${branch}`, { state } = lookupRef(repoRoot, ref);
   return state === "unknown" ? tryRunGit(repoRoot, ["show-ref", "--verify", "--quiet", ref]) !== null : state === "found";
 }
-var hasCommit = (repoRoot, sha) => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null, isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null, tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]), LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/", MAIN_NAMES = ["main", "master"], DEFAULT_BRANCH_REFS = [`${ORIGIN}HEAD`, ...[LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.map((name) => root + name))];
+var hasCommit = (repoRoot, sha) => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null, isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null, tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]), LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/", MAIN_NAMES = ["main", "master"], branchRefNames = (branch) => [LOCAL + branch, ORIGIN + branch], DEFAULT_BRANCH_REFS = [`${ORIGIN}HEAD`, ...[LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.map((name) => root + name))];
 function detectDefaultBranch(refs) {
   let head = refs.get(`${ORIGIN}HEAD`);
   return head?.startsWith(ORIGIN) && head.length > ORIGIN.length ? head.slice(ORIGIN.length) : [LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.filter((name) => refs.has(root + name)))[0] ?? null;
@@ -8555,7 +8555,7 @@ function pickTarget(repoRoot, branch, refs) {
   let local = refs?.get(LOCAL + branch)?.sha, remote = refs?.get(ORIGIN + branch)?.sha;
   return remote ? local ? pickAhead(repoRoot, local, remote, branch, `origin/${branch}`) : `origin/${branch}` : branch;
 }
-var resolveDefaultTargetRef = (repoRoot, targetRef) => targetRef.includes("/") ? targetRef : pickTarget(repoRoot, targetRef, readRefs(repoRoot, [LOCAL + targetRef, ORIGIN + targetRef]));
+var resolveDefaultTargetRef = (repoRoot, targetRef) => targetRef.includes("/") ? targetRef : pickTarget(repoRoot, targetRef, readRefs(repoRoot, branchRefNames(targetRef)));
 function isSameOnRemote(repoRoot, branch) {
   let dirs = fastGitDirs(repoRoot), local = dirs && lookupRefIn(dirs, LOCAL + branch), remote = dirs && lookupRefIn(dirs, ORIGIN + branch);
   return !dirs || local?.state !== "found" || remote?.state !== "found" || local.sha !== remote.sha ? !1 : !existsSync6(join7(dirs.gitDir, branch)) && !existsSync6(join7(dirs.commonDir, branch)) && lookupRefIn(dirs, `refs/tags/${branch}`).state === "absent";
@@ -13872,7 +13872,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.12", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.13", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14637,7 +14637,7 @@ import { join as join25 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { readFile, stat } from "node:fs/promises";
 import { join as join17 } from "node:path";
-var TIMEOUT_MS3 = 15e3, READS_AT_ONCE = 8, LOCAL2 = "refs/heads/", ORIGIN2 = "refs/remotes/origin/", UNKNOWN2 = { files: [], baseRef: null, target: null }, gitIn = (cwd, timeoutMs = TIMEOUT_MS3) => async (...args) => {
+var TIMEOUT_MS3 = 15e3, READS_AT_ONCE = 8, UNKNOWN2 = { files: [], baseRef: null, target: null }, gitIn = (cwd, timeoutMs = TIMEOUT_MS3) => async (...args) => {
   let { exitCode, stdout, stderr, startError } = await runAsync("git", ["--no-optional-locks", ...args], { cwd, timeoutMs });
   if (exitCode !== 0) throw new Error(startError ?? `Command failed: git --no-optional-locks ${args.join(" ")}
 ${stderr}`);
@@ -14664,14 +14664,14 @@ async function countLinesOf(path, maxBytes) {
   }
 }
 async function readBranch(git2, requireKnownBase) {
-  let refs = await readRefs2(git2, DEFAULT_BRANCH_REFS), detected = detectDefaultBranch(new Map(Array.from(refs, ([name, { target }]) => [name, target])));
+  let refs = await readRefs2(git2, DEFAULT_BRANCH_REFS), detected = detectDefaultBranch(new Map(Array.from(refs, ([name, { target: target2 }]) => [name, target2])));
   if (!detected && requireKnownBase) return UNKNOWN2;
-  let branch = detected ?? ((await git2("rev-parse", "--abbrev-ref", "HEAD").catch(() => "")).trim() || "main"), nearest = branch.includes("/") ? branch : await pickSide(git2, branch, refs), base = (await git2("merge-base", requireKnownBase && nearest === branch ? LOCAL2 + branch : nearest, "HEAD").catch(() => "")).trim();
+  let branch = detected ?? ((await git2("rev-parse", "--abbrev-ref", "HEAD").catch(() => "")).trim() || "main"), nearest = !detected && branch.includes("/") ? branch : await pickSide(git2, branch, refs), target = detected && nearest === branch ? branchRefNames(branch)[0] : nearest, base = (await git2("merge-base", target, "HEAD").catch(() => "")).trim();
   return base ? { files: parseNumstatZ(await git2("diff", "-z", "--numstat", base, "HEAD")), baseRef: base, target: "HEAD" } : UNKNOWN2;
 }
 var readRefs2 = async (git2, names) => parseRefs(await git2("for-each-ref", REFS_FORMAT, ...names).catch(() => ""));
 async function pickSide(git2, branch, known2) {
-  let names = [LOCAL2 + branch, ORIGIN2 + branch], refs = names.some((name) => known2.get(name)?.sha) ? known2 : await readRefs2(git2, names), [local, remote] = names.map((name) => refs.get(name)?.sha);
+  let names = branchRefNames(branch), refs = names.some((name) => known2.get(name)?.sha) ? known2 : await readRefs2(git2, names), [local, remote] = names.map((name) => refs.get(name)?.sha);
   if (!remote) return branch;
   let contains = (older, newer) => succeeds(git2("merge-base", "--is-ancestor", older, newer));
   return local && local !== remote && !await contains(local, remote) && await contains(remote, local) ? branch : names[1];
@@ -16687,8 +16687,8 @@ var DIFF_LIMITS = { timeoutMs: 5e3, maxUntrackedFiles: 64, maxUntrackedBytes: 10
 async function readWorktreeDiff(worktreePath) {
   if (!worktreePath || !existsSync21(join25(worktreePath, ".git"))) return null;
   try {
-    let { files, target, baseRef } = await readWorktreeChange(worktreePath, DIFF_LIMITS), clean = baseRef !== null && files.length === 0;
-    return target && sumChanges(worktreePath, clean ? "clean" : target === "WORKING" ? "working" : "branch", files);
+    let { files, target } = await readWorktreeChange(worktreePath, DIFF_LIMITS);
+    return target && sumChanges(worktreePath, target === "WORKING" ? "working" : files.length > 0 ? "branch" : "clean", files);
   } catch {
     return null;
   }
