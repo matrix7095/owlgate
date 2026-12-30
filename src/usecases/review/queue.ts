@@ -1,3 +1,4 @@
+import { getSharedTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { isWorktreeTampered } from "../../adapters/git/index.js";
 import { decide, type PolicyDecision } from "../../kernel/policy.js";
 import { DEFAULT_WORKER_LIVENESS_MARGIN_MS, stepReviewLoop, type ReviewLoopConfig, type ReviewLoopStep, type ReviewState } from "../../kernel/review-loop.js";
@@ -6,7 +7,7 @@ import { resolveAuthor } from "../author.js";
 import { discoverPolicyModels } from "../models.js";
 import { countDecidedArbitrations, makeCaseRecord } from "../records.js";
 import { closeCaseTerminals } from "../worker/release.js";
-import { isWorkerHandleAlive } from "../worker/terminal.js";
+import { inspectWorkerTerminal } from "../worker/terminal.js";
 import { ReviewTiming } from "../worker/timing.js";
 import { policyInput, type ReviewBasis, type ReviewDesk, type ReviewRequest } from "./basis.js";
 import { priorBlocks, type BlockSequence } from "./continuity.js";
@@ -39,13 +40,13 @@ export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: Ca
   if (choice.action !== "review") return refuseReview("NO_AVAILABLE_MODEL", choice.reason, 4, { role: choice.action === "no_model" ? choice.role : "reviewer" });
   if (choice.pick.catalogNote) desk.progress(choice.pick.catalogNote);
   const priorFindings = rework ? store.listFindings(rework.caseId) : [], loop = { arbitrateAfter: config.arbitrate_after, maxRounds: config.max_rounds, rotateAfterRounds: config.rotate_after_rounds, rotateAfterTokens: config.rotate_after_tokens };
-  const deadlineMs = Date.now() + Math.round(basis.timeoutMinutes * 60_000), timing = new ReviewTiming(), { lastRound, isReviewerAlive } = pool;
+  const deadlineMs = Date.now() + Math.round(basis.timeoutMinutes * 60_000), timing = new ReviewTiming(), { lastRound, session } = pool;
   timing.enter("queue");
   let full: Slot | null = null, toldAt = 0;
   for (;;) {
     const { agent, model } = choice.pick;
     if (full && Date.now() >= deadlineMs) return refuseReview("REVIEW_TIMEOUT", `Timed out waiting for ${agent} concurrency slot (${full.activeCount}/${full.limit} active across worktrees).`, 10, { caseId, agent });
-    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }), step = stepReviewLoop(state, { type: "start_round", headSha, reviewerAlive: isReviewerAlive, totalTokens: null, selectedAgent: agent, selectedModel: model }, loop);
+    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }), step = stepReviewLoop(state, { type: "start_round", headSha, ...session, selectedAgent: agent, selectedModel: model }, loop);
     const record = recordOf(desk, basis, caseId, step.nextState.round, plan);
     const slot = store.tryBeginRunningCaseWithSlot(record, { agent, maxConcurrentPerAgent: config.max_concurrent_per_agent, freshCutoffIso: freshSince(basis), deadlineMs, observed });
     if (slot.acquired) {
@@ -77,8 +78,13 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
   const [{ available, unavailableAgents }, { authorAgent, authorFamily }] = await Promise.all([
     discoverPolicyModels(desk, basis.policy.roles), resolveAuthor({ ...ctx, orca }, desk.namedAuthor),
   ]);
-  const lastRound = rework ? store.listRounds(rework.caseId).at(-1) ?? null : null, isReviewerAlive = lastRound?.terminalHandle ? await isWorkerHandleAlive(orca, lastRound.terminalHandle) : false;
-  const reviewState = rework && { round: rework.round, reviewerAlive: isReviewerAlive, totalTokens: null, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null };
+  const lastRound = rework ? store.listRounds(rework.caseId).at(-1) ?? null : null;
+  const worker = lastRound?.terminalHandle ? await inspectWorkerTerminal(orca, lastRound.terminalHandle) : null;
+  const session = {
+    reviewerAlive: worker?.alive ?? false,
+    totalTokens: worker?.alive && rework && lastRound ? retainedTokens(desk, rework.worktreePath, lastRound, worker.sessionId) : null,
+  };
+  const reviewState = rework && { round: rework.round, ...session, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null };
   const choose = async (): Promise<PolicyDecision> => {
     ledger.recoverOrphans();
     const active = store.countActiveRunningAgents(freshSince(basis), caseId), busyAgents = new Set([...active].filter(([, count]) => count >= config.max_concurrent_per_agent).map(([agent]) => agent));
@@ -86,7 +92,20 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
     await ledger.stopOrphans();
     return decision;
   };
-  return { choose, authorFamily, lastRound, isReviewerAlive };
+  return { choose, authorFamily, lastRound, session };
+}
+
+/** The stored ID may come from timing alone. Without a live provider ID, require the round's task or dispatch in the transcript. */
+function retainedTokens({ env }: ReviewDesk, worktreePath: string, round: RoundRecord, liveId: string | null): number | null {
+  const sessionId = liveId?.trim() || null, storedId = round.sessionId?.trim(), expectedId = sessionId || storedId;
+  if (!expectedId || (sessionId && storedId && sessionId !== storedId)) return null;
+  const { agent, startedAt, endedAt, orcaTaskId, orcaDispatchId } = round;
+  const input = { agent, startedAt, endedAt, sessionId, terminalHandle: null, ...(sessionId ? {} : { orcaTaskId, orcaDispatchId }) };
+  try {
+    const transcripts = getSharedTranscriptTokenResolver(env?.["HOME"] || env?.["USERPROFILE"] || undefined, env);
+    const { roundSessionIds, roundTokens } = transcripts.resolveCaseRoundTranscripts(worktreePath, [input], { requireVerifiedMatch: true });
+    return roundSessionIds[0] === expectedId ? roundTokens[0] ?? null : null;
+  } catch { return null; }
 }
 
 function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, sequence, choice: { pick } }: Pick<ReviewClaim, "sequence" | "lastRound" | "priorFindings" | "choice">): ReviewState {

@@ -10,23 +10,32 @@ import type { RoundRecord } from "../../ports/store.js";
 
 const CLOSED_STATES = new Set(["closed", "stopped", "exited", "released"]);
 
-export async function isWorkerHandleAlive(orca: Pick<OrcaPort, "showTerminal" | "listAgents">, handle: string): Promise<boolean> {
+type WorkerHost = Pick<OrcaPort, "showTerminal" | "listAgents">;
+
+async function workerHandle(orca: WorkerHost, handle: string) {
   const sessionId = parseOrcaSessionHandle(handle);
-  if (!sessionId) return ((await orca.showTerminal(handle).catch(() => null))?.status ?? "closed") !== "closed";
+  if (!sessionId) {
+    const terminal = await orca.showTerminal(handle).catch(() => null);
+    return { alive: (terminal?.status ?? "closed") !== "closed", terminal, sessionId: null };
+  }
   const agent = (await orca.listAgents("current").catch(() => [])).find((a) => matchesOrcaSessionAgent(a, sessionId));
-  return agent !== undefined && !CLOSED_STATES.has((agent.state ?? "").trim().toLowerCase());
+  const alive = agent !== undefined && !CLOSED_STATES.has((agent.state ?? "").trim().toLowerCase());
+  return { alive, terminal: null, sessionId: agent?.sessionId ?? null };
 }
 
-export interface WorkerPlace { readonly sessionId: string | null; readonly worktreePath: string | null }
+export async function isWorkerHandleAlive(orca: WorkerHost, handle: string): Promise<boolean> {
+  return (await workerHandle(orca, handle)).alive;
+}
+
+export interface WorkerPlace { readonly alive: boolean; readonly sessionId: string | null; readonly worktreePath: string | null }
 
 export async function inspectWorkerTerminal(orca: OrcaPort, handle: string): Promise<WorkerPlace> {
+  const { alive, terminal, sessionId } = await workerHandle(orca, handle), worktreePath = terminal?.worktreePath?.trim() || null;
+  if (!terminal?.paneKey) return { alive, sessionId, worktreePath };
   try {
-    const orcaSession = parseOrcaSessionHandle(handle);
-    if (orcaSession) return { sessionId: (await orca.listAgents("current")).find((a) => matchesOrcaSessionAgent(a, orcaSession))?.sessionId ?? null, worktreePath: null };
-    const terminal = await orca.showTerminal(handle), worktreePath = terminal?.worktreePath?.trim() || null;
-    if (!terminal?.paneKey) return { sessionId: null, worktreePath };
-    return { sessionId: (await orca.listAgents("current")).find((a) => a.paneKey === terminal.paneKey)?.sessionId ?? null, worktreePath };
-  } catch { return { sessionId: null, worktreePath: null }; }
+    const agent = (await orca.listAgents("current")).find((a) => a.paneKey === terminal.paneKey);
+    return { alive, sessionId: agent?.sessionId ?? null, worktreePath };
+  } catch { return { alive, sessionId: null, worktreePath: null }; }
 }
 
 export const resolveProviderSessionIdForTerminal = async (orca: OrcaPort, handle: string): Promise<string | null> => (await inspectWorkerTerminal(orca, handle)).sessionId;
