@@ -50,7 +50,7 @@ Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](
 
 ## 如何发现下一项改进
 
-我们用 Orca 调度任务，Agent 负责调研和实施。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
+我们用 Orca Bot 派单，由 Agent 调研和实施。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
 
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-zh-mobile.svg">
