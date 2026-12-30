@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { collectRangeChangedFiles, getMergeBase, hasLocalChanges, readDirtyFileStats, resolveDefaultBranchAndTarget } from "../../adapters/git/index.js";
+import { collectRangeChangedFiles, getMergeBase, hasLocalChanges, readDirtyFileStats, resolveWorktreeTarget } from "../../adapters/git/index.js";
 import type { WorktreeDiffSummaryView } from "../../kernel/pipeline/types.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
 
@@ -9,10 +9,9 @@ export function readWorktreeDiff(worktreePath: string): WorktreeDiffSummaryView 
   if (!existsSync(join(worktreePath, ".git"))) return null;
   try {
     if (hasLocalChanges(worktreePath)) return sumChanges(worktreePath, "working", readDirtyFileStats(worktreePath));
-    const { defaultBranch, targetRef, fallback } = resolveDefaultBranchAndTarget(worktreePath);
+    const { targetRef, fallback } = resolveWorktreeTarget(worktreePath);
     if (fallback) return null;
-    // The full name, because a tag can have the same short name as the branch.
-    const base = getMergeBase(worktreePath, targetRef === defaultBranch ? `refs/heads/${defaultBranch}` : `refs/remotes/${targetRef}`), files = collectRangeChangedFiles(worktreePath, base, "HEAD");
+    const base = getMergeBase(worktreePath, targetRef), files = collectRangeChangedFiles(worktreePath, base, "HEAD");
     return sumChanges(worktreePath, files.length > 0 ? "branch" : "clean", files);
   } catch { return null; }
 }

@@ -4,7 +4,7 @@ import { parseNumstatZ, parseRefs, parseStatusZ, type RefRow, REFS_FORMAT } from
 import type { ChangedFileStat } from "../../kernel/policy.js";
 import { runAsync } from "../process.js";
 import { countLines, EMPTY_TREE_ARGS, sumNumstat } from "./dirty.js";
-import { DEFAULT_BRANCH_REFS, detectDefaultBranch } from "./refs.js";
+import { branchRefNames, DEFAULT_BRANCH_REFS, detectDefaultBranch } from "./refs.js";
 
 /**
  * The change in a worktree, read without blocking, for a process that has other work to do meanwhile. It only looks: Git may not refresh
@@ -18,7 +18,7 @@ export interface ChangeLimits {
 export interface WorktreeChange { readonly files: readonly ChangedFileStat[]; /** Null when Git does not know a base. */ readonly baseRef: string | null; readonly target: "WORKING" | "HEAD" | null }
 type Git = (...args: readonly string[]) => Promise<string>;
 
-const TIMEOUT_MS = 15_000, READS_AT_ONCE = 8, LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/";
+const TIMEOUT_MS = 15_000, READS_AT_ONCE = 8;
 const UNKNOWN: WorktreeChange = { files: [], baseRef: null, target: null };
 
 const gitIn = (cwd: string, timeoutMs = TIMEOUT_MS): Git => async (...args) => {
@@ -58,16 +58,17 @@ async function countLinesOf(path: string, maxBytes: number): Promise<number> {
 async function readBranch(git: Git, requireKnownBase: boolean): Promise<WorktreeChange> {
   const refs = await readRefs(git, DEFAULT_BRANCH_REFS), detected = detectDefaultBranch(new Map(Array.from(refs, ([name, { target }]) => [name, target])));
   if (!detected && requireKnownBase) return UNKNOWN;
-  const branch = detected ?? ((await git("rev-parse", "--abbrev-ref", "HEAD").catch(() => "")).trim() || "main"), nearest = branch.includes("/") ? branch : await pickSide(git, branch, refs);
-  // The full name, because a tag can have the same short name as the branch.
-  const base = (await git("merge-base", requireKnownBase && nearest === branch ? LOCAL + branch : nearest, "HEAD").catch(() => "")).trim();
+  const branch = detected ?? ((await git("rev-parse", "--abbrev-ref", "HEAD").catch(() => "")).trim() || "main");
+  const nearest = !detected && branch.includes("/") ? branch : await pickSide(git, branch, refs);
+  const target = detected && nearest === branch ? branchRefNames(branch)[0] : nearest;
+  const base = (await git("merge-base", target, "HEAD").catch(() => "")).trim();
   return base ? { files: parseNumstatZ(await git("diff", "-z", "--numstat", base, "HEAD")), baseRef: base, target: "HEAD" } : UNKNOWN;
 }
 const readRefs = async (git: Git, names: readonly string[]): Promise<ReadonlyMap<string, RefRow>> => parseRefs(await git("for-each-ref", REFS_FORMAT, ...names).catch(() => ""));
 
 /** The local branch only when it holds everything that the remote one has, and more. */
 async function pickSide(git: Git, branch: string, known: ReadonlyMap<string, RefRow>): Promise<string> {
-  const names = [LOCAL + branch, ORIGIN + branch] as const, refs = names.some((name) => known.get(name)?.sha) ? known : await readRefs(git, names), [local, remote] = names.map((name) => refs.get(name)?.sha);
+  const names = branchRefNames(branch), refs = names.some((name) => known.get(name)?.sha) ? known : await readRefs(git, names), [local, remote] = names.map((name) => refs.get(name)?.sha);
   if (!remote) return branch;
   const contains = (older: string, newer: string) => succeeds(git("merge-base", "--is-ancestor", older, newer));
   return local && local !== remote && !(await contains(local, remote)) && await contains(remote, local) ? branch : names[1];

@@ -77,6 +77,7 @@ export const isCommitAncestor = (repoRoot: string, ancestorRef: string, descenda
 export const tryGetCommitMergeBase = (repoRoot: string, commitA: string, commitB: string): string | null => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
 
 const LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/", MAIN_NAMES = ["main", "master"];
+export const branchRefNames = (branch: string) => [LOCAL + branch, ORIGIN + branch] as const;
 export const DEFAULT_BRANCH_REFS: readonly string[] = [`${ORIGIN}HEAD`, ...[LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.map((name) => root + name))];
 
 /** `refs` maps each ref to the ref that it points at. */
@@ -119,7 +120,16 @@ function pickTarget(repoRoot: string, branch: string, refs: ReadonlyMap<string, 
 }
 
 export const resolveDefaultTargetRef = (repoRoot: string, targetRef: string): string =>
-  targetRef.includes("/") ? targetRef : pickTarget(repoRoot, targetRef, readRefs(repoRoot, [LOCAL + targetRef, ORIGIN + targetRef]));
+  targetRef.includes("/") ? targetRef : pickTarget(repoRoot, targetRef, readRefs(repoRoot, branchRefNames(targetRef)));
+
+/** A detected default is a branch name even when it contains a slash. Use the full ref so a tag cannot shadow it. */
+export function resolveWorktreeTarget(cwd: string): { readonly targetRef: string; readonly fallback?: true } {
+  const refs = readRefs(cwd, DEFAULT_BRANCH_REFS), branch = defaultBranchFrom(refs);
+  if (!branch) return { targetRef: resolveDefaultTargetRef(cwd, guessBranch(cwd)), fallback: true };
+  const names = branchRefNames(branch);
+  const target = pickTarget(cwd, branch, MAIN_NAMES.includes(branch) ? refs : readRefs(cwd, names));
+  return { targetRef: target === branch ? names[0] : names[1] };
+}
 
 /** True when the local and the remote branch are the same commit and nothing else has the short name. */
 function isSameOnRemote(repoRoot: string, branch: string): boolean {

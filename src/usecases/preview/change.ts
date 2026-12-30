@@ -1,4 +1,4 @@
-import { collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeChangedFiles, collectRangeSurvivingPaths, getMergeBase, hasLocalChanges, resolveDefaultBranchAndTarget } from "../../adapters/git/index.js";
+import { collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeChangedFiles, collectRangeSurvivingPaths, getMergeBase, hasLocalChanges, resolveWorktreeTarget } from "../../adapters/git/index.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
 
 /** The change that a preview is about: paths that the caller names, local edits, or else the commits since the default branch. */
@@ -18,7 +18,7 @@ export function readPreviewedChange(repoRoot: string, paths?: readonly string[])
 
 function findBase(repoRoot: string): { readonly baseSha: string; readonly isGuess: boolean } | null {
   try {
-    const { targetRef, fallback } = resolveDefaultBranchAndTarget(repoRoot);
+    const { targetRef, fallback } = resolveWorktreeTarget(repoRoot);
     return { baseSha: getMergeBase(repoRoot, targetRef, "HEAD"), isGuess: Boolean(fallback) };
   } catch { return null; }
 }
