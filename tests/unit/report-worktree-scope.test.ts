@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import type { StoredRoundResult } from "../../src/kernel/round-outcome.js";
 import { describeRepo } from "../../src/usecases/repo.js";
 import { cloneGitRepoTemplate, createGitRepoTemplate } from "../helpers/git-template.js";
 import { seedJudgedRound } from "../helpers/judged-round.js";
@@ -40,13 +41,18 @@ function checkouts(layout: typeof layouts[number]) {
   } finally { template.cleanup(); }
 }
 
-function review(path: string, caseId: string, status: "pass" | "block", legacy = false) {
+function review(path: string, caseId: string, status: "pass" | "block", source: "absent" | "recorded" = "absent") {
   const { repo, branch, worktreePath } = describeRepo(path), at = new Date().toISOString();
   store.upsertCase({ caseId, repo, branch, worktreePath, role: "reviewer", kind: "review", status, round: 1,
     baseSha: null, lastReviewedSha: runGit(path, ["rev-parse", "HEAD"]), planPath: null, planHash: null, createdAt: at, updatedAt: at });
   const verdict = status === "block" ? "BLOCK" : "PASS";
   seedJudgedRound(store, path, caseId, { verdict });
-  if (legacy) store.upsertRound({ ...store.getRound(caseId, 1)!, result: JSON.stringify({ verdict }) });
+  if (source === "absent") {
+    // Ordinary review verdicts keep project_scope without project_source.
+    const round = store.getRound(caseId, 1)!;
+    const { project_source: _, ...result }: StoredRoundResult = JSON.parse(round.result!);
+    store.upsertRound({ ...round, result: JSON.stringify(result) });
+  }
 }
 
 async function report(cwd: string, ...flags: string[]) {
@@ -81,15 +87,15 @@ it.each(layouts)("keeps only proven removed paths and rejects replacements and s
   const { first, second, other } = checkouts(layout);
   const gone = join(dir, "gone"), stale = join(dir, "stale", "app"), nested = join(first, "app");
   for (const path of [gone, stale]) runGit(first, ["worktree", "add", "--detach", path]);
-  review(gone, "rev-gone", "block");
-  review(other, "rev-missing", "block", true);
+  review(gone, "rev-gone", "block", "recorded");
+  review(other, "rev-missing", "block");
   renameSync(gone, join(dir, "moved"));
   renameSync(stale, join(dir, "former"));
   renameSync(other, stale);
-  review(stale, "rev-replacement", "block", true);
+  review(stale, "rev-replacement", "block");
   mkdirSync(nested);
-  review(nested, "rev-dir", "block", true);
-  review(second, "rev-legacy", "pass", true);
+  review(nested, "rev-dir", "block");
+  review(second, "rev-legacy", "pass");
   const registered = layout === "conventional";
   for (const remote of [false, true]) {
     if (remote) runGit(first, ["remote", "add", "origin", origin]);
@@ -103,15 +109,15 @@ it.each(layouts)("keeps only proven removed paths and rejects replacements and s
 
 it("rejects conflicting recorded sources when the same path becomes a live sibling", async () => {
   const { first, other } = checkouts("bare");
-  review(other, "rev-old-local", "block");
+  review(other, "rev-old-local", "block", "recorded");
   store.upsertCase({ ...store.getCase("rev-old-local")!, caseId: "plan-old-local", role: "oracle", kind: "plan",
     status: "approve", planPath: join(dir, "old.md"), planHash: "old" });
   seedJudgedRound(store, other, "plan-old-local", { result: "APPROVE" });
   runGit(other, ["remote", "add", "origin", "https://other.invalid/team/app.git"]);
-  review(other, "rev-old-host", "block");
+  review(other, "rev-old-host", "block", "recorded");
   renameSync(other, join(dir, "old"));
   runGit(first, ["worktree", "add", "-b", "new", other]);
-  review(other, "rev-new", "pass");
+  review(other, "rev-new", "pass", "recorded");
   runGit(first, ["remote", "add", "origin", origin]);
   for (const cwd of [first, other]) {
     expect((await report(cwd, "--project")).data).toMatchObject({
