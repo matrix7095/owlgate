@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
-// README and docs-site panel images: the same scenarios as the baselines, drawn at 2x in the dark
-// theme, with the presses that open the view each image shows. `pnpm run panel:update` redraws them.
+// README and docs-site images use the baseline scenarios at 2x with the presses that open each view.
+// The introductory question has its own sample data in both themes. `pnpm run panel:update` redraws them.
 // They are not compared in CI, so a release (which bumps the version they show) never fails the check.
 const view = (out, scenario, press) => ({ out, scenario, acts: press ? [{ press }] : [] });
 const step = (label) => ({ type: "ListItem", text: { re: `^●\\s*${label}` } });
@@ -13,6 +13,10 @@ export const NARROW_VIEWS = [
 ];
 
 export const README_VIEWS = [
+  ...["light", "dark"].flatMap((theme) => ["en", "zh"].map((lang) => ({
+    ...view(`docs/media/decision-${lang}-${theme}.png`, lang === "en" ? "timeline_owner_en" : "timeline_owner"),
+    theme, retryQuestion: true, clipHeight: 362,
+  }))),
   view("docs/media/host.png", "timeline_host_en"),
   view("docs/media/host-zh.png", "timeline_host"),
   view("docs/media/attention.png", "timeline_host_en", { type: "Button", text: { re: "^Not passed" } }),

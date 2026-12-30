@@ -25,7 +25,7 @@ owlgate presence status
 在选项文件里写明共同目标、约束、影响的路径和命令。每个选项都附上证据和撤销方法。下面的命令可能启动 Oracle。请在当前会话中换成自己的文件。
 
 ```sh
-owlgate oracle decide <options-file> --json
+owlgate oracle decide ./options.yaml --json
 ```
 
 只有退出码为 `0`、`data.result` 为 `DECIDE` 且 `data.option_id` 属于提交过的选项时才能继续。记录选择和回滚办法。遇到 `ask_human` 或 `ESCALATE_HUMAN`，暂停相关操作。一次决定不会变成长期授权。

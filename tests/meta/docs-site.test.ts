@@ -32,6 +32,10 @@ describe("GitHub Pages", () => {
     expect(read("agents-zh.html")).toContain('id="read-the-answer"');
     expect(read("start.html")).toContain('id="orca-plugin-panel"');
     expect(read("cli.html")).toContain('id="unified-exit-codes"');
+    for (const rubric of ["api-compatibility", "editor-save"]) {
+      const path = `examples/rubrics/${rubric}.md`;
+      expect(read(path)).toBe(readFileSync(join("skills/owlgate", path), "utf8"));
+    }
     expect(read("llms.txt")).toBe(readFileSync("llms.txt", "utf8"));
   });
 

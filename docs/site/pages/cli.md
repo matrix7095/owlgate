@@ -8,8 +8,8 @@ Look up one command at a time. A plan request or review can start an Orca sessio
 
 ```sh
 owlgate --help
-owlgate <command> --help
-owlgate <command> <subcommand> --help
+owlgate review --help
+owlgate oracle plan --help
 ```
 
 ## Setup, plans and reviews

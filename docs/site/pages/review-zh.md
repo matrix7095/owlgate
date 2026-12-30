@@ -31,3 +31,5 @@ owlgate why HEAD
 <a id="try-a-project-specific-check"></a>
 
 [试用项目专用检查（英文）](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#try-a-project-specific-check)
+
+下载审查清单示例，[检查接口兼容性（英文）](../../../skills/owlgate/examples/rubrics/api-compatibility.md)或[确认编辑内容已保存（英文）](../../../skills/owlgate/examples/rubrics/editor-save.md)。使用前按项目实际情况改写。

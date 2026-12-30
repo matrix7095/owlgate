@@ -76,7 +76,7 @@ export function buildSite(content, out) {
       const [path, anchor] = target.split("#");
       const page = pages.get(path || name);
       if (/^media\/[\w-]+\.png$/.test(path)) assets.set(path, "docs/" + path);
-      if (/^examples\/[\w-]+\.(md|yaml)$/.test(path)) assets.set(path, "skills/owlgate/" + path);
+      if (/^examples\/(?:rubrics\/)?[\w-]+\.(md|yaml)$/.test(path)) assets.set(path, "skills/owlgate/" + path);
       if (!page && !assets.has(path)) throw Error(`Missing ${target} in ${name}`);
       if (anchor && !page?.includes('id="' + decodeURIComponent(anchor) + '"'))
         throw Error(`Missing anchor ${target} in ${name}`);

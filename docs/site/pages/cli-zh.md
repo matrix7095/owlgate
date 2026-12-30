@@ -8,8 +8,8 @@
 
 ```sh
 owlgate --help
-owlgate <command> --help
-owlgate <command> <subcommand> --help
+owlgate review --help
+owlgate oracle plan --help
 ```
 
 ## 接入、方案和审查

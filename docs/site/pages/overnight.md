@@ -25,7 +25,7 @@ Adapt [options.yaml](../../../skills/owlgate/examples/options.yaml) to the decis
 In the options file, give the shared outcome, constraints, affected paths and commands, evidence and a way to roll back each option. This command can start an Oracle session. Use your own file in the active session.
 
 ```sh
-owlgate oracle decide <options-file> --json
+owlgate oracle decide ./options.yaml --json
 ```
 
 Continue only with exit `0`, `data.result` equal to `DECIDE` and a submitted `data.option_id`. Record the choice and its rollback. On `ask_human` or `ESCALATE_HUMAN` keep the action pending. Never turn a one-time decision into a standing permission.

@@ -17,7 +17,7 @@
 在实施改动的工作区，把参数换成自己的方案路径。这条命令会在 Orca 启动方案审核，并记录结果。
 
 ```sh
-owlgate oracle plan <plan-file.md> --json
+owlgate oracle plan ./plan.md --json
 ```
 
 - `APPROVE` 只批准方案。相关提交保留 `data.commitTrailer`。[代码另行审查](./review-zh.md)。

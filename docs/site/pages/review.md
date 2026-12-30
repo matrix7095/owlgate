@@ -31,3 +31,5 @@ The local push hook only sends a reminder. After an authorized push, check the l
 <a id="try-a-project-specific-check"></a>
 
 [Try a project-specific check](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#try-a-project-specific-check)
+
+Download a sample review checklist for [API compatibility](../../../skills/owlgate/examples/rubrics/api-compatibility.md) or [saving an edit](../../../skills/owlgate/examples/rubrics/editor-save.md). Adapt the checks to the project before using them.

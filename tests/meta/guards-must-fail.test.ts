@@ -611,7 +611,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         "```",
       ].join("\n"),
       readmeZh: '[English](./README.md)\n<img src="./docs/media/missing.svg" alt="">',
-      sitePages: { "docs/site/pages/plan-zh.md": "`owlgate review --misspelled`" },
+      sitePages: { "docs/site/pages/plan-zh.md": "`owlgate review --misspelled`\n`owlgate reveiw --json`" },
       getCommandKnownFlags: () => [],
       legacyLinks: { "docs/guide/usage.zh-CN.md": "[Wrong](./README.md)" },
       manifest: {
@@ -637,6 +637,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors).toContain("README.zh-CN.md links to missing artwork: docs/media/missing.svg");
     expect(res.errors).toContain("Missing or untracked demo: docs/media/improve-zh.gif");
     expect(res.errors).toContain("docs/site/pages/plan-zh.md documents unknown flag `--misspelled` for `owlgate review`.");
+    expect(res.errors).toContain("docs/site/pages/plan-zh.md references unknown command `owlgate reveiw`.");
     expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
     expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/improve.gif");
     expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/review.gif");

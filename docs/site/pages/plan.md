@@ -17,7 +17,7 @@ Use [plan.md](../../../skills/owlgate/examples/plan.md) as a starting point. Ada
 In the implementing worktree, replace the file path with your own. This command starts a plan review in Orca and records the result.
 
 ```sh
-owlgate oracle plan <plan-file.md> --json
+owlgate oracle plan ./plan.md --json
 ```
 
 - `APPROVE` covers the plan. Keep `data.commitTrailer` with the relevant commits. [Review the code](./review.md) separately.

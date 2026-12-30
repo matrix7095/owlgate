@@ -233,6 +233,8 @@ export function extractDocumentedCliInvocations(markdown: string): DocumentedCli
       const stripped = rawLine.trim().replace(/^(?:\$|PS(?:[^>]*)?>|>)\s+/, "");
       if (!stripped || stripped.startsWith("#")) continue;
       for (const seg of splitCommandSegments(stripped)) {
+        // Plain-text prompts such as "Use the owlgate skill" are prose. Still check commands in text fences.
+        if (lang === "text" && !/^owlgate\s/.test(seg)) continue;
         const parsed = parseInvocationSegment(seg);
         if (parsed) found.push(parsed);
       }
@@ -301,7 +303,7 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     const flagDocs: Array<readonly [string, string, boolean]> = [
       ["README.md", input.readmeEn, false],
       ...(input.readmeZh !== undefined ? [["README.zh-CN.md", input.readmeZh, false] as const] : []),
-      ...Object.entries(input.sitePages ?? {}).map(([name, text]) => [name, text, false] as const),
+      ...Object.entries(input.sitePages ?? {}).map(([name, text]) => [name, text, true] as const),
       ...(input.usageEn !== undefined ? [["docs/guide/usage.md", input.usageEn, false] as const] : []),
       ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
       ...Object.entries(input.skillTopics ?? {}).map(([name, text]) => [`skills/owlgate/references/${name}`, text, true] as const),
