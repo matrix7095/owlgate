@@ -5,7 +5,7 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 type History = ReturnType<SqliteV1Store["readStatusHistory"]>;
 type HistoryFilter = Parameters<SqliteV1Store["readReviewerCasesHistory"]>[0];
 
-/** A ledger that is read again and again. What it read stays valid until another process writes. */
+/** History lasts until the next write, but worker confirmation can expire between reads. */
 class ReadStore extends SqliteV1Store {
   private readonly generation = randomUUID();
   private dataVersion = -1;
@@ -20,7 +20,23 @@ class ReadStore extends SqliteV1Store {
   }
 
   override readStatusHistory(repo?: string | null): History {
-    return repo ? super.readStatusHistory(repo) : (this.history ??= super.readStatusHistory(repo));
+    if (repo) return super.readStatusHistory(repo);
+    if (!this.history) return (this.history = super.readStatusHistory());
+    const now = Date.now();
+    let updated: History[number][] | undefined;
+    for (const [index, entry] of this.history.entries()) {
+      if (entry.c.status !== "running") continue;
+      const unconfirmedSince = this.unconfirmedSince(entry.c, now);
+      if (unconfirmedSince === entry.c.unconfirmedSince) continue;
+      const { unconfirmedSince: _, ...c } = entry.c;
+      updated ??= this.history.slice();
+      updated[index] = { ...entry, c: unconfirmedSince ? { ...c, unconfirmedSince } : c };
+    }
+    if (!updated) return this.history;
+    // A write during the owner lookups invalidates the snapshot we started with.
+    this.revision();
+    this.history = this.history ? updated : super.readStatusHistory();
+    return this.history;
   }
 
   /** The start of the period moves with the clock. The same rows are right for as long as none of them has dropped out. */
