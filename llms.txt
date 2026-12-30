@@ -3,7 +3,7 @@
 > An open source Orca plugin and CLI that lets coding agents keep improving a project on their own while the owner keeps its direction. OwlGate checks a plan against the project's scope, then asks another agent for independent code review. The owner keeps product direction and new responsibilities. Works with Claude Code, Codex and Antigravity in Orca.
 
 - Use it when a project owner wants coding agents to choose and deliver improvements on their own, with a written project scope that decides which changes need the owner.
-- Skip it when you only need a one-off review of a diff, when the project does not use Orca, or when you need hard enforcement. OwlGate reviews and reminds. It does not block a push or a merge.
+- Skip it when you only need a one-off review of a diff, when the project does not use Orca, or when you want a tool that blocks pushes by itself. The local push check only reminds, apart from stopping an agent's force push to `main` or `master`. To make reviews mandatory, require the `owlgate/review` check on your Git host.
 - Requires Orca 1.4.292 or later, Node.js 24 or later and a coding agent configured in Orca.
 - Install the plugin with `orca plugin install matrix7095/owlgate`. For the CLI alone, run `npm install -g owlgate`, then `owlgate guidance install`. Reviews still run in Orca.
 - Try it without installing: the research-only skill below works with any agent that can read a repository.
