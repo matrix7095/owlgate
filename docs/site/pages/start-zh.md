@@ -64,11 +64,11 @@ owlgate policy test --explain
 
 在「worktree」查看具体问题，在「项目」比较各分支，在「主机」查看哪些事项还需要你决定。[谁来审查改动](./models-zh.md) · [查看报告](./report-zh.md)。
 
-**示例数据。** 这个项目是一个格式转换工具。换成 Rust、加新格式、修 bug 直接做。自动提取 JSON 字段会扩大项目定位，这件事要你决定。
+**示例数据。** fmtconv 只做格式转换。换成 Rust 没问过你。一个从 JSON 里挑字段的小参数会让它变成另一个工具，这件事要你决定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
-  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。要让转换工具自动提取 JSON 字段吗？">
+  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。fmtconv 要不要也从 JSON 里挑字段？">
 </picture>
 
 **只想用 CLI？** 审查仍使用 Orca。在目标主机上安装 CLI 和 Agent 指引。

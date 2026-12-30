@@ -8,6 +8,7 @@
 - Install the plugin with `orca plugin install matrix7095/owlgate`. For the CLI alone, run `npm install -g owlgate`, then `owlgate guidance install`. Reviews still run in Orca.
 - Try it without installing: the research-only skill below works with any agent that can read a repository.
 - MIT license. npm package `owlgate`. Orca plugin `matrix7095/owlgate`. Documentation in English and Simplified Chinese.
+- Direction: a project that improves on its own as agents, community practice and frameworks advance, with the owner involved only when the project's scope would change. Results from long unattended runs are not yet demonstrated.
 
 ## Start here
 

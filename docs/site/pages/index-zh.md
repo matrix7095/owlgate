@@ -26,14 +26,14 @@ orca plugin install matrix7095/owlgate
 
 ## 同样的问题，放到仓库里
 
-有个项目的定位是做一把手术刀式的格式转换工具。Agent 把底层从 Python 换成了 Rust，又加了一种新格式，修了几个转换 bug。改动很大，但它还是那个转换工具。后来 Agent 想让它自动提取 JSON 里的字段。代码没几行，可这已经不是格式转换了。
+fmtconv 是一个只做格式转换的小工具。上周 Agent 把它的底层从 Python 换成了 Rust，改了上千行，没来问你，因为它还是只做转换。这周 Agent 想加一个 `--pick` 参数，从 JSON 里挑字段，只有四十来行，OwlGate 却停下来问你。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
-  <img src="../../media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。要让转换工具自动提取 JSON 字段吗？给出两个选项和推荐，答案交回给 Agent。">
+  <img src="../../media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。fmtconv 要不要也从 JSON 里挑字段？给出两个选项和推荐，答案交回给 Agent。">
 </picture>
 
-**OwlGate 看的是有没有偏离目标，改动大小不要紧。换 Rust、加格式、修 bug，Agent 直接做。字段提取扩大了项目定位，OwlGate 把问题交给你。** 以上为示例数据。
+**改了多少行不要紧。OwlGate 问的是：项目是不是要变成另一个东西了。** 以上为示例数据。
 
 <a id="how-it-works"></a>
 
@@ -60,6 +60,8 @@ Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](
 ## 如何发现下一项改进
 
 这是我们在 OwlGate 自己身上的用法。project-improve 技能、方案审核和代码审查随 OwlGate 提供，定时任务和 Orca Bot 由 Orca 提供，间隔是我们自己的设置。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
+
+我们想要的是：项目能随着 Agent 能力的提升、社区的新实践和新的技术框架自己变好，不用负责人介入。上面把 Python 换成 Rust 就是这样的改动。现在 project-improve 技能会从 SDK 更新和开源项目里找这类机会。长期无人值守的效果，还有待验证。
 
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-zh-mobile.svg">

@@ -32,11 +32,11 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-en-dark.png">
-    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the converter start extracting JSON fields? Two options with a recommendation, and the answer goes back to the agent.">
+    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should fmtconv also pick fields out of JSON? Two options with a recommendation, and the answer goes back to the agent.">
   </picture>
 </p>
 
-Example data. The project is a format converter. A rewrite from Python to Rust, new formats and bug fixes go ahead. Extracting JSON fields would widen what the project is, so OwlGate brings the question to you.
+Example data. fmtconv only converts formats. Last week’s rewrite from Python to Rust went ahead without a question. A 40-line flag that picks fields out of JSON gets one, because it would turn the tool into something else.
 
 ## A new kitchen or a delivery service?
 
@@ -44,7 +44,7 @@ You run a noodle shop. The goal is lunch on the table within ten minutes. To ser
 
 Then someone suggests taking delivery orders. It only means answering a few more calls, but the shop now runs a second business and has to staff deliveries through every lunch rush. That decision is yours.
 
-In a repository, take a format converter. Rewriting its core from Python to Rust is rearranging the kitchen. Extracting JSON fields is opening a delivery service. OwlGate asks whether a change stays on the project’s goal, whatever its size.
+In the repository above, the Rust rewrite is the kitchen and the `--pick` flag is the delivery service.
 
 ## How OwlGate works
 
@@ -61,6 +61,8 @@ You can start a round yourself or step in at any time. For reversible engineerin
 ## How agents find the next improvement
 
 This is how we run OwlGate on itself. The project-improve skill, plan review and code review come with OwlGate. Orca provides the schedule and the Orca bot. The intervals are our own settings. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
+
+What we are after is a project that keeps getting better as agents become more capable and as community practice and frameworks move on, with no owner stepping in. The Rust rewrite above is that kind of change. Today the project-improve skill looks for such opportunities in SDK updates and open source projects. Whether this holds up unattended over months is still to be shown.
 
 <p align="center">
   <picture>

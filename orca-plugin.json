@@ -18,7 +18,7 @@
   "screenshots": [
     {
       "path": "assets/screenshots/scope.png",
-      "alt": "A format converter could start extracting JSON fields. OwlGate asks the owner whether that belongs in the project.",
+      "alt": "A format converter was rewritten in Rust without a question. A small flag that picks JSON fields gets one, because it would change what the tool is.",
       "caption": "Decide whether a new capability belongs in the project’s scope."
     },
     {
