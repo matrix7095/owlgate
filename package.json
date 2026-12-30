@@ -2,7 +2,7 @@
   "name": "owlgate",
   "version": "6.0.12",
   "packageManager": "pnpm@12.29.0",
-  "description": "Plan review and independent code review for autonomous coding agents in Orca. Check project scope before Claude Code, Codex or Antigravity makes a change.",
+  "description": "Let Claude Code, Codex or Antigravity keep improving your project in Orca while you set the direction. OwlGate checks plans against project scope and has a second agent review the code.",
   "keywords": [
     "orca",
     "orca-plugin",
@@ -15,8 +15,9 @@
     "multi-agent",
     "plan-review",
     "code-review",
-    "git-hooks",
-    "pre-push",
+    "autonomous-improvement",
+    "continuous-improvement",
+    "human-in-the-loop",
     "agent-skills",
     "delegation"
   ],

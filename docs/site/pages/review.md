@@ -1,4 +1,4 @@
-<!-- Have another agent review the commit, show how to reproduce a defect and verify the fix on the right revision before pushing. -->
+<!-- Have another agent review the commit, show how to reproduce a defect and verify the fix on the right revision. -->
 
 # Get an independent code review
 

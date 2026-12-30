@@ -13,7 +13,7 @@ English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095
 
 A one-time request can lead to years of maintenance. Even useful changes can gradually steer a project away from its original purpose.
 
-OwlGate is an open source [Orca](https://orca.dev/) plugin for autonomous coding agents. It checks plans against the project’s scope, whether the idea came from you or an agent. A second agent independently reviews the committed code.
+OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source [Orca](https://orca.dev/) plugin. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
 
 Agents choose what to improve within the limits you set. **You decide what the project takes on.**
 
@@ -132,7 +132,7 @@ Start with the [operator skill](./skills/owlgate/SKILL.md). For a new repository
 
 ## What you can use today
 
-- **Available today.** [Plan review](https://matrix7095.github.io/owlgate/plan.html), [independent code review](https://matrix7095.github.io/owlgate/review.html) and time-limited delegation. The local push hook only sends a reminder.
+- **Available today.** Your agent can pick an improvement and take it to a reviewed pull request. It uses [plan review](https://matrix7095.github.io/owlgate/plan.html), [independent code review](https://matrix7095.github.io/owlgate/review.html) and time-limited delegation on the way. The local push hook only sends a reminder.
 - **Our goal.** Make this easy to adopt in any project. Each time your agent returns, it checks whether the last change helped and looks for the next opportunity. The project’s purpose carries across tools.
 - **What to check.** Which step has disappeared for users? Which questions no longer reach you? What will you have to maintain? [Check the result](https://matrix7095.github.io/owlgate/report.html).
 

@@ -1,6 +1,6 @@
 # OwlGate
 
-> An open source Orca plugin and CLI for autonomous coding agents. OwlGate checks a plan against the project's scope, then asks another agent for independent code review. The owner keeps product direction and new responsibilities. Works with Claude Code, Codex and Antigravity in Orca.
+> An open source Orca plugin and CLI that lets coding agents keep improving a project on their own while the owner keeps its direction. OwlGate checks a plan against the project's scope, then asks another agent for independent code review. The owner keeps product direction and new responsibilities. Works with Claude Code, Codex and Antigravity in Orca.
 
 ## Start here
 

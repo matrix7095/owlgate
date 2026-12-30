@@ -117,7 +117,9 @@ Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REV
 
 ![The five answers of a plan review. APPROVE means implement it, REVISE means change the plan first, NO_CHANGE means it is not worth doing, ASK_OWNER needs the owner's decision and CONFIRM means approved and waiting for the owner.](../media/plan-results.png)
 
-## Pre-push code review
+<a id="pre-push-code-review"></a>
+
+## Independent code review
 
 ![Real case from PR #178. Claude approves the plan, Codex blocks a commit that treats --skip false as skip, and the fix passes a second review.](../media/review.gif)
 
@@ -137,9 +139,11 @@ When you push, the push check only reminds. An unreviewed commit still goes out,
 
 [See the verified fix](../media/fix.png) · [Set up required checks](./forges.md)
 
-## Overnight delegation
+<a id="overnight-delegation"></a>
 
-**Keep work moving overnight.** Your agent makes routine choices directly. If two tested helpers both fit and their trade-offs leave a tie, the agent can [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking you. Product direction, missing permissions and high-risk decisions stay with you.
+## Time-limited delegation
+
+**Keep work moving while you are away.** Your agent makes routine choices directly. If two tested helpers both fit and their trade-offs leave a tie, the agent can [ask Oracle](./agent-workflow.md#3-time-limited-delegation-when-a-choice-comes-up) before asking you. Product direction, missing permissions and high-risk decisions stay with you.
 
 ![Example. The owner turns on delegation for eight hours in one repository. When a small choice comes up, Oracle picks the existing function and the agent continues writing tests.](../media/delegation.gif)
 
@@ -438,7 +442,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [Brand and documentation guidelines](../design/identity.md)
 - [Getting Started](./getting-started.md)
 - [Forge Integrations (GitHub / GitLab / Gitea / generic-git)](./forges.md)
-- [Overnight delegation and reports](./overnight-autopilot.md)
+- [Time-limited delegation and reports](./overnight-autopilot.md)
 - [Architecture & Extending Policy](./extending.md)
 - [Protocol, Schemas & Storage](../protocol.md)
 - [ADR-0003: Oracle + Reviewer Policy Layer](../adr/0003-oracle-reviewer-policy-layer.md)

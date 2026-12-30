@@ -10,8 +10,8 @@ The owner sets the direction. An agent finds an improvement, makes it and tests 
 | --- | --- |
 | [Set up a project](./agent-workflow.md#set-up-a-project) that you have never seen | The owner agreed to a scope and the hand-off is written. Without an answer, nothing has changed. |
 | [Improve a project](./agent-workflow.md#improve-a-project): a request, a defect or your own idea | The result is recorded: delivered, no change, failed, missed or not verified. |
-| Check a [plan](./agent-workflow.md#1-plan-review-before-coding) or a [commit](./agent-workflow.md#2-pre-push-code-review) | You acted on the answer, as listed below. |
-| Break [a tie between reversible options](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) | The answer is `DECIDE`, or the choice waits. |
+| Check a [plan](./agent-workflow.md#1-plan-review-before-coding) or a [commit](./agent-workflow.md#2-independent-code-review) | You acted on the answer, as listed below. |
+| Break [a tie between reversible options](./agent-workflow.md#3-time-limited-delegation-when-a-choice-comes-up) | The answer is `DECIDE`, or the choice waits. |
 | [Preview](./agent-workflow.md#start-with-a-preview) what would happen | You showed the preview. It starts nothing. |
 
 ### Read the answer
@@ -38,7 +38,7 @@ Read `data.result` for a plan, `data.verdict` for a commit and `error.code` for 
 
 Ask about decisive evidence only after checking available local facts. If policy returns only a refusal, explain it without inventing options. A one-time exception covers the object, action and period it names, and nothing after that. No answer means no change. The owner can stop new plan and code reviews at any time with `owlgate pause` and allow them again with `owlgate resume`.
 
-Settle routine choices inside an approved plan using local evidence. If two authorized, reversible engineering options still tie, [ask Oracle](./agent-workflow.md#3-overnight-delegation-when-a-choice-comes-up) before asking the owner, even in plain text. A reminder cannot intercept questions.
+Settle routine choices inside an approved plan using local evidence. If two authorized, reversible engineering options still tie, [ask Oracle](./agent-workflow.md#3-time-limited-delegation-when-a-choice-comes-up) before asking the owner, even in plain text. A reminder cannot intercept questions.
 
 ## Set up a project
 
@@ -210,7 +210,7 @@ The empty Worktree view shows `owlgate review` with a copy button, and says who 
 
 ## 1. Plan review before coding
 
-The sample commands for plan review, code review and overnight delegation use paths of an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. These commands dispatch agents and record results.
+The sample commands below use paths of an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. These commands dispatch agents and record results.
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.
 
@@ -229,7 +229,9 @@ Carry any remaining watchpoints into the implementation. Plan approval does not 
 
 ![Plan detail in Orca. Ignore late replies from the previous host.](../media/plan.png)
 
-## 2. Pre-push code review
+<a id="2-pre-push-code-review"></a>
+
+## 2. Independent code review
 
 The author implements the change, tests it and commits it. Start with a clean worktree. Keep the files and HEAD unchanged during review.
 
@@ -254,7 +256,9 @@ With the example paths, look for `repo/api-compatibility` in the first preview a
 
 Preview reads the working copy. Review reads the trusted base commit. Adding, changing or removing a repository rubric requires human review. After adoption, verify it on a subsequent change.
 
-## 3. Overnight delegation when a choice comes up
+<a id="3-overnight-delegation-when-a-choice-comes-up"></a>
+
+## 3. Time-limited delegation when a choice comes up
 
 A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Start delegation**. Delegation does not start a background coding job. Use `owlgate presence status` for diagnostics. The agent can call `oracle decide` directly when a tie arises. It checks current authority even if presence changed during the turn.
 

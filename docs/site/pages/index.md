@@ -1,4 +1,4 @@
-<!-- OwlGate is an Orca plugin for autonomous coding agents. Plan review checks project scope. Independent code review checks the commit. You decide what the project takes on. -->
+<!-- OwlGate lets coding agents keep improving your project on their own. This Orca plugin checks plans against project scope and has a second agent review the code. You decide what the project takes on. -->
 
 # You set the direction. Agents make the improvements.
 
@@ -6,7 +6,7 @@
 
 A one-time request can lead to years of maintenance. Even useful changes can gradually steer a project away from its original purpose.
 
-OwlGate is an open source Orca plugin for autonomous coding agents. It checks plans against the project’s scope, whether the idea came from you or an agent. A second agent independently reviews the committed code.
+OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source Orca plugin. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
 
 Agents choose what to improve within the limits you set. **You decide what the project takes on.**
 
