@@ -65,9 +65,7 @@ const DIFF_LIMITS = { timeoutMs: 5_000, maxUntrackedFiles: 64, maxUntrackedBytes
 export async function readWorktreeDiff(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
   if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
   try {
-    const { files, target, baseRef } = await readWorktreeChange(worktreePath, DIFF_LIMITS);
-    // Before the first commit a staged addition can be absent from disk but still in the index.
-    const clean = baseRef !== null && files.length === 0;
-    return target && sumChanges(worktreePath, clean ? "clean" : target === "WORKING" ? "working" : "branch", files);
+    const { files, target } = await readWorktreeChange(worktreePath, DIFF_LIMITS);
+    return target && sumChanges(worktreePath, target === "WORKING" ? "working" : files.length > 0 ? "branch" : "clean", files);
   } catch { return null; }
 }
