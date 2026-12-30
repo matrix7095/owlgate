@@ -64,11 +64,11 @@ owlgate policy test --explain
 
 在「worktree」查看具体问题，在「项目」比较各分支，在「主机」查看哪些事项还需要你决定。[谁来审查改动](./models-zh.md) · [查看报告](./report-zh.md)。
 
-**示例数据。** 你只让 Agent 翻译了一篇文档。所有文档都维护两种语言，意味着以后每次改文档都要改两遍，这件事仍然要你决定。
+**示例数据。** 这个项目是一个格式转换工具。加新格式、修 bug 直接做。自动提取 JSON 字段会扩大项目定位，这件事要你决定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
-  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。以后所有文档都要维护英文版吗？">
+  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。要让转换工具自动提取 JSON 字段吗？">
 </picture>
 
 **只想用 CLI？** 审查仍使用 Orca。在目标主机上安装 CLI 和 Agent 指引。

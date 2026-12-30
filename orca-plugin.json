@@ -18,8 +18,8 @@
   "screenshots": [
     {
       "path": "assets/screenshots/scope.png",
-      "alt": "The owner asked for one translated page. OwlGate asks whether every page should have a second language from now on.",
-      "caption": "Decide whether a one-time request should change the project’s scope."
+      "alt": "A format converter could start extracting JSON fields. OwlGate asks the owner whether that belongs in the project.",
+      "caption": "Decide whether a new capability belongs in the project’s scope."
     },
     {
       "path": "assets/screenshots/review.png",

@@ -32,11 +32,11 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-zh-dark.png">
-    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。以后所有文档都要维护英文版吗？给出两个选项和推荐，答案交回给 Agent。">
+    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。要让转换工具自动提取 JSON 字段吗？给出两个选项和推荐，答案交回给 Agent。">
   </picture>
 </p>
 
-以上为示例数据。你让 Agent 把一篇文档翻成英文。以后所有文档要不要都出英文版，是让项目多管一件事，所以 OwlGate 把问题交给你。
+以上为示例数据。这个项目是一个格式转换工具。加新格式、修 bug，Agent 直接做。自动提取 JSON 字段会扩大项目定位，所以 OwlGate 把问题交给你。
 
 ## 送一次，还是天天送？
 
@@ -44,7 +44,7 @@ orca plugin install matrix7095/owlgate
 
 后来你让店员给隔壁送两碗面。面馆从此就送外卖了吗？把「提供外送」写上菜单，意味着每个午高峰都得留人送餐。这件事得你来定。
 
-放到仓库里：替一位用户翻译一篇文档，是给隔壁送两碗面；所有文档从此维护两种语言，是把外送写上菜单。
+放到仓库里，拿一个格式转换工具来说：加一种新格式、让转换更快，是挪取餐口；去做 JSON 字段提取，是把外送写上菜单。
 
 ## OwlGate 如何把关
 

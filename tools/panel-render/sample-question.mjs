@@ -5,30 +5,30 @@ export function sampleQuestion(ownerScenario, en) {
   const host = example.requests["v1.workspaceHost"];
   const pipeline = example.requests["v1.snapshot"].pipelines[0];
   const step = pipeline.steps[0];
-  host.displayName = "docs-site";
-  host.worktreePath = "/repo/docs-site";
-  host.workspaceId = "repo-1::/repo/docs-site";
-  host.branch = "docs/translate-install-guide";
+  host.displayName = "format-convert";
+  host.worktreePath = "/repo/format-convert";
+  host.workspaceId = "repo-1::/repo/format-convert";
+  host.branch = "feat/json-field-extraction";
   pipeline.worktreePath = host.worktreePath;
   pipeline.branch = host.branch;
-  step.summary = text("以后所有文档都要维护英文版吗？", "Should every page have a Spanish version from now on?");
+  step.summary = text("要让转换工具自动提取 JSON 字段吗？", "Should the converter start extracting JSON fields?");
   step.ownerQuestion = {
     reason: "new_responsibility",
-    recommendation: "one",
+    recommendation: "convert",
     options: [
       {
-        id: "one", reversible: true,
-        label: text("只翻译这一篇", "Translate this page only"),
-        tradeoffs: text("这一篇注明翻译日期。其余文档保持原样。", "Mark it with the date. Other pages stay as they are."),
+        id: "convert", reversible: true,
+        label: text("只做格式转换", "Keep to format conversion"),
+        tradeoffs: text("新格式、更快的转换照常做。字段提取留给别的工具。", "New formats and faster conversion go ahead. Extraction stays elsewhere."),
       },
       {
-        id: "all", reversible: true,
-        label: text("所有文档维护两种语言", "Keep every page in both languages"),
-        tradeoffs: text("更多人能读，但以后每次改文档都要改两遍。",
-          "More people can read the docs, but every later edit is made twice."),
+        id: "extract", reversible: true,
+        label: text("加上字段提取", "Add field extraction"),
+        tradeoffs: text("用起来更省事，但项目从此多管一类功能。",
+          "Handy, but the project takes on a second kind of feature."),
       },
     ],
-    ifNoDecision: text("只翻译这一篇，其余文档不动。", "only this page is translated."),
+    ifNoDecision: text("只做格式转换，不加字段提取。", "the tool keeps to format conversion."),
   };
   return example;
 }

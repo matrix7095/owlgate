@@ -62,11 +62,11 @@ Look for the matched rule and possible reviewers. A real commit still needs its 
 
 Open **Worktree** for a finding, **Project** to compare branches or **Host** for cases that need you. [Who reviews a change?](./models.md) · [Read the report](./report.md).
 
-**Example data.** You asked for one page in Spanish. Keeping every page in two languages means every later edit is made twice, so that decision stays with you.
+**Example data.** The project is a format converter. New formats and fixes go ahead. Extracting JSON fields would widen its scope, so that decision stays with you.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
-  <img src="../../media/decision-en-light.png" width="480" alt="Example sidebar. Should every page have a Spanish version from now on?">
+  <img src="../../media/decision-en-light.png" width="480" alt="Example sidebar. Should the converter start extracting JSON fields?">
 </picture>
 
 **Prefer the CLI?** Reviews still use Orca. Install the CLI and the agent instructions on the intended host.

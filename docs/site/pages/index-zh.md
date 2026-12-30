@@ -26,14 +26,14 @@ orca plugin install matrix7095/owlgate
 
 ## 同样的问题，放到仓库里
 
-你让 Agent 把安装文档翻成英文，发给一位海外用户。那以后所有文档都要出英文版吗？答应下来，往后每改一处文档都得改两遍。
+有个项目的定位是做一把手术刀式的格式转换工具。Agent 自己找到更快的转换方案，加了一种新格式，修了转换里的 bug。后来它想让工具自动提取 JSON 里的字段。这已经不是格式转换了。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
-  <img src="../../media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。以后所有文档都要维护英文版吗？给出两个选项和推荐，答案交回给 Agent。">
+  <img src="../../media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。要让转换工具自动提取 JSON 字段吗？给出两个选项和推荐，答案交回给 Agent。">
 </picture>
 
-**翻译这一篇是你交代的事，Agent 直接做。所有文档从此维护两种语言，是让项目多管一件事，OwlGate 把问题交给你。** 以上为示例数据。
+**新格式、更快的转换、修 bug，都围绕项目原来的目标，Agent 直接做。字段提取扩大了项目定位，OwlGate 把问题交给你。** 以上为示例数据。
 
 <a id="how-it-works"></a>
 

@@ -32,11 +32,11 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-en-dark.png">
-    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should every page have a Spanish version from now on? Two options with a recommendation, and the answer goes back to the agent.">
+    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the converter start extracting JSON fields? Two options with a recommendation, and the answer goes back to the agent.">
   </picture>
 </p>
 
-Example data. You asked the agent to translate one page into Spanish. Whether every page should have a Spanish version from now on is a new job for the project, so OwlGate brings the question to you.
+Example data. The project is a format converter. New formats and bug fixes go ahead. Extracting JSON fields would widen what the project is, so OwlGate brings the question to you.
 
 ## Two bowls or a delivery service?
 
@@ -44,7 +44,7 @@ You run a noodle shop. The goal is lunch on the table within ten minutes. A staf
 
 Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
 
-In a repository, translating one page for a customer is taking two bowls next door. Keeping every page in two languages is putting “We deliver” on the menu.
+In a repository, take a format converter. A new format or a faster conversion is moving the pickup counter. Extracting JSON fields is putting “We deliver” on the menu.
 
 ## How OwlGate works
 

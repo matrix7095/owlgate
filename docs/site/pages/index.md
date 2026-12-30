@@ -26,14 +26,14 @@ Then you ask someone to take two bowls next door. Does the shop deliver now? Put
 
 ## The same question in a repository
 
-You ask the agent to translate the install guide into Spanish for one customer. Should every page have a Spanish version from now on? Say yes, and every later edit to the docs has to be made twice.
+A project sets out to be a format converter that does one thing precisely. The agent finds a faster way to convert, adds a new format and fixes a conversion bug. Then it wants the tool to extract fields from JSON automatically. That is no longer conversion.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
-  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should every page have a Spanish version from now on? Two options with a recommendation, and the answer goes back to the agent.">
+  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the converter start extracting JSON fields? Two options with a recommendation, and the answer goes back to the agent.">
 </picture>
 
-**Translating one page is what you asked for, so the agent goes ahead. Keeping every page in two languages is a new job, so OwlGate brings the question to you.** Example data.
+**New formats, faster conversion and bug fixes serve the goal the project already has, so the agent goes ahead. Field extraction widens what the project is, so OwlGate brings the question to you.** Example data.
 
 <a id="how-it-works"></a>
 
