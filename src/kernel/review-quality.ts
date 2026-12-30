@@ -13,13 +13,14 @@ export interface ReviewerCaseHistoryEntry { readonly c: CaseRecord; readonly rou
 export const isReviewEntry = ({ c }: Pick<ReviewerCaseHistoryEntry, "c">): boolean => c.role === "reviewer" && c.kind === "review";
 
 export function computeReviewerQualitySummary(entries: readonly ReviewerCaseHistoryEntry[], maxHotspotFiles = 5): ReviewerQualitySummary {
-  const reviews = entries.filter(isReviewEntry).map((e) => ({ ...e, rounds: readRounds(e.rounds), findings: uniqueFindings(e.findings) }));
-  const judged = reviews.map(({ c, rounds }) => ({ c, verdicts: rounds.filter((r) => r.verdict) })).filter(({ verdicts }) => verdicts.length > 0), counted = reviews.flatMap((e) => e.findings.filter((f) => f.status !== "overruled"));
+  const reviews = entries.filter(isReviewEntry).map(({ rounds, findings }) => ({ rounds: readRounds(rounds), findings: uniqueFindings(findings) }));
+  const judged = reviews.map(({ rounds }) => rounds.filter((r) => r.verdict)).filter((verdicts) => verdicts.length > 0);
+  const firstPassCount = judged.filter(([first, second]) => !second && first?.round === 1 && first.verdict === "PASS").length;
+  const counted = reviews.flatMap((e) => e.findings.filter((f) => f.status !== "overruled"));
   const medianMs = median(reviews.flatMap(({ rounds }) => rounds.flatMap((r) => r.durationMs ?? [])));
-  const isFirstPass = ({ c, verdicts: [first, second] }: typeof judged[number]) => c.status === "pass" && !second && first?.round === 1 && first.verdict === "PASS";
   return {
-    reviewedCases: judged.length, firstPassCount: judged.filter(isFirstPass).length,
-    averageRounds: judged.length > 0 ? Math.round(judged.reduce((n, { verdicts }) => n + verdicts.length, 0) / judged.length * 10) / 10 : null,
+    reviewedCases: judged.length, firstPassCount,
+    averageRounds: judged.length > 0 ? Math.round(judged.reduce((n, verdicts) => n + verdicts.length, 0) / judged.length * 10) / 10 : null,
     medianRoundDurationMs: medianMs === null ? null : Math.round(medianMs),
     multiRoundBlockers: counted.filter((f) => f.severity === "blocker" && f.lastRound > f.firstRound).length,
     hotspotFiles: findHotspots(counted).slice(0, Math.max(1, maxHotspotFiles)), rubricStats: rateRubrics(reviews.flatMap((e) => e.findings)).slice(0, 5),
