@@ -21,6 +21,22 @@ Check `effective.ok` inside the global result before using its values. The host 
 
 The paired plugin marks a checked global summary with `validationSource: "host"`. For older CLIs that send only a raw layer, it validates against its own defaults and marks the result with `validationSource: "local"`. An invalid or unverifiable result has `source: "error"` and no rules.
 
+### Policy promotion failures
+
+`config promote` writes the global policy first. If a write or the following policy read fails, the command exits 2 with `ok: false` and keeps the original error code and cause. In `error.details`, `globalPath` and `repoPath` identify the targets. The hashes describe only the bytes this invocation wrote.
+
+| `failedStage` | `written` | Hashes in `error.details` |
+|---|---|---|
+| `global_write` | `none` | None |
+| `global_readback` or `repo_write` | `global` | `globalHash` |
+| `repo_readback` | `both` | `globalHash`, `repoHash` |
+
+When only the global file was written, other repositories may already inherit the new defaults. The original repository can still have its overrides. OwlGate does not undo the write or retry the promotion.
+
+1. Fix the cause and run `owlgate config show --json` in the original repository. Confirm the paths in `data.layers`, values in `data.policy` and sources in `data.fieldSources`.
+2. Run `owlgate config show --scope global --json` to inspect defaults hidden by overrides. Check `data.effective.ok`, `data.layer` and that `data.hash` matches the first read's `data.hashes.global`. Stop if either read fails, the hashes disagree or the settings differ from your intent.
+3. If promotion is still needed, pass the fresh `data.hashes.global`, `data.hashes.repo` and `data.layers.repo` from the first read as `--expect-global-hash`, `--expect-repo-hash` and `--expect-repo-path`. Use `absent` for a confirmed missing global file. A stale hash still returns `POLICY_CONFLICT`.
+
 ### Manual delegation
 
 Status format 2 reports the grant ID, repository scope, start and expiry. An earlier grant can carry `requiresRenewal: true` and does not authorize decisions. `remainingLeaseMs` reports time. The count fields and exhaustion reason are retired. The CLI envelope and the script's `resting` response are unchanged.

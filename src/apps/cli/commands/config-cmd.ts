@@ -166,7 +166,7 @@ function promote(args: ParsedArgs, ctx: CliRuntimeContext): CommandResult {
   const moved = promotePolicyKeys({
     repoRoot, keys, ...envOf(ctx), ...(expectRepoHash !== undefined ? { expectRepoHash } : {}), ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}), ...(expectRepoPath !== undefined ? { expectRepoPath } : {}),
   });
-  if (!moved.ok) return refuse(moved.code, moved.error, SHOW);
+  if (!moved.ok) return errorOutput("config", moved.code, moved.error, 2, moved.details ? `${SHOW} --json` : SHOW, moved.details);
   const { promotedKeys, globalPath, repoPath, globalHash, repoHash, policy, warnings } = moved;
   return { ...okOutput("config", { promoted: true, promotedKeys, globalPath, repoPath, globalHash, repoHash, policy }, warnings), plainText: `Promoted ${promotedKeys.join(", ")} to ${globalPath}\n${warningLines(warnings)}` };
 }
