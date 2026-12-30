@@ -5,30 +5,30 @@ export function sampleQuestion(ownerScenario, en) {
   const host = example.requests["v1.workspaceHost"];
   const pipeline = example.requests["v1.snapshot"].pipelines[0];
   const step = pipeline.steps[0];
-  host.displayName = "format-convert";
-  host.worktreePath = "/repo/format-convert";
-  host.workspaceId = "repo-1::/repo/format-convert";
-  host.branch = "feat/json-field-extraction";
+  host.displayName = "fmtconv";
+  host.worktreePath = "/repo/fmtconv";
+  host.workspaceId = "repo-1::/repo/fmtconv";
+  host.branch = "feat/pick-json-fields";
   pipeline.worktreePath = host.worktreePath;
   pipeline.branch = host.branch;
-  step.summary = text("要让转换工具自动提取 JSON 字段吗？", "Should the converter start extracting JSON fields?");
+  step.summary = text("fmtconv 要不要也从 JSON 里挑字段？", "Should fmtconv also pick fields out of JSON?");
   step.ownerQuestion = {
     reason: "new_responsibility",
     recommendation: "convert",
     options: [
       {
         id: "convert", reversible: true,
-        label: text("只做格式转换", "Keep to format conversion"),
-        tradeoffs: text("换 Rust、加新格式照常做。字段提取留给别的工具。", "Rewrites and new formats still go ahead."),
+        label: text("不加，只做转换", "No, keep converting"),
+        tradeoffs: text("上周换成 Rust 没问你，因为还是在做转换。挑字段不是。", "Last week's Rust rewrite was still conversion. This isn't."),
       },
       {
-        id: "extract", reversible: true,
-        label: text("加上字段提取", "Add field extraction"),
-        tradeoffs: text("用起来更省事，但项目从此多管一类功能。",
-          "Handy, but the project takes on a second kind of feature."),
+        id: "pick", reversible: true,
+        label: text("加上", "Yes, add it"),
+        tradeoffs: text("一个 --pick 参数，四十来行。接着就会有人要查询语法。",
+          "One --pick flag, 40 lines. Then come the query syntax requests."),
       },
     ],
-    ifNoDecision: text("只做格式转换，不加字段提取。", "the tool keeps to format conversion."),
+    ifNoDecision: text("先不加，转换照常迭代。", "nothing is added and conversion work continues."),
   };
   return example;
 }

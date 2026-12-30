@@ -26,14 +26,14 @@ Then someone suggests taking delivery orders. It only means answering a few more
 
 ## The same question in a repository
 
-A project sets out to be a format converter that does one thing precisely. The agent rewrites the core from Python to Rust, adds a new format and fixes conversion bugs. The change is large, but the tool is still the same converter. Then the agent wants it to extract fields from JSON automatically. It is a few lines of code, and it is no longer conversion.
+fmtconv is a small tool that only converts formats. Last week the agent rewrote its core from Python to Rust. That was thousands of lines, and nobody asked you, because the tool still only converts. This week the agent wants a `--pick` flag that pulls fields out of JSON. It is about 40 lines, and OwlGate stops to ask you.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
-  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the converter start extracting JSON fields? Two options with a recommendation, and the answer goes back to the agent.">
+  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should fmtconv also pick fields out of JSON? Two options with a recommendation, and the answer goes back to the agent.">
 </picture>
 
-**OwlGate asks whether a change stays on the project’s goal, whatever its size. The Rust rewrite, new formats and bug fixes go ahead. Field extraction widens what the project is, so OwlGate brings the question to you.** Example data.
+**The question OwlGate asks is whether the project is turning into something else. The size of the change does not come into it.** Example data.
 
 <a id="how-it-works"></a>
 

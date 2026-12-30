@@ -62,11 +62,11 @@ Look for the matched rule and possible reviewers. A real commit still needs its 
 
 Open **Worktree** for a finding, **Project** to compare branches or **Host** for cases that need you. [Who reviews a change?](./models.md) · [Read the report](./report.md).
 
-**Example data.** The project is a format converter. A rewrite in Rust, new formats and fixes go ahead. Extracting JSON fields would widen its scope, so that decision stays with you.
+**Example data.** fmtconv only converts formats. Its Rust rewrite went ahead without a question. A small flag that picks fields out of JSON would make it a different tool, so that decision stays with you.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
-  <img src="../../media/decision-en-light.png" width="480" alt="Example sidebar. Should the converter start extracting JSON fields?">
+  <img src="../../media/decision-en-light.png" width="480" alt="Example sidebar. Should fmtconv also pick fields out of JSON?">
 </picture>
 
 **Prefer the CLI?** Reviews still use Orca. Install the CLI and the agent instructions on the intended host.

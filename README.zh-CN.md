@@ -32,11 +32,11 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-zh-dark.png">
-    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。要让转换工具自动提取 JSON 字段吗？给出两个选项和推荐，答案交回给 Agent。">
+    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。fmtconv 要不要也从 JSON 里挑字段？给出两个选项和推荐，答案交回给 Agent。">
   </picture>
 </p>
 
-以上为示例数据。这个项目是一个格式转换工具。底层从 Python 换成 Rust、加新格式、修 bug，Agent 直接做。自动提取 JSON 字段会扩大项目定位，所以 OwlGate 把问题交给你。
+以上为示例数据。fmtconv 只做格式转换。上周从 Python 换成 Rust，没问过你。这周一个四十来行、从 JSON 里挑字段的参数却要问，因为加了它，工具就成了另一个东西。
 
 ## 换后厨，还是开外卖？
 
@@ -44,7 +44,7 @@ orca plugin install matrix7095/owlgate
 
 后来有人提议顺便接外卖。只是多接几个电话的事，可面馆从此多了一门生意，每个午高峰都得留人送餐。这件事得你来定。
 
-放到仓库里，拿一个格式转换工具来说：把底层从 Python 换成 Rust，是重新布置后厨；去做 JSON 字段提取，是开外卖。OwlGate 看的是有没有偏离目标，改动大小不要紧。
+对应到上面那个仓库：换成 Rust 是布置后厨，`--pick` 参数是接外卖。
 
 ## OwlGate 如何把关
 
