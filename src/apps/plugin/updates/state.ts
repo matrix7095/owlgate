@@ -20,6 +20,8 @@ export class UpdateState {
   private latest: string | null = null;
   private checkedAtMs: number | null = null;
   private readonly breakers = new Map<string, CliAutoUpdateBreakerEntry>();
+  /** Managed installs whose target version the host has yet to confirm. */
+  private readonly unconfirmed = new Set<string>();
   private readonly deferred = new Set<string>();
   private readonly installing = new Set<string>();
 
@@ -30,8 +32,10 @@ export class UpdateState {
   async setEnabled(isOn: boolean): Promise<void> {
     this.wasSet = true;
     this.isOn = isOn;
-    if (isOn) this.breakers.clear();
-    else this.deferred.clear();
+    if (isOn) {
+      this.breakers.clear();
+      this.unconfirmed.clear();
+    } else this.deferred.clear();
     await this.storage.set(STORAGE.cliAutoUpdate, isOn).catch(() => {});
   }
 
@@ -61,11 +65,26 @@ export class UpdateState {
     return true;
   }
   fail(hostId: string, detail: string, options?: { readonly unmanaged?: boolean }): void { this.breakers.set(hostId, recordCliAutoUpdateFailure(this.breakers.get(hostId), PLUGIN_VERSION, this.now(), detail, options)); }
-  succeed(hostId: string): void { this.breakers.delete(hostId); }
+  succeed(hostId: string): void {
+    this.breakers.delete(hostId);
+    this.unconfirmed.delete(hostId);
+  }
+  installed(hostId: string, isPreserved: boolean): void {
+    this.setInstalling(hostId, false);
+    this.succeed(hostId);
+    if (isPreserved) this.fail(hostId, "SHIM-PRESERVED", { unmanaged: true });
+    else this.unconfirmed.add(hostId);
+  }
+  observePairedStatus({ hostId, cliVersion, cliMissing, dataStale, hostError }: V1PanelSnapshot): void {
+    if (!this.unconfirmed.has(hostId) || dataStale || hostError || cliMissing || !cliVersion) return;
+    if (!isCliOutdated(cliVersion)) this.succeed(hostId);
+    else if (!this.breakers.has(hostId)) this.fail(hostId, `unmanaged CLI shadowed (v${cliVersion})`, { unmanaged: true });
+  }
   decide(hostId: string, { cliMissing, cliVersion, pipelines }: V1PanelSnapshot, reachable: boolean): CliAutoUpdateDecision {
+    const breaker = this.breakers.get(hostId), awaitingVersion = !breaker && this.unconfirmed.has(hostId);
     return evaluateCliAutoUpdate({
-      enabled: this.isOn, envDisabled: this.isEnvDisabled, reachable, inFlight: this.isInstalling(hostId), cliMissing, cliVersion, pluginVersion: PLUGIN_VERSION,
-      hasRunningPipeline: pipelines.some(({ state }) => state === "running"), breaker: this.breakers.get(hostId), nowMs: this.now(),
+      enabled: this.isOn, envDisabled: this.isEnvDisabled, reachable, inFlight: this.isInstalling(hostId) || awaitingVersion, cliMissing, cliVersion, pluginVersion: PLUGIN_VERSION,
+      hasRunningPipeline: pipelines.some(({ state }) => state === "running"), breaker, nowMs: this.now(),
     });
   }
 

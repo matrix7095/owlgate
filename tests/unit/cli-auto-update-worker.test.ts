@@ -9,6 +9,7 @@ import type { V1ActionResult, V1UpdatePluginResult } from "../../src/apps/plugin
 import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import { STORAGE } from "../../src/apps/plugin/worker/storage-keys.js";
+import { currentStatus } from "../helpers/paired-host.js";
 
 function createHarness(initialStore: Record<string, unknown> = {}) {
   const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
@@ -227,6 +228,93 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     const again = await h.call<V1ActionResult>("v1.installCli", { hostId: "env:Prod" });
     expect(again.snapshot?.cliVersion).toBe(PLUGIN_VERSION);
     expect(again.snapshot?.cliAutoUpdate?.status).toBe("idle");
+  });
+
+  function pairedUpdate(afterInstall: () => Promise<string | null>, preserved = false) {
+    const hostId = "env:Lab", h = createHarness({ [STORAGE.cliAutoUpdate]: true });
+    let installs = 0;
+    createPluginWorker({
+      v1DbPath: mkDb(), env: {}, autoSyncCli: true,
+      discoverHosts: async () => ({ hosts: [{ hostId, label: "Lab", kind: "environment", envName: "Lab" }] }),
+      remoteOps: {
+        listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
+        runRemote: async () => {
+          const version = installs ? await afterInstall() : "6.0.16";
+          if (!version) return { ok: false, output: null, error: "ECONNRESET" };
+          const reply = makeRemoteStatusResult(version);
+          Object.assign(reply.output.data, currentStatus());
+          return reply;
+        },
+        installCli: async () => {
+          installs++;
+          return { ok: true, message: preserved ? "preserved existing non-plugin shim" : "Synced OwlGate CLI" };
+        },
+      },
+    })(h.orca);
+    return {
+      installs: () => installs,
+      cached: () => h.call<V1PanelSnapshot>("v1.snapshot", { hostId, cachedOnly: true }),
+      refresh: () => h.call<V1PanelSnapshot>("v1.snapshot", { hostId, force: true }),
+    };
+  }
+
+  it.each([PLUGIN_VERSION, "99.0.0", "6.0.16"])("waits for a fresh CLI version after a failed post-install read (%s)", async (version) => {
+    let reported: string | null = null;
+    const host = pairedUpdate(async () => reported);
+    await flush();
+    const stale = { cliVersion: "6.0.16", dataStale: true, hostError: "ECONNRESET", cliAutoUpdate: { enabled: true, status: "idle" } };
+    expect(await host.cached()).toMatchObject(stale);
+    if (version === "99.0.0") expect(await host.refresh()).toMatchObject(stale);
+    reported = version;
+    const confirmed = await host.refresh();
+    expect(confirmed).toMatchObject({ cliVersion: version, dataStale: false, hostError: null });
+    if (version === "6.0.16") {
+      expect(confirmed.cliAutoUpdate).toMatchObject({ status: "skipped_unmanaged", detail: "unmanaged CLI shadowed (v6.0.16)" });
+      reported = PLUGIN_VERSION;
+    } else expect(confirmed.cliAutoUpdate).toEqual({ enabled: true, status: "idle" });
+    expect((await host.refresh()).cliAutoUpdate).toEqual({ enabled: true, status: "idle" });
+    expect(host.installs()).toBe(1);
+  });
+
+  it.each([
+    { name: "a confirmed update", version: PLUGIN_VERSION, preserved: false, detail: null },
+    { name: "a fresh old version", version: "6.0.16", preserved: false, detail: "unmanaged CLI shadowed (v6.0.16)" },
+    { name: "a preserved shim despite a failed read", version: null, preserved: true, detail: "SHIM-PRESERVED" },
+  ])("handles $name immediately after an automatic install", async ({ version, preserved, detail }) => {
+    const host = pairedUpdate(async () => version, preserved);
+    await flush();
+    const expected = detail ? { enabled: true, status: "skipped_unmanaged", detail } : { enabled: true, status: "idle" };
+    expect((await host.cached()).cliAutoUpdate).toEqual(expected);
+    expect((await host.refresh()).cliAutoUpdate).toEqual(expected);
+    expect(host.installs()).toBe(1);
+  });
+
+  it("still verifies the completed install after a rejected status request", async () => {
+    let first = true;
+    const host = pairedUpdate(async () => {
+      if (first) {
+        first = false;
+        throw new Error("ECONNRESET");
+      }
+      return "6.0.16";
+    });
+    await flush();
+    expect((await host.cached()).cliAutoUpdate?.status).toBe("idle");
+    expect((await host.refresh()).cliAutoUpdate?.status).toBe("skipped_unmanaged");
+    expect(host.installs()).toBe(1);
+  });
+
+  it("keeps the newer forced snapshot when the automatic post-install read finishes late", async () => {
+    const late = Promise.withResolvers<string>();
+    let reads = 0;
+    const host = pairedUpdate(async () => ++reads === 1 ? late.promise : PLUGIN_VERSION);
+    await flush();
+    expect(reads).toBe(1);
+    expect(await host.refresh()).toMatchObject({ cliVersion: PLUGIN_VERSION, cliAutoUpdate: { status: "idle" } });
+    late.resolve("6.0.16");
+    await flush();
+    expect(await host.cached()).toMatchObject({ cliVersion: PLUGIN_VERSION, cliAutoUpdate: { status: "idle" } });
+    expect(host.installs()).toBe(1);
   });
 
   it("defers auto-update while a paired server pipeline is running (Graceful Draining) and syncs once idle", async () => {

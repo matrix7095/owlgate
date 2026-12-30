@@ -34,6 +34,12 @@ export class SnapshotBoard {
   onChange(listener: (snap: V1PanelSnapshot) => void): void { this.listeners.push(listener); }
   notify(snap: V1PanelSnapshot): void { if (snap.hostId === this.parts.session.activeHost) for (const listener of this.listeners) listener(snap); }
 
+  /** Only the reader knows which live response is still current. */
+  commitPairedStatus(raw: V1PanelSnapshot): V1PanelSnapshot {
+    this.parts.updates.observePairedStatus(raw);
+    return this.commit(raw);
+  }
+
   /** Remembers a snapshot as the newest one of its host. */
   commit(raw: V1PanelSnapshot): V1PanelSnapshot {
     const snap = this.complete(raw);
