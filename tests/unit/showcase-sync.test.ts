@@ -22,12 +22,15 @@ function makePngHeader(width: number, height: number): Buffer {
 
 describe("tools/showcase-sync", () => {
   it("checks Quick Start against CLI help", async () => {
-    const readme = readFileSync(join(process.cwd(), "README.md"), "utf8");
     const { version } = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
-    expect(readme.split(/\r?\n/).filter((line) => line.startsWith("npm install -g "))).toEqual([
-      "npm install -g owlgate",
-      "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
-    ]);
+    for (const name of ["README.md", "README.zh-CN.md"]) {
+      const readme = readFileSync(join(process.cwd(), name), "utf8");
+      expect(readme.split(/\r?\n/).filter((line) => /^(?:orca plugin install|npm install -g) /.test(line))).toEqual([
+        "orca plugin install matrix7095/owlgate",
+        "npm install -g owlgate",
+        "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
+      ]);
+    }
     // The README keeps the install lines; the step-by-step commands live in its usage guide.
     const guide = readFileSync(join(process.cwd(), "docs/guide/usage.md"), "utf8");
     const block = /^## Quick Start\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(guide);
@@ -155,7 +158,7 @@ describe("tools/showcase-sync", () => {
         "",
         "<!-- owlgate:showcase-synced 3.1.0 -->",
       ].join("\n"),
-      legacyLinks: { "README.zh-CN.md": "[OwlGate](./README.md)" },
+      legacyLinks: { "docs/guide/usage.zh-CN.md": "[Using OwlGate](./usage.md)" },
       manifest: {
         description: "Policy layer for Oracle + Reviewer workflows on Orca.",
         icon: "assets/icon.png",

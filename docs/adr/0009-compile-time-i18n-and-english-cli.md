@@ -35,3 +35,7 @@ OwlGate's Orca plugin panel, worker status bar/notifications, and parts of the C
 Localization ends at the Orca UI. The CLI, agent instructions, worker-authored prose, clipboard handoffs, probes, tutorials and documentation use English regardless of UI locale. Preserve identifiers, paths, user data, evidence and exact owner quotes in their original form. Keep recognizing historical replies. Never translate stored records or infer consent from a copy action.
 
 The worker instruction is part of the existing prompt fingerprint. It adds no dispatch, retry, translation service or permission. Generated prose can still depart from the instruction. The English retirement marker in `docs/invariants.md` and the Layer 5 sentinel in `docs/rules.md` change documentation and their readers together. Invariant IDs, active checks, approval requirements and policy semantics are unchanged.
+
+## Public documentation exception
+
+The repository READMEs and GitHub Pages have English and Simplified Chinese editions, including explanatory diagrams. The English CLI, worker output, agent instructions, copyable prompts and protocol are unchanged. The Orca catalog uses a single English listing and links to the bilingual site.

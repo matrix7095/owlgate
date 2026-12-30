@@ -1,33 +1,45 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { backdrop, glow, INK, owlMark, text } from "./owl.mjs";
+import { INK, owlMark, text } from "./owl.mjs";
 
-// Plugin page screenshots: 1600 x 1000, English (see docs/design/identity.md).
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const FOOTER = 84;
+// Use the actual Orca views. The decision close-up already excludes the version footer.
 const SHOTS = {
-  review: { panel: "fix", title: ["See what the", "reviewer caught"], body: ["See where these issues are", "and what a fix must do."] },
-  attention: { panel: "attention", title: ["See only what", "needs you"], body: ["What waits for you stands on top,", "with the project and the reason."] },
-  delegation: { panel: "lease", title: ["Set limits", "before you leave"], body: ["Choose the hours and the repository.", "High-risk decisions still wait for you."] },
+  scope: {
+    panel: "decision-en-dark", cropped: true,
+    title: ["Just this once,", "or every time?"],
+    body: ["You asked for one retry.", "Should the reporting tool", "now rerun every failed build?", "That decision stays with you."],
+  },
+  review: {
+    panel: "fix", title: ["What still", "needs fixing?"],
+    body: ["A second agent checks the code", "and points to each defect.", "Here, one fix passed review.", "Two still need work."],
+  },
+  attention: {
+    panel: "attention", title: ["Which project", "needs me?"],
+    body: ["Three worktrees are active.", "One needs your input.", "Open it from the Host view."],
+  },
+  delegation: {
+    panel: "lease", title: ["Eight hours.", "One repository."],
+    body: ["Delegate routine choices", "until you get back.", "A new responsibility still", "needs your approval."],
+  },
 };
 
+export const screenshotNames = Object.keys(SHOTS);
+
 export function screenshotSvg(name) {
-  const { panel, title, body } = SHOTS[name], W = 1600, H = 1000;
-  const png = readFileSync(join(ROOT, "docs", "media", `${panel}.png`));
-  const pw = png.readUInt32BE(16), ph = png.readUInt32BE(20), shown = ph - FOOTER;
-  const scale = Math.min(780 / pw, 900 / shown), w = pw * scale, h = shown * scale;
-  const x = 1160 - w / 2, y = (H - h) / 2;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  ${backdrop(W, H, 0.2, 0.38)}
-  ${glow(150, 270, 170)}
-  ${owlMark(92, 212, 116)}
-  ${title.map((l, i) => text(92, 440 + i * 76, l, { size: 66, weight: 800, fill: INK.title })).join("")}
-  ${body.map((l, i) => text(94, 590 + i * 44, l, { size: 30, fill: "#C3CAD6" })).join("")}
-  ${text(94, 720, "Example data", { size: 22, fill: INK.muted })}
-  <clipPath id="panel"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="22"/></clipPath>
-  <g filter="url(#shadow)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="22" fill="#171717"/></g>
-  <image x="${x}" y="${y}" width="${w}" height="${ph * scale}" clip-path="url(#panel)" href="data:image/png;base64,${png.toString("base64")}"/>
-  <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="22" fill="none" stroke="#FFFFFF" stroke-opacity="0.14"/>
-</svg>`;
+  const { panel, title, body, cropped } = SHOTS[name];
+  const png = readFileSync(new URL(`../../docs/media/${panel}.png`, import.meta.url));
+  const pw = png.readUInt32BE(16), ph = png.readUInt32BE(20);
+  const shown = cropped ? ph : ph - 84;
+  const scale = Math.min(820 / pw, 896 / shown), w = pw * scale, h = shown * scale;
+  const x = 1125 - w / 2, y = (1000 - h) / 2;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+    <rect width="1600" height="1000" fill="#12161E"/>
+    ${owlMark(84, 134, 92)}
+    ${text(194, 195, "OwlGate", { size: 43, weight: 600, fill: INK.title })}
+    ${title.map((line, i) => text(82, 373 + i * 81, line, { size: 72, weight: 700, fill: INK.title, spacing: -2 })).join("")}
+    ${body.map((line, i) => text(85, 553 + i * 49, line, { size: 35, fill: "#D3D8E0" })).join("")}
+    ${text(85, 846, "Example data", { size: 28, weight: 500, fill: INK.amberSoft })}
+    <clipPath id="panel"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="24"/></clipPath>
+    <image x="${x}" y="${y}" width="${w}" height="${ph * scale}" clip-path="url(#panel)" href="data:image/png;base64,${png.toString("base64")}"/>
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="24" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2"/>
+  </svg>`;
 }

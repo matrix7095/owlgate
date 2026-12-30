@@ -61,6 +61,8 @@ export interface DocsConsistencyInput {
   >;
   readonly getCommandKnownFlags?: (command: string, subcommand?: string) => readonly string[];
   readonly readmeEn: string;
+  readonly readmeZh?: string;
+  readonly sitePages?: Readonly<Record<string, string>>;
   /** docs/guide/usage.md: the README is a short landing page and links here for the rest. */
   readonly usageEn?: string;
   readonly workflow?: string;
@@ -231,6 +233,8 @@ export function extractDocumentedCliInvocations(markdown: string): DocumentedCli
       const stripped = rawLine.trim().replace(/^(?:\$|PS(?:[^>]*)?>|>)\s+/, "");
       if (!stripped || stripped.startsWith("#")) continue;
       for (const seg of splitCommandSegments(stripped)) {
+        // Plain-text prompts such as "Use the owlgate skill" are prose. Still check commands in text fences.
+        if (lang === "text" && !/^owlgate\s/.test(seg)) continue;
         const parsed = parseInvocationSegment(seg);
         if (parsed) found.push(parsed);
       }
@@ -298,6 +302,8 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   if (input.getCommandKnownFlags) {
     const flagDocs: Array<readonly [string, string, boolean]> = [
       ["README.md", input.readmeEn, false],
+      ...(input.readmeZh !== undefined ? [["README.zh-CN.md", input.readmeZh, false] as const] : []),
+      ...Object.entries(input.sitePages ?? {}).map(([name, text]) => [name, text, true] as const),
       ...(input.usageEn !== undefined ? [["docs/guide/usage.md", input.usageEn, false] as const] : []),
       ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
       ...Object.entries(input.skillTopics ?? {}).map(([name, text]) => [`skills/owlgate/references/${name}`, text, true] as const),
@@ -327,7 +333,7 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   if (input.guides) {
-    // The README shows one real improvement round; the other walkthroughs and views may live in the usage guide.
+    // Both READMEs show the three outcomes. Other walkthroughs and views live in the usage guide.
     // Guide links (../media/, ../../skills/) are read as repository paths.
     const fromGuide = (text: string) => text.replaceAll("](../media/", "](./docs/media/").replaceAll("](../../", "](./");
     const name = "README.md", text = input.readmeEn, guide = input.usageEn;
@@ -338,12 +344,18 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     const anyImages = new Set([...readmeImages, ...(guide !== undefined ? imagesIn(fromGuide(guide)) : [])]);
     const either = guide === undefined ? name : `${name} or its usage guide`;
     const demos = [["improve.gif", readmeImages, name],
+      ...(input.readmeZh === undefined ? [] : [["improve-zh.gif", imagesIn(input.readmeZh), "README.zh-CN.md"] as const]),
       ...["review.gif", "delegation.gif", "host.png", "model-routing.png"]
         .map((demo) => [demo, anyImages, either] as const)] as const;
     for (const [demo, images, where] of demos) {
       const path = `docs/media/${demo}`;
       if (!images.has(path)) errors.push(`${where} needs a demo with alt text: ${path}`);
       if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
+    }
+    for (const [label, readme] of [["README.md", text], ["README.zh-CN.md", input.readmeZh]] as const) {
+      for (const [, path] of (readme ?? "").matchAll(/(?:src|srcset)="\.\/(docs\/media\/[^"]+)"/g)) {
+        if (!input.guides.files.has(path!)) errors.push(`${label} links to missing artwork: ${path}`);
+      }
     }
     for (const [label, t] of [[name, text], ...(guide !== undefined ? [[name.replace("README", "usage guide of README"), fromGuide(guide)]] : [])] as const) {
       for (const match of proseOf(t).matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
@@ -382,8 +394,21 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     errors.push(`README.md showcase watermark "${syncedVersion}" is not valid SemVer.`);
   }
 
+  const chineseLink = "[简体中文](./README.zh-CN.md)";
+  if (input.readmeZh !== undefined) {
+    if (!input.readmeEn.includes(chineseLink)) errors.push("README.md must link to README.zh-CN.md.");
+    if (!input.readmeZh.includes("](./README.md)")) errors.push("README.zh-CN.md must link to README.md.");
+    if (!/^## 快速开始\s*$/m.test(input.readmeZh)) {
+      errors.push("README.zh-CN.md must include the Chinese quick start.");
+    }
+    const examples = (md: string) => md.replaceAll("\r\n", "\n").match(/```[^\n]*\n[\s\S]*?```/g)?.join("\n");
+    if (examples(input.readmeEn) !== examples(input.readmeZh)) {
+      errors.push("Both READMEs must use the same commands and agent prompts.");
+    }
+  }
+
   const documents = {
-    "README.md": input.readmeEn,
+    "README.md": input.readmeEn.replace(chineseLink, ""),
     "docs/guide/usage.md": input.usageEn,
     "docs/guide/agent-workflow.md": input.workflow,
     "skills/owlgate/SKILL.md": input.skillDoc,
@@ -519,8 +544,11 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
     cliCommands,
     commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags,
     readmeEn,
+    sitePages: Object.fromEntries(files.filter((file) => /^docs\/site\/pages\/[\w-]+\.md$/.test(file))
+      .map((file) => [file, readFileSync(join(repoDir, file), "utf8")])),
     ...(existsSync(usagePath("agent-workflow.md")) ? { workflow: readFileSync(usagePath("agent-workflow.md"), "utf8") } : {}),
-    legacyLinks: Object.fromEntries(["README.zh-CN.md", "docs/guide/usage.zh-CN.md", "docs/guide/agent-workflow.zh-CN.md"].map((name) => {
+    readmeZh: existsSync(join(repoDir, "README.zh-CN.md")) ? readFileSync(join(repoDir, "README.zh-CN.md"), "utf8") : "",
+    legacyLinks: Object.fromEntries(["docs/guide/usage.zh-CN.md", "docs/guide/agent-workflow.zh-CN.md"].map((name) => {
       const path = join(repoDir, name);
       return [name, existsSync(path) ? readFileSync(path, "utf8") : ""];
     })),

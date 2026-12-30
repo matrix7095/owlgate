@@ -1,6 +1,7 @@
 // Runs inside Node with Orca's own test hooks (orca/testing): mounts the plugin's worker and panel
 // on Orca's stand-in host for each scenario in panel.check.ts, exactly as `orca plugin check` does,
 // runs any presses a job lists, and prints the validated tree Orca would draw.
+import { retryQuestion } from "./retry-question.mjs";
 const { mount, mockHost, mountWorker } = await import("orca/testing");
 const { panel, entry, fixture, main, jobs } = JSON.parse(process.env.OWLGATE_PANEL_JOBS);
 const loaded = await import(fixture);
@@ -12,7 +13,8 @@ for (const job of jobs) {
   const result = { id: job.id, scenario: job.scenario, issues: [], warnings: [] };
   const options = scenarios[job.scenario];
   if (!options) { result.issues.push(`no scenario ${job.scenario} in panel.check`); results.push(result); continue; }
-  const { persisted, theme, events, ...hostOptions } = options;
+  const { persisted, theme, events, ...hostOptions } = job.retryQuestion
+    ? retryQuestion(options, job.scenario.endsWith("_en")) : options;
   const host = mockHost(hostOptions);
   let worker = null;
   try {

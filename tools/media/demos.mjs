@@ -1,10 +1,10 @@
 import { FONT, INK, owlMark, text } from "./owl.mjs";
 
-// The walkthroughs drawn as GIF frames: one improvement round (README), a review case and overnight delegation.
+// The walkthroughs drawn as GIF frames: the three review outcomes (README), a review case and overnight delegation.
 // Each function returns [{ svg, delay }] with delay in milliseconds. Key frames hold the story; short frames between
 // them only move the progress line, so the layout stays still while the reader takes in each step.
 const MONO = "'JetBrains Mono', 'DejaVu Sans Mono', monospace";
-const GREEN = "#7EE2A8", RED = "#FF7B7E", BLUE = "#7CC4F5", DIM = "#566174";
+const GREEN = "#7EE2A8", RED = "#FF7B7E", DIM = "#566174";
 
 const ICON = {
   branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
@@ -59,24 +59,7 @@ const REVIEW = {
 };
 
 // How many timeline rows have a verdict at each step. In the review case, R2 starts only after the fix.
-const REVIEW_DONE = [1, 2, 2, 3], IMPROVE_DONE = [1, 2, 3, 4];
-
-// One improvement round, as recorded in PR #357: found by an agent, approved, reviewed and merged by the owner.
-const IMPROVE = {
-  counter: (n) => `REAL CASE 0${n} / 04`, timeline: "Who did what",
-  steps: [
-    { title: "Problem found", sub: ["After a review, a message wakes the", "agent again. It needs no action."], code: [["!", "1 orchestration message"]] },
-    { title: "Plan reviewed", sub: ["Before any code is written, OwlGate", "judges if the change is worth making."], code: [["$", "owlgate oracle plan plan.md"]] },
-    { title: "Code reviewed", sub: ["About seven lines of product code,", "reviewed by another agent."], code: [["$", "owlgate review"]] },
-    { title: "Stops at the PR", sub: ["The agent does not merge its own", "work. The owner decides."], code: [["+", "PR #357 merged"]] },
-  ],
-  rows: [
-    { label: "Problem", by: "Agent", verdict: "Found", tone: BLUE, note: "Agent · on its own initiative" },
-    { label: "Plan", by: "OwlGate", verdict: "Approve", tone: GREEN, note: "OwlGate · in the first round" },
-    { label: "Code", by: "Another agent", verdict: "Pass", tone: GREEN, note: "Another agent · review passed" },
-    { label: "Merge", by: "Owner", verdict: "Merged", tone: INK.amber, note: "Owner · final decision" },
-  ],
-};
+const REVIEW_DONE = [1, 2, 2, 3];
 
 // A case on the left (step, command) and its timeline on the right, newest on top. `done` is how many rows have a verdict.
 function caseFrame(c, { context, done: doneRows, stepIndex, progress }) {
@@ -119,7 +102,59 @@ function caseDemo(copy, context, done, holds) {
   return frames;
 }
 
-export const improveDemo = () => caseDemo(IMPROVE, "PR #357", IMPROVE_DONE, [2700, 2550, 2650, 3000]);
+// A reader who sees just the first frame still gets all three outcomes.
+const OUTCOMES = {
+  en: {
+    font: "Inter",
+    captions: ["What happens next?", "The agent has a plan and permission", "The reviewer finds a defect", "The proposal changes the project’s purpose"],
+    columns: [
+      ["Within scope", "The agent proceeds", "within the authority", "you’ve already given."],
+      ["Code defect", "Show what failed.", "Return it to the agent", "to fix and verify."],
+      ["New responsibility", "Explain the trade-offs.", "Ask the owner", "before proceeding."],
+    ],
+  },
+  zh: {
+    font: "Noto Sans SC",
+    captions: ["一项改动，什么时候需要你？", "方案通过，权限足够，Agent 可以继续", "有证据的缺陷，交回 Agent 处理", "改变项目职责，得先问你"],
+    columns: [
+      ["方向一致", "方案值得做", "Agent 按授权推进", "提交后独立审查"],
+      ["代码有问题", "指出缺陷和复现方法", "交回 Agent 修复", "再检查结果"],
+      ["新增长期职责", "说清今后的代价", "先由负责人决定", "再继续相关工作"],
+    ],
+  },
+};
+const OUTCOME_ICONS = [
+  '<path d="M17 9L4 22l13 13m16-26l13 13-13 13M29 5L21 39"/>',
+  '<path d="M5 24l11 11 24-27"/><path d="M27 35L46 16" opacity=".55"/>',
+  '<path d="M8 40V4m1 2C18 0 28 11 41 6v19C30 31 20 20 9 26Z"/>',
+];
+
+export function improveDemo(lang = "en") {
+  const { font, captions, columns } = OUTCOMES[lang];
+  const zh = lang === "zh";
+  return captions.map((caption, frame) => {
+    const column = ([title, ...body], i) => {
+      const x = 187 + i * 373, active = frame === i + 1;
+      const bright = frame === 0 || active;
+      const color = bright ? ["#86CBF8", "#F9BD59", "#80DABE"][i] : "#95A5BA";
+      const common = { family: font, anchor: "middle" };
+      return `${active ? `<rect x="${i * 373}" y="81" width="374" height="4" fill="${color}"/>` : ""}
+        <g transform="translate(${x - 25} 120)" stroke="${color}" fill="none" stroke-width="4.1" stroke-linecap="round" stroke-linejoin="round">${OUTCOME_ICONS[i]}</g>
+        ${text(x, 222, title, { ...common, size: zh ? 33 : 30, weight: 700, fill: color })}
+        ${body.map((line, j) => text(x, 280 + j * 40, line, { ...common, size: zh ? 26 : 25, fill: bright ? "#F3F6F9" : "#C0C9D5" })).join("")}`;
+    };
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="418">
+      <rect width="1120" height="418" fill="#121822"/>
+      ${owlMark(30, 12, 56)}
+      ${text(91, 50, "OwlGate", { family: "Inter", size: 28, weight: 700, fill: "#F8FAFC" })}
+      ${text(1078, 49, caption, { family: font, size: 23, fill: "#CED6E0", anchor: "end" })}
+      <path d="M0 83H1120M373 125V378M747 125V378" stroke="#334152" stroke-width="1.6"/>
+      ${columns.map(column).join("")}
+    </svg>`;
+    return { svg, delay: frame === 0 ? 3800 : 2800 };
+  });
+}
+
 export const reviewDemo = () => caseDemo(REVIEW, "PR #178", REVIEW_DONE, [2400, 2750, 2550, 3000]);
 
 const DELEGATION = {

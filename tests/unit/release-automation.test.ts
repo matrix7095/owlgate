@@ -70,7 +70,7 @@ function makeBaseInput(overrides: Partial<QuietWindowInput> = {}): QuietWindowIn
 }
 
 describe("syncVersionFiles", () => {
-  it("updates only the English install command and preserves historical links and the showcase watermark", () => {
+  it("updates both README install commands and preserves historical links and the showcase watermark", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-readme-"));
     tempDirs.push(dir);
     writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "2.0.0-rc.1" }));
@@ -81,12 +81,10 @@ describe("syncVersionFiles", () => {
       "npm install -g " + archive + tag + ".tar.gz",
       "<!-- owlgate:showcase-synced 1.0.0 -->",
     ].join("\r\n");
-    const legacy = join(dir, "README.zh-CN.md");
-    writeFileSync(legacy, "[OwlGate](./README.md)");
-    writeFileSync(join(dir, "README.md"), example("v1.0.0"));
-    expect(syncVersionFiles(dir, { skipBuild: true }).updatedFiles).toEqual(["README.md"]);
-    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe(example("v2.0.0-rc.1"));
-    expect(readFileSync(legacy, "utf8")).toBe("[OwlGate](./README.md)");
+    const names = ["README.md", "README.zh-CN.md"];
+    for (const name of names) writeFileSync(join(dir, name), example("v1.0.0"));
+    expect(syncVersionFiles(dir, { skipBuild: true }).updatedFiles).toEqual(names);
+    for (const name of names) expect(readFileSync(join(dir, name), "utf8")).toBe(example("v2.0.0-rc.1"));
     expect(syncVersionFiles(dir, { skipBuild: true }).updatedFiles).toEqual([]);
   });
 

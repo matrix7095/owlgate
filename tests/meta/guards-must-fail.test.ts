@@ -610,6 +610,9 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         "$ owlgate mistyped",
         "```",
       ].join("\n"),
+      readmeZh: '[English](./README.md)\n<img src="./docs/media/missing.svg" alt="">',
+      sitePages: { "docs/site/pages/plan-zh.md": "`owlgate review --misspelled`\n`owlgate reveiw --json`" },
+      getCommandKnownFlags: () => [],
       legacyLinks: { "docs/guide/usage.zh-CN.md": "[Wrong](./README.md)" },
       manifest: {
         description: "",
@@ -628,6 +631,13 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-ps`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate mistyped`"))).toBe(true);
     expect(res.errors).toContain("docs/guide/usage.zh-CN.md must link to usage.md.");
+    expect(res.errors).toContain("README.md must link to README.zh-CN.md.");
+    expect(res.errors).toContain("README.zh-CN.md must include the Chinese quick start.");
+    expect(res.errors).toContain("Both READMEs must use the same commands and agent prompts.");
+    expect(res.errors).toContain("README.zh-CN.md links to missing artwork: docs/media/missing.svg");
+    expect(res.errors).toContain("Missing or untracked demo: docs/media/improve-zh.gif");
+    expect(res.errors).toContain("docs/site/pages/plan-zh.md documents unknown flag `--misspelled` for `owlgate review`.");
+    expect(res.errors).toContain("docs/site/pages/plan-zh.md references unknown command `owlgate reveiw`.");
     expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
     expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/improve.gif");
     expect(res.errors).toContain("README.md needs a demo with alt text: docs/media/review.gif");

@@ -228,7 +228,10 @@ async function shoot(shots, trees) {
         if (overflow <= 1 || height >= 4000) break;
         height = Math.min(4000, height + overflow);
       }
-      out.set(shot.file, await tab.locator("#root").screenshot({ animations: "disabled", caret: "hide" }));
+      const options = { animations: "disabled", caret: "hide" };
+      out.set(shot.file, shot.clipHeight
+        ? await tab.screenshot({ ...options, clip: { x: 0, y: 0, width: shot.width, height: shot.clipHeight } })
+        : await tab.locator("#root").screenshot(options));
       // A wider desktop font can clip short names even when the default screenshot matches.
       // Stress the same tree after capture so the platform font never enters the baselines.
       if (shot.width === NARROW_WIDTH && /^(timeline_(host|project|worktree)|settings_policy)(_en)?$/.test(shot.scenario)) {
@@ -297,7 +300,7 @@ async function main() {
   const readme = only ? [] : README_VIEWS;
   // The panel chooses image paths at mount time, before Chromium applies the theme.
   const panels = names.flatMap((scenario) => THEMES.map((theme) => ({ id: `${scenario}.${theme}`, scenario, theme })));
-  const showcase = readme.map((v) => ({ id: `readme:${v.out}`, scenario: v.scenario, acts: v.acts, theme: "dark", file: v.out }));
+  const showcase = readme.map(({ out, theme = "dark", ...view }) => ({ ...view, id: `readme:${out}`, theme, file: out }));
   const jobs = [...panels, ...showcase];
   console.log(`Rendering ${jobs.length} panel trees with Orca ${PIN.tag} ...`);
   const trees = new Map(renderTrees(jobs).map((r) => [r.id, r.id.startsWith("readme:") ? rename(r.tree) : r.tree]));

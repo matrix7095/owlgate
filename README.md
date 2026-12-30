@@ -1,106 +1,130 @@
-# <img src="./assets/icon.png" alt="" width="44" height="44"> OwlGate
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/media/branch-dark.svg">
+    <img src="./docs/media/branch.svg" width="600" alt="">
+  </picture>
+</p>
+
+<h1 align="center">OwlGate</h1>
+
+English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095.github.io/owlgate/start.html) · [For agents](#for-agents) · [Orca plugin](https://orca.dev/plugins/matrix7095/owlgate)
 
 **You set the direction. Agents make the improvements.**
 
-Coding agents that improve a project on their own tend to cause two problems: they build features nobody needs, and nobody else checks their code. OwlGate reviews the plan before any code is written: is the change worth making, and does it fit the project scope, meaning what the project does and does not do? After the commit, a different agent reviews the code. Any change of direction is your decision.
+I want my agent to work out what to improve next. My worry is that each change can make sense on its own, and six months later I barely recognize my own project.
 
-OwlGate is a plugin for [Orca](https://orca.dev/), the app that runs your coding agents. To install it:
+**That’s why my requests get reviewed too.** OwlGate is an open source [Orca](https://orca.dev/) plugin for autonomous coding agents. It checks plans against your project scope and asks a second agent for an independent code review. Routine work can proceed. You decide whether the project takes on new responsibilities.
 
 ```sh
 orca plugin install matrix7095/owlgate
 ```
 
-[Set it up](#quick-start) · [I am an agent](#for-agents) · [Plugin page](https://orca.dev/plugins/matrix7095/owlgate)
+[Set up your project](#quick-start) · [How it works](#how-owlgate-works) · [Explore without installing](#find-opportunities-with-an-external-agent)
 
-**A real case: an agent found and fixed a problem on its own.** In this repository, 15 of 21 reviews and plan reviews ended with a message that woke the agent again, although it needed no action. The agent proposed that OwlGate collect this message earlier. The plan was approved in the first round, the fix took about seven lines of product code, and another agent's review passed. The agent stopped at the pull request, and the owner merged it: [PR #357](https://github.com/matrix7095/owlgate/pull/357).
+## Two bowls or a delivery service?
 
-![Real case from PR #357. An agent finds a problem and writes a plan, OwlGate approves it, another agent reviews the code and the owner merges it.](./docs/media/improve.gif)
+Imagine you run a noodle shop. Lunch should be on the table in ten minutes. A staff member sees the line to order blocking pickup and proposes opening a second window. The manager spots an empty stretch of counter. Moving the pickup sign might be enough. A colleague checks the wait and watches for mix-ups.
 
-| Who | Does what |
+**You own the shop. The agent works the counter. OwlGate plays the manager’s part in reviewing changes.** Asking someone to take two bowls next door today doesn’t put “We deliver” on tomorrow’s menu. You decide whether the shop starts taking delivery orders.
+
+## How OwlGate works
+
+Your requests and the agent’s ideas go through the same review.
+
+| When | Who does what |
 | --- | --- |
-| **You** | Define the project scope and how far agents may go on their own: up to a pull request, for example, or including the merge. |
-| **Your agents** | Look for improvements, write the plan, implement and test it. You start them, or your own scheduler does. |
-| **OwlGate** | Reviews each plan and answers: approved, revise, not worth doing, or your decision. Has another agent review the commit. Writes no code itself. |
+| At setup | You and your agent record the [project scope](https://matrix7095.github.io/owlgate/scope.html) under `Project Scope` in `AGENTS.md`. OwlGate reads the copy on the default branch. A proposal can’t expand its own authority by editing that file. |
+| Before coding | The agent runs `owlgate oracle plan <plan-file.md>`. Oracle, the [plan reviewer](https://matrix7095.github.io/owlgate/plan.html), looks for a simpler way. It can recommend leaving things alone if upkeep outweighs the benefit. A change of direction comes back to you. |
+| After a commit | The agent runs `owlgate review`. OwlGate asks another agent for an [independent review](https://matrix7095.github.io/owlgate/review.html). If it finds a defect, the author gets the evidence, fixes the code and asks for another review. |
 
-"Not worth doing" is a normal result. The answer gives the reason and says when to reconsider.
+You or your scheduler start the next round. The agent checks whether the previous change helped, then looks at new packages, APIs, tools and techniques from other open source projects. You can step in at any time.
+
+When two reversible options are hard to choose between, you can [delegate that choice for a limited time](https://matrix7095.github.io/owlgate/overnight.html).
 
 ## Quick Start
 
-Needs Node.js 24+ and Orca 1.4.292+ with a coding agent, such as Claude Code, Codex or Antigravity.
+Use Node.js 24+, Orca 1.4.292+ and a coding agent such as Claude Code, Codex or Antigravity configured in Orca.
 
-1. Install the plugin. Orca shows the source, the access OwlGate asks for and a fingerprint. If you trust it, run the approval command Orca prints.
+1. Install the [Orca plugin](https://orca.dev/plugins/matrix7095/owlgate). Check the source, permissions and fingerprint. Run the approval command Orca shows only if you trust the plugin.
 
    ```sh
    orca plugin install matrix7095/owlgate
    ```
 
-2. Press `Mod+Alt+G` to open OwlGate. Press **Install CLI** if the panel asks for it, then **Install all** under **Settings → Host & System → Agent Setup**.
+2. Open OwlGate with `Mod+Alt+G`. Choose **Install CLI** if prompted. Under **Settings → Host & System → Agent Setup**, choose **Install all**.
 
-3. In your repository, say this to your agent. It inspects the project without changing it, then drafts the project scope with you. It writes nothing until you agree.
+3. Start a new agent session in your repository. The agent checks the project first. If the scope is missing, it drafts one with you. It waits for your agreement before writing to the project.
 
    ```text
    Use the owlgate skill to set up OwlGate in this project.
    ```
 
-4. Then say this. It picks one improvement and leaves a pull request for you to merge, or reports that no change is worth making.
+4. Give the agent room to choose the work. This example lets it open a pull request and leaves the merge to you.
 
    ```text
-   Improve this project with OwlGate and stop at a reviewed pull request.
+   Improve this project with OwlGate. Follow a task your users do often. Check recent upstream changes and how others solve the same problem. Follow the project's review process. Stop at a reviewed pull request, or tell me why you would leave things as they are.
    ```
 
-<details>
-<summary>Only the CLI, or a pinned release</summary>
+Have a request of your own? [See an example](https://matrix7095.github.io/owlgate/start.html#set-a-goal).
 
-Without the sidebar:
+[Next time, check whether the change helped](https://matrix7095.github.io/owlgate/improve.html#a-promise-to-look-again). If the agent stops early, it should tell you why or which decision it needs.
+
+**Inspect the policy.** With the CLI installed, `owlgate policy test --explain` previews the rule and possible reviewers for your changes. It starts no review and publishes no status.
+
+<details>
+<summary>Use the CLI without the sidebar, or pin a release</summary>
+
+Reviews still run in Orca.
 
 ```sh
 npm install -g owlgate
 owlgate guidance install
 ```
 
-Already have project or personal instructions? [Keep only the reminders you need](./docs/guide/usage.md#avoid-duplicate-reminders).
-
-A fixed version:
+For a specific release, replace the npm install line with the following command.
 
 ```sh
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.10.tar.gz
 ```
 
-On a paired host, use `owlgate upgrade --check --json` to find the [non-interactive upgrade command](./docs/guide/usage.md#upgrade-the-paired-cli).
+[Avoid duplicate reminders](./docs/guide/usage.md#avoid-duplicate-reminders) · [Upgrade a paired host](./docs/guide/usage.md#upgrade-the-paired-cli)
+
+</details>
+
+<details>
+<summary>Which decisions stay with me?</summary>
+
+![Routine changes proceed within existing permissions. Defects go back to the author. New responsibilities come back to you.](./docs/media/improve.gif)
 
 </details>
 
 ## For agents
 
+[Agent index](https://matrix7095.github.io/owlgate/llms.txt) · [Workflow and stop conditions](./docs/guide/agent-workflow.md) · [JSON protocol](./docs/protocol.md)
+
 ### Find opportunities with an external agent
 
-Give the agent the [project-improve directory](https://github.com/matrix7095/owlgate/tree/main/skills/project-improve) or paste these two lines with the target repository URL.
+No Orca or OwlGate installation is needed for research. Give a coding agent the [discovery skill](./skills/project-improve/SKILL.md) and a repository it may read. Replace `<repository URL>`. This request keeps the findings in your conversation.
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
-Explore <repository URL>. If we started today with the same purpose, what could people do for the first time or stop doing? Consider successful workflows, project health and lessons from elsewhere. Check history as ideas emerge and before posting. Post qualifying evidence directly where permitted. Otherwise skip it. Report coverage and gaps, then stop.
+Study <repository URL> read-only. If we built it today for the same users, what could they do for the first time, or stop doing? Check a real workflow, past decisions and recent work elsewhere. Give me the revision, evidence and open questions here. Do not edit, post, schedule or delegate.
 ```
-
-The agent chooses how to explore. No OwlGate installation or specific search service is required. [Install the skill and hand off the findings](./docs/guide/agent-workflow.md#improve-a-project)
 
 ### Handle a change in the project
 
-Read the [operator skill](./skills/owlgate/SKILL.md), then follow the procedure that fits:
+Start with the [operator skill](./skills/owlgate/SKILL.md). For a new repository, run `owlgate doctor --json` and follow [Set up a project](./docs/guide/agent-workflow.md#set-up-a-project). For an owner's request, a defect or your own idea, follow [Improve a project](./docs/guide/agent-workflow.md#improve-a-project).
 
-- **A project you have never seen:** [Set up a project](./docs/guide/agent-workflow.md#set-up-a-project). Start with `owlgate doctor --json`. It changes nothing in the project.
-- **A request, a defect or your own idea:** [Improve a project](./docs/guide/agent-workflow.md#improve-a-project).
-- **Stop** on `NO_CHANGE`, `ASK_OWNER` or `CONFIRM`, and where your permission ends: [what each answer means](./docs/guide/agent-workflow.md#read-the-answer).
+[Read the answer](./docs/guide/agent-workflow.md#read-the-answer). Stop on `NO_CHANGE` and report when to reconsider. Pause the affected action on `ASK_OWNER`, `CONFIRM` or `SCOPE_OWNER_REQUIRED`, and wherever your permission ends. To change OwlGate itself, see [AGENTS.md](./AGENTS.md).
 
-Changing OwlGate itself? Start with [AGENTS.md](./AGENTS.md).
+## What you can use today
 
-## What is proven so far
-
-- **Available now:** plan review and code review. In [PR #178](https://github.com/matrix7095/owlgate/pull/178) a review caught a real bug.
-- **Done once:** an improvement that an agent started and completed on its own, [PR #357](https://github.com/matrix7095/owlgate/pull/357).
-- **Not verified yet:** whether a scheduled run completes the whole workflow unattended, and whether improvements still pay off months later. OwlGate reminds and records. It cannot force an agent to follow the workflow.
+- **Available today.** [Plan review](https://matrix7095.github.io/owlgate/plan.html), [independent code review](https://matrix7095.github.io/owlgate/review.html) and time-limited delegation. The local push hook only sends a reminder.
+- **Our goal.** Make this easy to adopt in any project. Each time your agent returns, it checks whether the last change helped and looks for the next opportunity. The project’s purpose carries across tools.
+- **What to check.** Which step has disappeared for users? Which questions no longer reach you? What will you have to maintain? [Check the result](https://matrix7095.github.io/owlgate/report.html).
 
 ## Learn more
 
-[Usage guide](./docs/guide/usage.md) · [Docs site](https://matrix7095.github.io/owlgate/) · [CLI reference](./docs/guide/usage.md#cli-reference) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
+[Documentation](https://matrix7095.github.io/owlgate/) · [Usage guide](./docs/guide/usage.md) · [CLI reference](https://matrix7095.github.io/owlgate/cli.html) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
-<!-- owlgate:showcase-synced 5.4.9 -->
+<!-- owlgate:showcase-synced 6.0.10 -->

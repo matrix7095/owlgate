@@ -22,7 +22,7 @@ import { modelRoutingSvg } from "./model-routing.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
 import { pushCheckSvg } from "./push-check.mjs";
 import { reviewScopeSvg } from "./review-scope.mjs";
-import { screenshotSvg } from "./screenshots.mjs";
+import { screenshotNames, screenshotSvg } from "./screenshots.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CACHE = join(ROOT, "node_modules", ".cache", "owlgate-media");
@@ -36,7 +36,8 @@ const option = (name, fallback) => { const i = args.indexOf(`--${name}`); return
 // A source with `frames` is an animated GIF; the others are PNGs. The panel images (host, attention,
 // plan, fix, lease, policy) come from the real panel code: see tools/panel-render and `pnpm run panel:update`.
 export const SOURCES = [
-  { out: "docs/media/improve.gif", frames: improveDemo, scale: 2 },
+  { out: "docs/media/improve.gif", frames: improveDemo, scale: 1 },
+  { out: "docs/media/improve-zh.gif", frames: () => improveDemo("zh"), scale: 1 },
   { out: "docs/media/review.gif", frames: reviewDemo, scale: 2 },
   { out: "docs/media/delegation.gif", frames: delegationDemo, scale: 2 },
   { out: "docs/media/plan-results.png", svg: planResultsSvg, scale: 2 },
@@ -44,10 +45,10 @@ export const SOURCES = [
   { out: "docs/media/push-check.png", svg: pushCheckSvg, scale: 2 },
   { out: "docs/media/model-routing.png", svg: modelRoutingSvg, scale: 2 },
   { out: "assets/cover.png", svg: () => coverSvg(), scale: 1 },
-  ...["review", "attention", "delegation"].map((name) => ({ out: `assets/screenshots/${name}.png`, svg: () => screenshotSvg(name), scale: 1 })),
+  ...screenshotNames.map((name) => ({ out: `assets/screenshots/${name}.png`, svg: () => screenshotSvg(name), scale: 1 })),
 ];
 
-const SITE_PAGES = ["index", "agents", "improve", "plan", "review", "models"];
+const SITE_PAGES = ["index", "start", "agents", "improve", "plan", "review", "models"].flatMap((key) => [key, `${key}-zh`]);
 
 function loadTool(name) {
   for (const base of [ROOT, CACHE]) {
