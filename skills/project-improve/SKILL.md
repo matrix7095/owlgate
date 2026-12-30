@@ -23,7 +23,7 @@ For example, if two importers fail, check whether one passes the wrong format an
 
 **If we started today, serving the same people and pursuing the same purpose, what could they do for the first time? What could they stop doing?**
 
-Explore beyond known problems. A real need can lead to an unfamiliar practice. A new capability can reveal an opportunity nobody has asked for. These questions are starting points, with no fixed order, priorities or quotas. Follow promising leads beyond them.
+For an open brief, draw leads from actual use, maintenance history or new capabilities. Given the evidence so far, which lead is most likely to help someone reach a goal, avoid repeated work or prevent harm? Prefer checking that lead to exploring another variation with the same impact and remedy. Explore these questions or follow other leads in any order, without quotas.
 
 | Perspective | Questions worth exploring |
 | --- | --- |
