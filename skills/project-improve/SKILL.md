@@ -23,7 +23,7 @@ For example, if two importers fail, check whether one passes the wrong format an
 
 **If we started today, serving the same people and pursuing the same purpose, what could they do for the first time? What could they stop doing?**
 
-Explore beyond known problems. A real need can lead to an unfamiliar practice. A new capability can reveal an opportunity nobody has asked for. These questions are starting points, with no fixed order, priorities or quotas. Follow promising leads beyond them.
+For a broad search, follow a successful task or a change that shipped. If every known bug were fixed, what work would remain? Who can already skip it? Explore these questions or pursue other leads in any order, without quotas.
 
 | Perspective | Questions worth exploring |
 | --- | --- |
@@ -42,6 +42,8 @@ Explore beyond known problems. A real need can lead to an unfamiliar practice. A
 
 What changed between the original need, the decision, delivery and actual use? What do several individually reasonable changes add up to? Does the improvement process itself cost more than it returns or keep surfacing the same kind of finding?
 
+Could the next check change the impact or what to do next? Move on from equivalent variations. Keep clear defects and credible risks of serious harm, however rare.
+
 Could reuse, simplification or removal meet the need? When would adding a capability, redesigning a component, reversing a change or leaving things alone serve people better? Who benefits and who takes on the ongoing cost?
 
 ## Match the evidence to the claim
@@ -52,6 +54,7 @@ A failure is only one kind of evidence. Distinguish what others report from what
 
 - For a new capability, connect a user's goal to a documented capability and show where today's workflow ends.
 - For friction, show the steps, handoffs, waits or resource use on a successful path. Separate measured costs from possible savings.
+- For technical debt, show work a design keeps causing, such as updating one rule by hand in several places. Check why the copies differ. The cost is evidence even when savings are unknown.
 - For simplification or removal, trace who depends on each copy of a rule, piece of state or fallback. Check compatibility and remaining callers.
 - For a defect, compare the promised and observed results under the same conditions.
 
