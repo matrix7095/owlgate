@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildSite } from "../../tools/build-docs.mjs";
+import { discoverySvg } from "../../tools/media/discovery.mjs";
 import { checkDocsConsistency } from "../../tools/showcase-sync.js";
 
 const dir = mkdtempSync(join(tmpdir(), "owlgate-pages-"));
@@ -54,6 +55,7 @@ describe("GitHub Pages", () => {
       expect(read(`agents${suffix}.html`)).toContain(handoff);
       expect(read(`improve${suffix}.html`)).toContain('id="scheduled-handoff"');
     }
+    expect(read("index.html")).toContain('id="what-if-everything-works"');
     expect(read("index-zh.html")).toContain("无论需求由你还是 Agent 提出");
     expect(read("index.html")).toContain("whether the idea came from you or an agent");
     expect(read("index.html")).toContain('id="how-it-works"');
@@ -65,6 +67,32 @@ describe("GitHub Pages", () => {
       expect(read(path)).toBe(readFileSync(join("skills/owlgate", path), "utf8"));
     }
     expect(read("llms.txt")).toBe(readFileSync("llms.txt", "utf8"));
+  });
+
+  it("shares the localized discovery diagram and its mobile source with GitHub", () => {
+    buildSite(content, output);
+    for (const suffix of ["", "-zh"]) {
+      const home = read(`index${suffix}.html`);
+      const readme = readFileSync(suffix ? "README.zh-CN.md" : "README.md", "utf8");
+      for (const [attr, variant] of [["srcset", "-mobile"], ["src", ""]]) {
+        const file = `media/discovery${suffix}${variant}.svg`;
+        expect(home).toContain(`${attr}="${file}"`);
+        expect(readme).toContain(`${attr}="./docs/${file}"`);
+        expect(read(file)).toBe(discoverySvg(suffix ? "zh" : "en", variant === "-mobile"));
+        expect(read(file)).toContain(suffix ? "开源项目" : "Open source");
+      }
+      for (const page of [home, readme]) {
+        expect(page).toMatch(/alt="[^"]*project-improve[^"]*GitHub Issue[^"]*Orca [Bb]ot[^"]*OwlGate/);
+      }
+    }
+  });
+
+  it("rejects a missing mobile diagram even when the fallback exists", () => {
+    const source = join(dir, "missing-figure");
+    cpSync(content, source, { recursive: true });
+    const path = join(source, "index-zh.md");
+    writeFileSync(path, readFileSync(path, "utf8").replace("discovery-zh-mobile.svg", "missing-mobile.svg"));
+    expect(() => buildSite(source, output)).toThrow("missing-mobile.svg");
   });
 
   it("rejects a broken topic link or a command that differs in translation", () => {

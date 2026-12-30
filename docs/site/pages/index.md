@@ -32,7 +32,7 @@ One day you ask someone to take two bowls next door. Putting “We deliver” on
 
 ## How OwlGate works
 
-The project records its scope and review process in the repository. Agents can follow the same agreement across models and tools.
+The project records its scope and review process in the repository. Agents can follow the same agreement across models and tools. You can start a round yourself or step in at any time.
 
 ### Agree on what the project does
 
@@ -44,23 +44,26 @@ The agent runs `owlgate oracle plan <plan-file.md>`. Oracle, the [plan reviewer]
 
 ### Bring in a second agent
 
-After committing, the author runs `owlgate review`. OwlGate asks another agent in Orca to [review the commit](./review.md). If the reviewer finds a defect, the author gets the evidence, fixes the code and asks for another review.
+After committing, the author runs `owlgate review`. OwlGate asks another agent to [review the commit](./review.md). The author uses the evidence to fix defects and requests another review. Agents follow the agreed process. The local push check only sends a reminder.
 
 <a id="explore"></a>
 
-## What if everything works?
+<a id="what-if-everything-works"></a>
 
-Check whether the last change helped, then follow someone through a routine task. Even when everything works, a new SDK might let the user skip a step or replace code the project maintains.
+## How agents find the next improvement
 
-On the OwlGate project, an external agent uses [project-improve](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) daily. An authorized writer shares evidence in GitHub Issues. Every ten minutes, an Orca bot checks permissions and work in progress before assigning a task. [See how research reaches the bot](./improve.md#scheduled-handoff).
+Orca schedules our tasks. Agents research and implement changes. [See schedules and prompts ›](./improve.md#scheduled-handoff)
 
-You can start a round yourself, use an existing scheduler or step in at any time. Agents follow the project’s agreement. The local push check only sends a reminder.
+<picture>
+  <source media="(max-width: 60em)" srcset="../../media/discovery-mobile.svg">
+  <img src="../../media/discovery.svg" alt="An external agent uses project-improve daily to study user workflows, SDK updates and open source projects. Authorized writers share evidence in GitHub Issues. An Orca bot checks every ten minutes and assigns eligible tasks. Agents implement changes. OwlGate reviews plans and code. The next round checks the result.">
+</picture>
 
 [Get started](./start.md) · [For agents](./agents.md) · [Browse commands](./cli.md)
 
 ### Explore without installing
 
-Replace `<repository URL>` with the repository address. Send the prompt to an agent that can read it. This prompt limits the [discovery skill](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) to read-only research and keeps findings in the conversation.
+Replace `<repository URL>` with the repository address. Send the prompt to an agent that can read it. This prompt limits [project-improve](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) to read-only research and keeps findings in the conversation.
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md

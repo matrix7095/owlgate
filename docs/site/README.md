@@ -10,6 +10,8 @@ Each file in [pages](pages) has a matching `-zh.md` file. Edit both. The opening
 
 The source of [llms.txt](../../llms.txt) lives at the repository root. The build copies it unchanged. Link to the [agent workflow](../guide/agent-workflow.md) for the full procedure and [the protocol](../protocol.md) for machine-readable results. Keep commands, prompts and answer fields in English in both editions. Never translate a decision or add a separate procedure to the site.
 
+The discovery diagrams in both READMEs and home pages share [one drawing](../../tools/media/discovery.mjs). Run `pnpm run media:check` and copy the four reviewed `discovery*.svg` files from `.media-check/after/docs/media/` to `docs/media/`. Each language has a landscape and a portrait layout. Each SVG adapts to the reader's color scheme. Keep the text alternatives and the link to the scheduling example in both editions.
+
 ## Checking the result
 
 - Run `pnpm run docs:check` and `pnpm run docs:build`. Stage new media first. Check the topic switcher, links from both READMEs, primary actions and old bookmarks. The two languages should work without JavaScript. Copying a command only writes to the clipboard.

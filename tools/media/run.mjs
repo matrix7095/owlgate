@@ -17,6 +17,7 @@ import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coverSvg } from "./cover.mjs";
 import { delegationDemo, improveDemo, reviewDemo } from "./demos.mjs";
+import { discoverySvg } from "./discovery.mjs";
 import { encodeGif } from "./gif.mjs";
 import { modelRoutingSvg } from "./model-routing.mjs";
 import { planResultsSvg } from "./plan-results.mjs";
@@ -33,9 +34,13 @@ const option = (name, fallback) => { const i = args.indexOf(`--${name}`); return
 
 // Each source renders to one committed image. README images are drawn at 2x for sharp text on high-density screens.
 // The catalog cover must stay exactly 1600 x 1000 (docs/design/identity.md), so it renders at 1x.
-// A source with `frames` is an animated GIF; the others are PNGs. The panel images (host, attention,
+// Keep theme-aware diagrams as SVG. Render the remaining sources to GIF or PNG. The panel images (host, attention,
 // plan, fix, lease, policy) come from the real panel code: see tools/panel-render and `pnpm run panel:update`.
 export const SOURCES = [
+  ...["en", "zh"].flatMap((locale) => [false, true].map((mobile) => ({
+    out: `docs/media/discovery${locale === "zh" ? "-zh" : ""}${mobile ? "-mobile" : ""}.svg`,
+    svg: () => discoverySvg(locale, mobile),
+  }))),
   { out: "docs/media/improve.gif", frames: improveDemo, scale: 1 },
   { out: "docs/media/improve-zh.gif", frames: () => improveDemo("zh"), scale: 1 },
   { out: "docs/media/review.gif", frames: reviewDemo, scale: 2 },
@@ -75,7 +80,10 @@ function renderAll(resvg, gifenc, targetDir) {
   }).render();
   const rendered = [];
   for (const src of SOURCES) {
-    const bytes = src.frames ? encodeGif(src.frames(), { render: (svg) => render(svg, src.scale), gifenc }) : render(src.svg(), src.scale).asPng();
+    let bytes;
+    if (src.frames) bytes = encodeGif(src.frames(), { render: (svg) => render(svg, src.scale), gifenc });
+    else if (src.out.endsWith(".svg")) bytes = Buffer.from(src.svg());
+    else bytes = render(src.svg(), src.scale).asPng();
     const dest = join(targetDir, src.out);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, bytes);

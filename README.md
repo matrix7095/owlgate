@@ -41,9 +41,18 @@ The project records its scope and review process in the repository. Agents can f
 | Before coding | The agent runs `owlgate oracle plan <plan-file.md>`. Oracle, the [plan reviewer](https://matrix7095.github.io/owlgate/plan.html), looks for a simpler way. It can recommend leaving things alone if upkeep outweighs the benefit. A change of direction comes back to you. |
 | After a commit | The agent runs `owlgate review`. OwlGate asks another agent for an [independent review](https://matrix7095.github.io/owlgate/review.html). If it finds a defect, the author gets the evidence, fixes the code and asks for another review. |
 
-On the OwlGate project, an external agent uses [project-improve](./skills/project-improve/SKILL.md) daily to check the last change, examine new SDKs and study other open source projects. An authorized writer shares evidence in GitHub Issues. Every ten minutes, an Orca bot checks permissions and work in progress before assigning a task. [See how research reaches the bot](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff).
-
 You can start a round yourself or step in at any time. For reversible engineering choices, you can [delegate a decision for a limited time](https://matrix7095.github.io/owlgate/overnight.html).
+
+## How agents find the next improvement
+
+Orca schedules our tasks. Agents research and implement changes. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 60em)" srcset="./docs/media/discovery-mobile.svg">
+    <img src="./docs/media/discovery.svg" alt="An external agent uses project-improve daily to study user workflows, SDK updates and open source projects. Authorized writers share evidence in GitHub Issues. An Orca bot checks every ten minutes and assigns eligible tasks. Agents implement changes. OwlGate reviews plans and code. The next round checks the result.">
+  </picture>
+</p>
 
 ## Quick Start
 
@@ -108,7 +117,7 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.t
 
 ### Find opportunities with an external agent
 
-No Orca or OwlGate installation is needed for research. Give a coding agent the [discovery skill](./skills/project-improve/SKILL.md) and a repository it may read. Replace `<repository URL>`. This request keeps the findings in your conversation.
+No Orca or OwlGate installation is needed for research. Give a coding agent the [project-improve skill](./skills/project-improve/SKILL.md) and a repository it may read. Replace `<repository URL>`. This request keeps the findings in your conversation.
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md

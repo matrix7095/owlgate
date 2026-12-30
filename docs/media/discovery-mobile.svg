@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="en" width="352" height="524" viewBox="0 0 352 524" stroke-linecap="round" stroke-linejoin="round">
+<title>How agents find the next improvement</title>
+<style>
+svg{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;--ink:#1d1d1f;--sub:#545459;--wire:#85858c;--tone:#c8780a;--link:#884b00;--paper:#fff}
+@media(prefers-color-scheme:dark){svg{--ink:#f5f5f7;--sub:#bdbdc3;--wire:#82828b;--tone:#f1b557;--link:#ffc265;--paper:#151517}}
+</style>
+<path d="M54 71v4q0 17-17 17H32M176 71v4q0 17-17 17H37M298 71v4q0 17-17 17H159" fill="none" stroke="var(--wire)" stroke-width="2"/>
+<path d="M32 92q-9 0-9 11v9" fill="none" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(23 112) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
+<circle cx="32" cy="92" r="3.5" fill="var(--paper)" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(41.5 6.5) scale(1.0416666666666667)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="m7.7 8.3 13.8 5.2-6.1 1.9-1.9 6zM5 5 3 3M2 10.1H4.1M10.1 2V4.1M16 4l-2 2M4 16l2-2"/><path stroke="var(--tone)" d="m16 16 5 5"/></g>
+<text x="54" y="57" font-family="inherit" font-size="13.2" font-weight="500" fill="var(--ink)" text-anchor="middle">User workflows</text>
+<g transform="translate(163.5 6.5) scale(1.0416666666666667)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="m12 2 9 5.1v9.8l-9 5.1-9-5.1V7.1zM3 7.1l9 5 9-5M12 12.1V22"/><path stroke="var(--tone)" d="m7.5 4.6 9 5.1v4.5"/></g>
+<text x="176" y="57" font-family="inherit" font-size="13.2" font-weight="500" fill="var(--ink)" text-anchor="middle">SDK updates</text>
+<g transform="translate(285.5 6.5) scale(1.0416666666666667)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="M6 8v8m.5-.5c.5-6 11 .1 11-7.7"/><circle cx="6" cy="5" r="2.6"/><circle cx="6" cy="19" r="2.6"/><circle cx="17.5" cy="5" r="2.6" stroke="var(--tone)"/></g>
+<text x="298" y="57" font-family="inherit" font-size="13.2" font-weight="500" fill="var(--ink)" text-anchor="middle">Open source</text>
+<g transform="translate(1 129) scale(0.6875)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="M44 45 59 60" stroke-width="6"/><circle cx="27.5" cy="27.5" r="21.9" fill="var(--paper)" stroke-width="3.5"/><path d="M16 32 25 23 32 30 40 22" stroke="var(--tone)" stroke-width="3.6"/><circle cx="25" cy="23" r="2.6" fill="var(--tone)" stroke="none"/><circle cx="40" cy="22" r="2.6" fill="var(--tone)" stroke="none"/></g>
+<text x="67" y="147" font-family="inherit" font-size="18" font-weight="660" fill="var(--ink)" letter-spacing="-0.48">External agent</text>
+<text x="67" y="172" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Daily project-improve scan</text>
+<path d="M23 183v34" fill="none" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(23 217) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
+<g transform="translate(1 227) scale(0.6875)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="M17 5h24l12 12v34a5 5 0 0 1-5 5H17a5 5 0 0 1-5-5V10a5 5 0 0 1 5-5Z" fill="var(--paper)" stroke-width="3.2"/><path d="M40 5v10a3 3 0 0 0 3 3h9M21 22h8m-8 10h18M21 42h10" stroke-width="3.2"/><circle cx="46" cy="47" r="13" fill="var(--paper)" stroke="var(--tone)" stroke-width="3.6"/><circle cx="46" cy="47" r="3.65" fill="var(--tone)" stroke="none"/></g>
+<text x="67" y="245" font-family="inherit" font-size="18" font-weight="660" fill="var(--ink)" letter-spacing="-0.48">GitHub Issue</text>
+<text x="67" y="270" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Post if authorized</text>
+<path d="M23 281v34" fill="none" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(23 315) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
+<g transform="translate(1 325) scale(0.6875)" fill="none" stroke="var(--ink)" stroke-width="1.75"><path d="M32 18V8M4 31v7m56-7v7" stroke-width="3.6"/><rect x="9.5" y="17" width="45" height="35" rx="11" stroke-width="3.5" fill="var(--paper)"/><path d="M23 31v6m16-6v5" stroke-width="4.5"/><circle cx="32" cy="6" r="4" fill="var(--tone)" stroke="none"/><circle cx="49" cy="47.5" r="12.5" stroke="var(--tone)" fill="var(--paper)" stroke-width="3.3"/><path d="M49 41v7l4 2" stroke="var(--tone)" stroke-width="2.85"/></g>
+<text x="67" y="343" font-family="inherit" font-size="18" font-weight="660" fill="var(--ink)" letter-spacing="-0.48">Orca bot</text>
+<text x="67" y="368" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Check &amp; assign every 10 min</text>
+<path d="M23 379v34" fill="none" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(23 413) rotate(90)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
+<rect x="1" y="423" width="44" height="44" rx="9.68" fill="#12161e"/><g transform="translate(1 423) scale(0.171875)">
+    <path fill="#E8A33A" d="M54 90 43 62Q40 54 49 56L82 65Q128 50 174 65L207 56Q216 54 213 62L202 90C225 142 204 218 128 218C52 218 31 142 54 90Z"/>
+    <path fill="#F8CF84" d="M128 100C108 65 57 79 57 119C57 153 96 173 128 145C160 173 199 153 199 119C199 79 148 65 128 100Z"/>
+    <circle cx="94" cy="119" r="27" fill="#12161E"/><circle cx="100" cy="112" r="9.1" fill="#FFF1D1"/>
+    <circle cx="162" cy="119" r="27" fill="#12161E"/><circle cx="168" cy="112" r="9.1" fill="#FFF1D1"/>
+    <path fill="#12161E" d="M120 141Q118 138 122 138H134Q138 138 136 141L130 150Q128 153 126 150Z"/>
+    <path d="M116 181 128 190 140 181" stroke="#BA7820" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+<text x="67" y="441" font-family="inherit" font-size="18" font-weight="660" fill="var(--ink)" letter-spacing="-0.48">OwlGate</text>
+<text x="67" y="466" font-family="inherit" font-size="15" font-weight="400" fill="var(--sub)">Plan and code review</text>
+<path d="M23 479v6q0 25 25 25h18M294 510h16q26 0 26-26V177q0-26-26-26h-13" fill="none" stroke="var(--tone)" stroke-width="2"/>
+<g transform="translate(297 151) rotate(180)"><path d="M-7 -6 0 0 -7 6" fill="none" stroke="var(--tone)" stroke-width="2"/></g>
+<text x="180" y="515" font-family="inherit" font-size="15" font-weight="500" fill="var(--link)" text-anchor="middle">Check the result next time</text>
+</svg>

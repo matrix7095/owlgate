@@ -54,8 +54,6 @@ export function buildSite(content, out) {
     ["site.css", "docs/site/site.css"],
     ["site.js", "docs/site/site.js"],
     ["llms.txt", "llms.txt"],
-    ["media/branch.svg", "docs/media/branch.svg"],
-    ["media/branch-dark.svg", "docs/media/branch-dark.svg"],
   ]);
 
   for (const key of topics) {
@@ -75,7 +73,7 @@ export function buildSite(content, out) {
       if (target.startsWith("https://")) continue;
       const [path, anchor] = target.split("#");
       const page = pages.get(path || name);
-      if (/^media\/[\w-]+\.png$/.test(path)) assets.set(path, "docs/" + path);
+      if (/^media\/[\w-]+\.(?:png|svg)$/.test(path)) assets.set(path, "docs/" + path);
       if (/^examples\/(?:rubrics\/)?[\w-]+\.(md|yaml)$/.test(path)) assets.set(path, "skills/owlgate/" + path);
       if (!page && !assets.has(path)) throw Error(`Missing ${target} in ${name}`);
       if (anchor && !page?.includes('id="' + decodeURIComponent(anchor) + '"'))
