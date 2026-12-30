@@ -11,9 +11,11 @@
 
 **你定方向，Agent 自主改进项目。**
 
-我想把「下一步改什么」也交给 Agent。可我又担心，每次改动单看都挺合理，半年后连我都快认不出自己的项目了。
+为满足临时需求而增加的功能，可能需要维护多年。即使每次改动都解决了实际问题，项目也可能逐渐偏离初衷。
 
-**所以，我提的需求也得审。** OwlGate 是 [Orca](https://orca.dev/) 里给编程 Agent 用的开源插件。它对照项目定位审核方案，再请另一个 Agent 独立审查代码。日常改进在授权内继续，要承担新职责，先问你。
+OwlGate 是面向编程 Agent 的 [Orca](https://orca.dev/) 开源插件。无论需求由你还是 Agent 提出，OwlGate 都依据项目定位审核方案。代码提交后，由另一个 Agent 独立审查。
+
+Agent 在授权范围内选择下一项改进。**项目是否承担新职责，由你决定。**
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -23,23 +25,25 @@ orca plugin install matrix7095/owlgate
 
 ## 送一次，还是天天送？
 
-假如你开了一家面馆，希望客人十分钟内吃上热面。店员发现点单和取餐挤在一起，去看了几家生意好的店，回来提议再开一个窗口。店长看了看，柜台另一头还空着，挪块取餐牌就够了。改完再请另一位同事看看，客人有没有少等，有没有人拿错餐。
+假设你经营一家面馆，希望顾客在十分钟内吃上面。店员发现，点单的队伍挡住了取餐口。他参考了几家同行的做法，建议增设一个窗口。店长发现柜台另一端还有空位，建议先把取餐区移过去。调整后，另一位店员在午餐高峰核实等候时间是否缩短、取餐是否准确。
 
-**你是老板，Agent 是主动想办法的店员，OwlGate 像负责把关的店长。** 今天请人给隔壁送两碗面，明天要不要把「本店提供外送」印在菜单上？这个决定要留给你。
+如果你请店员给隔壁送两碗面，门店就应该开始接受外送订单吗？
+
+**在这个例子里，Agent 是提出并落实改进的店员，OwlGate 是审核方案、安排复查的店长。** 调整取餐区符合现有目标。是否长期提供外送服务，仍由你决定。
 
 ## OwlGate 如何把关
 
-你提的需求和 Agent 自己发现的机会，都走同一套流程。
+项目定位和审查流程保存在仓库中。更换模型或开发工具后，Agent 仍可沿用这些约定。
 
 | 什么时候 | 谁来做 |
 | --- | --- |
-| 接入项目 | 你确认后，Agent 把[项目定位](https://matrix7095.github.io/owlgate/scope-zh.html)写进 `AGENTS.md` 的 `Project Scope`。审核以默认分支上的定位为准。即使 Agent 同时改了这段话，这次仍按原来的约定审。 |
-| 动手前 | Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 是[方案审核员](https://matrix7095.github.io/owlgate/plan-zh.html)，它会看有没有更简单的办法。收益抵不过维护成本，可以不改。改变方向得先问你。 |
-| 提交后 | Agent 运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查](https://matrix7095.github.io/owlgate/review-zh.html)。发现缺陷就把证据交给作者，修好再查。 |
+| 接入项目 | 你确认[项目定位](https://matrix7095.github.io/owlgate/scope-zh.html)后，Agent 将其写入 `AGENTS.md` 的 `Project Scope`。审核以默认分支上的版本为准，当前方案无法通过修改定位自行扩大权限。 |
+| 实施前 | Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](https://matrix7095.github.io/owlgate/plan-zh.html)，评估更简单的实现。若收益不足以抵消维护成本，可以保留现状。涉及方向调整时，由你决定。 |
+| 提交后 | Agent 运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查提交](https://matrix7095.github.io/owlgate/review-zh.html)。发现缺陷时，审查方提供证据，作者修复后再提交复查。 |
 
-你或现有的定时任务启动下一轮。Agent 先看上次改动有没有用，再去查新的开发包、接口和工具，看看优秀的开源项目怎么做。你随时可以介入。
+在 OwlGate 项目中，外部 Agent 每天使用 [project-improve](./skills/project-improve/SKILL.md) 复查上次改动的效果，调研新的开发包（SDK）和其他开源项目的实现。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟检查一次待办事项，核实权限和进度后分派任务。[查看定时调研与接单流程](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)。
 
-两种可撤销的技术方案确实难分高下时，你可以[限时委托](https://matrix7095.github.io/owlgate/overnight-zh.html) OwlGate 做选择。
+你可以手动发起改进，也可以随时介入。对于授权范围内的可逆技术选择，你可以[限时委托](https://matrix7095.github.io/owlgate/overnight-zh.html) OwlGate 决策。
 
 ## 快速开始
 

@@ -4,11 +4,11 @@
 
 [简体中文](./index-zh.md)
 
-If I have to spot every opportunity and write a ticket before my agent can act, the project still moves at the speed of my spare time.
+A one-time request can lead to years of maintenance. Even useful changes can gradually steer a project away from its original purpose.
 
-I want my agent to work out what to improve next. My worry is that each change can make sense on its own, and six months later I barely recognize the project.
+OwlGate is an open source Orca plugin for autonomous coding agents. It checks plans against the project’s scope, whether the idea came from you or an agent. A second agent independently reviews the committed code.
 
-**That’s why my requests get reviewed too.** OwlGate checks plans against the project’s purpose and brings in another agent to review the code. New responsibilities are my call.
+Agents choose what to improve within the limits you set. **You decide what the project takes on.**
 
 [Get Started](./start.md) · [How It Works](#how-it-works)
 
@@ -18,21 +18,21 @@ I want my agent to work out what to improve next. My worry is that each change c
 
 You set one goal for lunch. Everyone should have a hot bowl of noodles within ten minutes of walking in.
 
-A staff member notices the bowls are ready, but the line to order blocks pickup. After visiting a few busy shops, they suggest opening another window.
+A staff member notices the bowls are ready, but the line to order blocks pickup. After visiting a few busy shops, they suggest opening a second window.
 
-The manager spots an empty stretch of counter. “Let’s move the pickup sign there.” The team makes the change. At lunch, a colleague checks the wait and watches for mix-ups.
+The manager spots some unused counter space and suggests moving pickup there first. A colleague checks wait times and order mix-ups during the lunch rush.
 
 ## Two bowls or a delivery service?
 
-One day you ask someone to take two bowls next door. The next morning, a staff member wants to print “We deliver” on the menu. The manager checks with you first. Are we taking delivery orders every day? Who’s going out during the lunch rush?
+One day you ask someone to take two bowls next door. Putting “We deliver” on the menu would mean keeping enough staff on hand to deliver orders even during the lunch rush.
 
-**You own the shop. The coding agent works the counter. OwlGate plays the manager’s part in reviewing changes.** Nobody needs your permission to move a sign. You decide whether to start a delivery service.
+**The agent is the staff member who finds and makes the improvement. OwlGate plays the manager’s role, reviewing the plan and arranging an independent check.** Moving pickup serves your existing goal. You decide whether to offer delivery.
 
 <a id="how-it-works"></a>
 
 ## How OwlGate works
 
-Your requests and your agent’s ideas go through the same review. The agreement stays in the project even when you change tools or models.
+The project records its scope and review process in the repository. Agents can follow the same agreement across models and tools.
 
 ### Agree on what the project does
 
@@ -50,15 +50,17 @@ After committing, the author runs `owlgate review`. OwlGate asks another agent i
 
 ## What if everything works?
 
-Start the next round by checking whether the previous change helped. Then follow a task that goes smoothly. Could the user skip a step entirely? Look at new tools, recent SDK releases and how other open source projects handle it. What’s possible today that wasn’t when you started?
+Check whether the last change helped, then follow someone through a routine task. Even when everything works, a new SDK might let the user skip a step or replace code the project maintains.
 
-You or your scheduler start each round. An external agent researches and implements the change. You can step in at any time. The local push check is a reminder. Agents still need to follow the agreed workflow.
+On the OwlGate project, an external agent uses [project-improve](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) daily. An authorized writer shares evidence in GitHub Issues. Every ten minutes, an Orca bot checks permissions and work in progress before assigning a task. [See how research reaches the bot](./improve.md#scheduled-handoff).
+
+You can start a round yourself, use an existing scheduler or step in at any time. Agents follow the project’s agreement. The local push check only sends a reminder.
 
 [Get started](./start.md) · [For agents](./agents.md) · [Browse commands](./cli.md)
 
 ### Explore without installing
 
-Replace `<repository URL>` with the repository address. Send the whole prompt to an agent that can read it. [These instructions](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) authorize research only. The results stay in the conversation.
+Replace `<repository URL>` with the repository address. Send the prompt to an agent that can read it. This prompt limits the [discovery skill](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) to read-only research and keeps findings in the conversation.
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md

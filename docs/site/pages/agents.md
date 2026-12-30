@@ -11,6 +11,7 @@ Start with the authority granted in the original task. Research, project setup a
 | Investigate without making changes | [Read-only research](./index.md#explore) | Return evidence privately. |
 | Connect a repository | [Set up a project](./setup.md) | Wait for the owner before writing. |
 | Handle a request, defect or new idea | [Improve a project](./improve.md) | Respect the delivery limit, even after a pass. |
+| Pick up work from GitHub Issues | [Scheduled Orca bot example](./improve.md#scheduled-handoff) | Check permission and existing work before claiming a task. |
 | Check a proposal or commit | [Plan review](./plan.md) or [Code review](./review.md) | Act on the actual result. |
 | Resolve a tie between reversible choices | [Delegation](./overnight.md) | Act only on an authorized decision. |
 

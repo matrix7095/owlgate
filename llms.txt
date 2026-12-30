@@ -11,6 +11,7 @@
 
 ## Reference
 
+- [Scheduled handoff](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff) and [简体中文](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff) show how an external agent using project-improve and an Orca bot share evidence through GitHub Issues. An issue alone grants no authority.
 - [Usage guide](https://raw.githubusercontent.com/matrix7095/owlgate/main/docs/guide/usage.md) covers installation, settings and the Orca sidebar. External agents and schedulers start work. OwlGate's local push hook only reminds.
 - [Repository](https://github.com/matrix7095/owlgate) has the source, MIT license and releases.
 - [AGENTS.md](https://raw.githubusercontent.com/matrix7095/owlgate/main/AGENTS.md) applies when changing OwlGate itself.
