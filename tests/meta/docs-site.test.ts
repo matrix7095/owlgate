@@ -82,6 +82,8 @@ describe("GitHub Pages", () => {
         expect(read(file)).toContain(suffix ? "开源项目" : "Open source");
       }
       for (const page of [home, readme]) {
+        // Search tools can omit image attributes, including the alt text.
+        expect(page.replace(/<[^>]+>/g, " ")).toMatch(/\bOrca [Bb]ot\b/);
         expect(page).toMatch(/alt="[^"]*project-improve[^"]*GitHub Issue[^"]*Orca [Bb]ot[^"]*OwlGate/);
       }
     }
