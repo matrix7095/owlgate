@@ -61,6 +61,8 @@ Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](
 
 这是我们在 OwlGate 自己身上的用法。project-improve 技能、方案审核和代码审查随 OwlGate 提供，定时任务和 Orca Bot 由 Orca 提供，间隔是我们自己的设置。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
 
+我们想要的是：项目能随着 Agent 能力的提升、社区的新实践和新的技术框架自己变好，不用负责人介入。上面把 Python 换成 Rust 就是这样的改动。现在 project-improve 技能会从 SDK 更新和开源项目里找这类机会。长期无人值守的效果，还有待验证。
+
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-zh-mobile.svg">
   <img src="../../media/discovery-zh.svg" alt="外部 Agent 每天用 project-improve 调研用户操作、SDK 更新和开源项目。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟核查并分派符合条件的任务。Agent 实施改进，OwlGate 审核方案与代码。下一轮先验证改动效果。">

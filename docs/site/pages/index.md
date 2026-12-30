@@ -61,6 +61,8 @@ After committing, the author runs `owlgate review`. OwlGate asks another agent t
 
 This is how we run OwlGate on itself. The project-improve skill, plan review and code review come with OwlGate. Orca provides the schedule and the Orca bot. The intervals are our own settings. [See schedules and prompts ›](./improve.md#scheduled-handoff)
 
+What we are after is a project that keeps getting better as agents become more capable and as community practice and frameworks move on, with no owner stepping in. The Rust rewrite above is that kind of change. Today the project-improve skill looks for such opportunities in SDK updates and open source projects. Whether this holds up unattended over months is still to be shown.
+
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-mobile.svg">
   <img src="../../media/discovery.svg" alt="An external agent uses project-improve daily to study user workflows, SDK updates and open source projects. Authorized writers share evidence in GitHub Issues. An Orca bot checks every ten minutes and assigns eligible tasks. Agents implement changes. OwlGate reviews plans and code. The next round checks the result.">
