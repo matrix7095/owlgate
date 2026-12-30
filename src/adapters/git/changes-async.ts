@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseNumstatZ, parseRefs, parseStatusZ, type RefRow, REFS_FORMAT } from "../../kernel/git-output.js";
 import type { ChangedFileStat } from "../../kernel/policy.js";
 import { runAsync } from "../process.js";
-import { countLines, sumNumstat } from "./dirty.js";
+import { countLines, EMPTY_TREE_ARGS, sumNumstat } from "./dirty.js";
 import { DEFAULT_BRANCH_REFS, detectDefaultBranch } from "./refs.js";
 
 /**
@@ -38,12 +38,15 @@ export async function readWorktreeChange(repoRoot: string, { requireKnownBase = 
 }
 
 async function readLocalEdits(repoRoot: string, git: Git, status: string, { maxUntrackedFiles = Infinity, maxUntrackedBytes = Infinity }: ChangeLimits): Promise<WorktreeChange> {
-  const hasHead = await succeeds(git("rev-parse", "--verify", "--quiet", "HEAD")), stats = sumNumstat(await git("diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached")), added = parseStatusUntrackedZ(status).filter((path) => !stats.has(path));
+  const head = (await git("rev-parse", "--revs-only", "HEAD")).trim();
+  const base = head || (await git(...EMPTY_TREE_ARGS)).trim();
+  const stats = sumNumstat(await git("diff", "-z", "--numstat", base, "--"));
+  const added = parseStatusUntrackedZ(status).filter((path) => !stats.has(path));
   for (let start = 0; start < added.length; start += READS_AT_ONCE) {
     const batch = added.slice(start, start + READS_AT_ONCE), counts = await Promise.all(batch.map((path, i) => (start + i < maxUntrackedFiles ? countLinesOf(join(repoRoot, path), maxUntrackedBytes) : 0)));
     batch.forEach((path, i) => stats.set(path, { path, added: counts[i]!, deleted: 0 }));
   }
-  return { files: [...stats.values()], baseRef: hasHead ? "HEAD" : null, target: "WORKING" };
+  return { files: [...stats.values()], baseRef: head ? "HEAD" : null, target: "WORKING" };
 }
 async function countLinesOf(path: string, maxBytes: number): Promise<number> {
   try {
