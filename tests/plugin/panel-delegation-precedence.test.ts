@@ -419,14 +419,16 @@ describe("Panel delegation precedence hints and contextual save notices", () => 
     }
   });
 
-  it("forwards --quiet-window from testRemoteDelegationScript when specified and omits it when undefined", async () => {
+  it("forwards the draft window and requires confirmation that a paired script test was global", async () => {
     const calls: string[][] = [];
+    let data: Record<string, unknown> = { ok: true, scope: "global", state: "default" };
     const ops = {
+      locale: "en" as const,
       runRemote: async (_env: string, args: readonly string[]) => {
         calls.push([...args]);
         return {
           ok: true,
-          output: { schema_version: 1 as const, protocol_version: 1 as const, ok: true, command: "presence", data: { ok: true, state: "default" } },
+          output: { schema_version: 1 as const, protocol_version: 1 as const, ok: true, command: "presence", data },
         };
       },
     };
@@ -434,8 +436,16 @@ describe("Panel delegation precedence hints and contextual save notices", () => 
     await testRemoteDelegationScript("Mini", SCRIPT_PATH, ops, "Asia/Shanghai", { start: "20:00", end: "09:00", timezone: "Asia/Shanghai" });
     await testRemoteDelegationScript("Mini", SCRIPT_PATH, ops, "Asia/Shanghai", null);
 
-    expect(calls[0]).toEqual(["presence", "test-script", "--script", SCRIPT_PATH, "--timezone", "Asia/Shanghai"]);
-    expect(calls[1]).toEqual(["presence", "test-script", "--script", SCRIPT_PATH, "--timezone", "Asia/Shanghai", "--quiet-window", "20:00-09:00"]);
-    expect(calls[2]).toEqual(["presence", "test-script", "--script", SCRIPT_PATH, "--timezone", "Asia/Shanghai", "--quiet-window", "none"]);
+    const globalTest = ["presence", "test-script", "--global", "--script", SCRIPT_PATH, "--timezone", "Asia/Shanghai"];
+    expect(calls[0]).toEqual(globalTest);
+    expect(calls[1]).toEqual([...globalTest, "--quiet-window", "20:00-09:00"]);
+    expect(calls[2]).toEqual([...globalTest, "--quiet-window", "none"]);
+
+    // Older CLIs can ignore --global and return a successful repository-specific result.
+    data = { ok: true, state: "resting", reason: "paper/lantern" };
+    expect(await testRemoteDelegationScript("Mini", SCRIPT_PATH, ops)).toEqual({
+      ok: false, error: m.notice_cli_outdated_title({ host: "Mini" }, { locale: "en" }),
+    });
+    expect(calls).toHaveLength(4);
   });
 });

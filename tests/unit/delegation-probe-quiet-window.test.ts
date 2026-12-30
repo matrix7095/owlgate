@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearDelegationProbeCache,
   runDelegationScriptProbe,
@@ -10,11 +10,16 @@ import {
 } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import { LocalClient } from "../../src/apps/plugin/hosts/local/client.js";
+import { pairedClient } from "../../src/apps/plugin/hosts/paired/client.js";
+import { m } from "../../src/apps/plugin/i18n/index.js";
+import { resolveQuietWindowOverrideHint } from "../../src/apps/plugin/panel/policy/delegation-hints.js";
 import { returnOnlineDelegation } from "../../src/usecases/delegation/lease.js";
 import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/usecases/delegation/state.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { parseQuietWindowRange } from "../../src/kernel/delegation.js";
 import { CLI_ARGS } from "../helpers/bundles.js";
+import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 const tmpDirs: string[] = [];
 
@@ -52,6 +57,78 @@ function writeEnvProbeScript(dir: string, name = "env-probe.mjs"): string {
 }
 
 describe("Delegation probe quiet-window env passthrough, cache invalidation, and CLI override", () => {
+  it("keeps the global script test and hint independent of local and paired working directories", async () => {
+    const cwd = process.cwd(), home = makeTempDir("owlgate-global-script-"), plain = join(home, "folder");
+    const policy = join(home, "policy.yaml"), script = join(home, "--probe.mjs"), v1DbPath = join(home, "state.sqlite");
+    const now = "2026-12-24T02:00:00.000Z", quietWindow = { start: "20:00", end: "09:00", timezone: "UTC" };
+    const request = { script, timezone: "UTC", quietWindow };
+    const draft = { script, timezone: "UTC", enabled: true, quietWindowText: "20:00-09:00" };
+    mkdirSync(plain);
+    writeFileSync(policy, JSON.stringify({ version: 1, delegation: { script, quiet_window: quietWindow } }));
+    writeFileSync(script, [
+      'const keys = ["REPO", "NOW_ISO", "TIMEZONE", "QUIET_START", "QUIET_END", "IN_QUIET_WINDOW"];',
+      'const reason = keys.map(key => process.env["OWLGATE_" + key] ?? "<unset>").join("|");',
+      'console.log(JSON.stringify({ state: process.env.OWLGATE_REPO ? "resting" : "online", reason }));',
+    ].join("\n"));
+    const repo = createGitRepoTemplate({ files: { "README.md": "Fixture\n" } });
+    try {
+      for (const key of ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "GIT_CEILING_DIRECTORIES"]) vi.stubEnv(key, home);
+      vi.stubEnv("OWLGATE_GLOBAL_POLICY_PATH", policy);
+      vi.stubEnv("OWLGATE_REPO", undefined);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(now) });
+      execFileSync("git", ["remote", "add", "origin", "https://example.invalid/paper/lantern.git"], { cwd: repo.dir });
+      const cli = (...args: string[]) => runCli([...args, "--json"], { cwd: process.cwd(), v1DbPath });
+      const unused = () => expect.unreachable("A script test must not use other host operations");
+      const local = new LocalClient({ locale: "en", now: Date.now, listAgents: unused, installCli: unused, shownGuidance: unused, policyTest: unused });
+      const paired = pairedClient("fixture", { runRemote: async (_host, args) => {
+        const { exitCode, output } = await cli(...args);
+        return { ok: exitCode === 0, output };
+      } });
+      const inputs = `${now}|UTC|20:00|09:00|1`;
+      const global = { ok: true, script, state: "online", reason: `<unset>|${inputs}` };
+      const contextual = { ok: true, state: "resting", reason: `paper/lantern|${inputs}` };
+      for (const dir of [plain, repo.dir]) {
+        process.chdir(dir);
+        for (const client of [local, paired]) {
+          const reply = await client.testScript(request);
+          expect(reply).toMatchObject(global);
+          const hint = resolveQuietWindowOverrideHint({ draft, scriptTest: { ...reply, script }, snapDelegation: null, locale: "en" });
+          expect(hint).toEqual({ tone: "warning", text: m.delegation_qw_hint_script_online_conflict({}, { locale: "en" }) });
+        }
+      }
+      const inferred = (await cli("presence", "test-script")).output.data;
+      expect(inferred).toMatchObject(contextual);
+      expect(inferred).not.toHaveProperty("scope");
+      expect((await cli("presence", "status")).output.data).toMatchObject({ route: "script_resting", scriptProbe: contextual });
+      process.chdir(plain);
+      expect((await cli("presence", "test-script")).output.data).toMatchObject(global);
+      expect((await cli("presence", "test-script", "--repo-root", repo.dir)).output.data).toMatchObject(contextual);
+      expect(await cli("presence", "test-script", "--global", "--repo-root", repo.dir)).toMatchObject({ exitCode: 2, output: { error: { code: "INVALID_ARGUMENT" } } });
+
+      // Repository-free status shares the process and script, but still sees the parent's environment.
+      clearDelegationProbeCache();
+      vi.stubEnv("OWLGATE_REPO", "inherited/project");
+      const status = async () => (await runCli(["presence", "status", "--json"], { cwd: plain, v1DbPath })).output.data;
+      const runtime = { route: "script_resting", scriptProbe: { reason: `inherited/project|${inputs}` } };
+      expect(await status()).toMatchObject(runtime);
+      process.chdir(repo.dir);
+      mkdirSync(join(repo.dir, ".owlgate"));
+      writeFileSync(join(repo.dir, ".owlgate", "policy.yaml"), "version: 1\ndelegation: { script: forbidden.mjs }\n");
+      for (const client of [local, paired]) {
+        expect(await client.testScript({})).toMatchObject(global);
+        expect(await client.testScript({ script: "--probe.mjs" })).toMatchObject({ ...global, script: "--probe.mjs" });
+        expect(await status()).toMatchObject(runtime);
+        expect(await client.testScript({ script: join(home, "missing.mjs") })).toMatchObject({ ok: false, error: expect.stringContaining("Script not found") });
+      }
+      expect((await cli("presence", "test-script", "--global")).output.data).toMatchObject({ ...global, scope: "global" });
+      expect(process.env["OWLGATE_REPO"]).toBe("inherited/project");
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+      repo.cleanup();
+    }
+  });
+
   it("parses valid quiet-window ranges and rejects malformed or identical bounds", () => {
     expect(parseQuietWindowRange("20:00-09:00")).toEqual({ start: "20:00", end: "09:00" });
     expect(parseQuietWindowRange("9:05 ~ 18:30")).toEqual({ start: "09:05", end: "18:30" });

@@ -118,9 +118,9 @@ export const COMMAND_TABLE: Readonly<Record<string, CommandEntry>> = {
         flags: [flag("repo", "Revoke leases for the current repository only")],
       },
       {
-        name: "test-script", summary: "Execute custom delegation availability probe script bypassing cache",
-        usage: "owlgate presence test-script [--script <path>] [--timezone <tz>] [--quiet-window <HH:MM-HH:MM|none>] [--repo-root <dir>] [--json]", examples: ["owlgate presence test-script"],
-        flags: [option("script", "<path>", "Probe script path override"), option("timezone", "<tz>", "IANA timezone override for script probe"), option("quiet-window", "<HH:MM-HH:MM|none>", "Quiet window override for script probe (or none to clear)")],
+        name: "test-script", summary: "Run the availability script without using cached results",
+        usage: "owlgate presence test-script [--script <path>] [--timezone <tz>] [--quiet-window <HH:MM-HH:MM|none>] [--global | --repo-root <dir>] [--json]", examples: ["owlgate presence test-script"],
+        flags: [flag("global", "Use personal settings and omit OWLGATE_REPO"), option("script", "<path>", "Script path override"), option("timezone", "<tz>", "IANA timezone override"), option("quiet-window", "<HH:MM-HH:MM|none>", "Override the quiet window or clear it with none")],
       },
     ],
   },
