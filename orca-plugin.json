@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "6.0.12",
+  "version": "6.0.13",
   "description": "Let Claude Code, Codex or Antigravity improve your project while you set the direction. OwlGate checks plans against project scope and asks a second agent to review the code.",
   "author": {
     "name": "matrix7095",
@@ -18,7 +18,7 @@
   "screenshots": [
     {
       "path": "assets/screenshots/scope.png",
-      "alt": "A reporting tool could link to a failed build step or retry failed jobs automatically. OwlGate asks the owner which responsibility to take on.",
+      "alt": "The owner asked for one translated page. OwlGate asks whether every page should have a second language from now on.",
       "caption": "Decide whether a one-time request should change the project’s scope."
     },
     {

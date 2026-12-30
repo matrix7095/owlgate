@@ -1,5 +1,15 @@
 # Changelog
 
+## 6.0.13
+
+### Patch Changes
+
+- f25c59e: The README and site home page now show the install command, a sample owner question and when OwlGate fits. The Orca cover names time-limited delegation.
+- 9f5f0a6: Keep the home page buttons on the first screen of laptop-sized windows now that the first screen shows the install command.
+- 8ca24bc: CLI and local panel status and policy previews now compare against a remote-only default branch such as `release/stable` without requiring a local tracking branch.
+- 61a1803: The local panel now shows pending changes when a staged edit remains after the working file is restored to HEAD. Net line counts stay at zero, matching CLI status.
+- e82fe92: The package and Orca listing descriptions now lead with what OwlGate is for: agents keep improving a project while the owner sets the direction. The guides call the features independent code review and time-limited delegation. Existing links keep working.
+
 ## 6.0.12
 
 ### Patch Changes

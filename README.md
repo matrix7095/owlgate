@@ -26,19 +26,19 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-en-dark.png">
-    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the reporting tool retry failed builds automatically? Two options with a recommendation, and the answer goes back to the agent.">
+    <img src="./docs/media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should every page have a Spanish version from now on? Two options with a recommendation, and the answer goes back to the agent.">
   </picture>
 </p>
 
-Example data. You asked the agent to rerun one failed build. Whether the tool should retry every failed build from now on is a new job for the project, so OwlGate brings the question to you.
+Example data. You asked the agent to translate one page into Spanish. Whether every page should have a Spanish version from now on is a new job for the project, so OwlGate brings the question to you.
 
 ## Two bowls or a delivery service?
 
-You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member sees the order line blocking pickup and proposes a second window. The manager notices unused counter space and suggests moving pickup there first. That serves the goal you already set, so it goes ahead.
+You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member finds the pickup window crowded and moves pickup to the unused end of the counter. That serves the goal you already set, so nobody needs to ask you.
 
 Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
 
-In a repository, linking a build report to the failed step is moving the pickup counter. Making the tool retry builds is opening a delivery service.
+In a repository, translating one page for a customer is taking two bowls next door. Keeping every page in two languages is putting “We deliver” on the menu.
 
 ## How OwlGate works
 
@@ -106,7 +106,7 @@ owlgate guidance install
 For a specific release, replace the npm install line with the following command.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.13.tar.gz
 ```
 
 [Avoid duplicate reminders](./docs/guide/usage.md#avoid-duplicate-reminders) · [Upgrade a paired host](./docs/guide/usage.md#upgrade-the-paired-cli)

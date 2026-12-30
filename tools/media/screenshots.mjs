@@ -6,7 +6,7 @@ const SHOTS = {
   scope: {
     panel: "decision-en-dark", cropped: true,
     title: ["Just this once,", "or every time?"],
-    body: ["You asked for one retry.", "Should the reporting tool", "now rerun every failed build?", "That decision stays with you."],
+    body: ["You asked for one translation.", "Should every page now have", "a Spanish version?", "That decision stays with you."],
   },
   review: {
     panel: "fix", title: ["What still", "needs fixing?"],

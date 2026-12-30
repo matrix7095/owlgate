@@ -210,13 +210,14 @@ footer .aux{gap:1rem}
 .hero .manifesto{max-width:43rem}
 .hero .manifesto p{line-height:1.51;font-size:1.13rem}
 }
-@media(max-height:828px) and (min-width:56rem){
+@media(max-height:940px) and (min-width:56rem){
 .hero{padding-top:1.25rem;padding-bottom:2.15rem}
 .hero .branches{max-width:44rem;margin-bottom:.24rem}
 .hero h1,:lang(zh-CN) .hero h1{font-size:3.16rem}
 .manifesto{margin-top:1.4rem}
 .hero .manifesto p,:lang(zh-CN) .hero .manifesto p{font-size:1.075rem;line-height:1.6}
 .hero .actions{margin-top:1.3rem}
+.hero .manifesto pre{margin-top:1rem}
 :lang(zh-CN) .hero .manifesto{max-width:39rem}
 }
 

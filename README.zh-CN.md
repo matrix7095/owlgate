@@ -26,19 +26,19 @@ orca plugin install matrix7095/owlgate
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-zh-dark.png">
-    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。报告工具要不要自动重试失败的构建？给出两个选项和推荐，答案交回给 Agent。">
+    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。以后所有文档都要维护英文版吗？给出两个选项和推荐，答案交回给 Agent。">
   </picture>
 </p>
 
-以上为示例数据。你让 Agent 把某次失败的构建重跑一遍。工具以后要不要自动重试每次失败，是让项目多管一件事，所以 OwlGate 把问题交给你。
+以上为示例数据。你让 Agent 把一篇文档翻成英文。以后所有文档要不要都出英文版，是让项目多管一件事，所以 OwlGate 把问题交给你。
 
 ## 送一次，还是天天送？
 
-假如你开了一家面馆，目标是顾客进店十分钟内吃上面。店员发现点单的队伍挡住了取餐口，提议加开一个窗口。店长看到柜台另一头空着，建议先把取餐挪过去。这没有超出你定的目标，直接做。
+假如你开了一家面馆，目标是顾客进店十分钟内吃上面。店员嫌取餐口太挤，把取餐挪到了柜台空着的那一头。这是为了让顾客更快吃上面，不用问你。
 
 后来你让店员给隔壁送两碗面。面馆从此就送外卖了吗？把「提供外送」写上菜单，意味着每个午高峰都得留人送餐。这件事得你来定。
 
-放到仓库里：给构建报告加一个指向失败步骤的链接，是挪取餐口；让工具自动重试构建，是开外卖。
+放到仓库里：替一位用户翻译一篇文档，是给隔壁送两碗面；所有文档从此维护两种语言，是把外送写上菜单。
 
 ## OwlGate 如何把关
 
@@ -106,7 +106,7 @@ owlgate guidance install
 如需指定版本，将上面的 npm 安装命令替换为以下命令。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.13.tar.gz
 ```
 
 [避免重复提醒（英文）](./docs/guide/usage.md#avoid-duplicate-reminders) · [升级配对主机（英文）](./docs/guide/usage.md#upgrade-the-paired-cli)
