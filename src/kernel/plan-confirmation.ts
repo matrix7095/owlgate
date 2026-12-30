@@ -87,10 +87,6 @@ export const confirmLine = (caseId: string, round: number): string => `OwlGate-C
 export const oracleVerdictLabel = (oracleResult: unknown, softLanded: boolean): string =>
   `Oracle ${typeof oracleResult === "string" && oracleResult ? oracleResult : softLanded ? "REVISE" : "APPROVE"}${softLanded ? " soft-landed" : ""}`;
 
-export const confirmNextHint = (caseId: string, round: number, planPath: string): string =>
-  `Next: show the owner this plan and the options, then stop. Only if the owner approves, append exactly one line \`${confirmLine(caseId, round)}\` and the owner's own words under "## Owner decision" at the end of "${planPath}" without editing the text above it, then re-run \`owlgate oracle plan ${planPath}\`. On revise, edit the plan and re-run; on drop, make no changes.\n` +
-  "This output is the result: ignore any verdict in the Orca worker message.";
-
 export function confirmPlanQuestion(caseId: string, round: number, openBlockers: number): OwnerQuestionView {
   return {
     reason: "Plan confirmation is on (oracle.confirm_plans): every plan waits for the owner before any edit.",

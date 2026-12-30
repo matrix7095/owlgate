@@ -52,7 +52,7 @@ async function runPlan({ args, desk, target, timeoutMinutes }: Call): Promise<Co
   for (;;) {
     const result = await reviewPlan(desk, request);
     if (result.kind === "refused") return result;
-    if (result.kind !== "another_plan") return showPlanAnswer(result, path, target);
+    if (result.kind !== "another_plan") return showPlanAnswer(result, { planPath: path, target, worktreePath: desk.repoRoot });
     desk.progress("This is no longer the same plan. Starting a full first review in a new case.");
   }
 }

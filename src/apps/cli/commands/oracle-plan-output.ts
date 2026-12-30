@@ -1,11 +1,12 @@
 import { formatPlanFindingsForDisplay } from "../../../kernel/plan-findings-text.js";
 import { formatOwnerQuestion, ownerQuestionView } from "../../../kernel/owner-question.js";
-import { confirmLine, confirmNextHint, confirmPlanQuestion, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
+import { confirmLine, confirmPlanQuestion, oracleVerdictLabel } from "../../../kernel/plan-confirmation.js";
 import { nonEmptyString } from "../../../kernel/round-outcome.js";
 import type { ModelPick } from "../../../kernel/policy.js";
 import { familyTag } from "../../../usecases/oracle/model.js";
 import type { JudgedPlan, PlanAnswer } from "../../../usecases/oracle/plan.js";
 import { okOutput, type CommandResult } from "../output.js";
+import { confirmNextHint } from "./plan-confirmation-hint.js";
 
 /** How `oracle plan` shows its answer, as data and as text. */
 type Question = NonNullable<ReturnType<typeof ownerQuestionView>>;
@@ -16,7 +17,10 @@ const stopText = (summary: string | null, revisitWhen: string | null): string =>
 export const pickFields = ({ agent, model, effort, family, crossFamily, catalogNote, quotaNote }: ModelPick) =>
   ({ agent, model, effort, family, crossFamily, ...(catalogNote ? { catalogNote } : {}), ...(quotaNote ? { quotaNote } : {}) });
 
-export function showPlanAnswer(answer: PlanAnswer, planPath: string, target: string): CommandResult {
+interface PlanLocation { readonly planPath: string; readonly target: string; readonly worktreePath: string }
+
+export function showPlanAnswer(answer: PlanAnswer, location: PlanLocation): CommandResult {
+  const { planPath, worktreePath } = location;
   const { caseId, round, planHash, summary, warnings } = answer, commitTrailer = `OwlGate-Plan: ${caseId}`, said = summary ? `\nSummary: ${summary}` : "";
   const show = (exitCode: number, data: Record<string, unknown>, text: string): CommandResult => ({
     exitCode, output: okOutput("oracle plan", { caseId, round, planPath, planHash, summary, ...data }, warnings).output, plainText: `${text}\n${warnings.map((w) => `Warning: ${w}\n`).join("")}`,
@@ -33,11 +37,11 @@ export function showPlanAnswer(answer: PlanAnswer, planPath: string, target: str
       const { rawResult, softLanded, findings, watchpoints } = answer, question = confirmPlanQuestion(caseId, round, watchpoints.length);
       const text = paragraphs(formatOwnerQuestion(question, summary), formatPlanFindingsForDisplay(findings, { softLanded }));
       return show(3, { result: "CONFIRM", rawResult, softLanded, findings, advisoryWatchpointIds: watchpoints, ...confirmFields(question, caseId, round) },
-        `CONFIRM (${oracleVerdictLabel(rawResult, softLanded)}, ${caseId}, round ${round})\n${text}\n${confirmNextHint(caseId, round, target)}`);
+        `CONFIRM (${oracleVerdictLabel(rawResult, softLanded)}, ${caseId}, round ${round})\n${text}\n${confirmNextHint(caseId, round, planPath, worktreePath)}`);
     }
     case "judged": {
       const question = answer.result === "CONFIRM" ? confirmPlanQuestion(caseId, round, answer.verdict.watchpoints.length) : answer.result === "ASK_OWNER" ? ownerQuestionView(answer.verdict.conclusion) : null;
-      return show(EXIT_CODES[answer.result], { ...judgedFields(answer, question), ...(answer.result === "APPROVE" ? { commitTrailer } : {}) }, judgedText(answer, target, question));
+      return show(EXIT_CODES[answer.result], { ...judgedFields(answer, question), ...(answer.result === "APPROVE" ? { commitTrailer } : {}) }, judgedText(answer, location, question));
     }
   }
 }
@@ -54,10 +58,10 @@ function judgedFields({ caseId, round, maxRounds: planMaxRounds, recoveredFrom, 
   };
 }
 
-function judgedText(answer: JudgedPlan, target: string, question: Question | null): string {
+function judgedText(answer: JudgedPlan, { planPath, target, worktreePath }: PlanLocation, question: Question | null): string {
   const { caseId, round, maxRounds, result, verdict, choice, recoveredFrom } = answer, { pick } = choice, body = judgedBody(answer, question);
   const head = `${result} (${causeOf(answer)}${caseId}, ${verdict.softLanded ? "soft-landed at " : ""}round ${round}/${maxRounds}, ${pick.agent}/${pick.model}${familyTag(choice)})`;
-  const next = result === "CONFIRM" ? confirmNextHint(caseId, round, target)
+  const next = result === "CONFIRM" ? confirmNextHint(caseId, round, planPath, worktreePath)
     : result === "ASK_OWNER" ? `Next: Check whether the owner has already answered this question for the same object, action, and time period. Ask only about what remains unresolved. Append any missing answer verbatim under "## Owner decision" at the end of "${target}", including all conditions. After adding the answer, run \`owlgate oracle plan ${target}\` again. Stop the affected action until the question is resolved.`
     : result === "REVISE" ? `Next: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
   return [recoveredFrom && `Recovered from ${recoveredFrom} after revalidation.`, head, result === "APPROVE" && `OwlGate-Plan: ${caseId}`, body, next].filter(Boolean).join("\n");

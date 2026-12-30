@@ -8,7 +8,7 @@ export interface FlagSpec {
   /** With a code, the flag must be given once with a value, and this code reports that it was not. */
   readonly missingValueCode?: string;
 }
-export interface SubcommandSpec { readonly name: string; readonly aliases?: readonly string[]; readonly summary: string; readonly usage: string; readonly flags?: readonly FlagSpec[]; readonly examples: readonly string[] }
+export interface SubcommandSpec { readonly name: string; readonly aliases?: readonly string[]; readonly summary: string; readonly usage: string; readonly maxPositionals?: number; readonly flags?: readonly FlagSpec[]; readonly examples: readonly string[] }
 export interface CommandEntry {
   readonly syntax: string; readonly group: CliCommandGroup; readonly stability?: "stable" | "experimental"; readonly summary: string; readonly usage: string; readonly examples: readonly string[];
   readonly subcommands?: readonly SubcommandSpec[]; readonly defaultSubcommand?: string; readonly invalidSubcommandCode?: string; readonly flags?: readonly FlagSpec[];

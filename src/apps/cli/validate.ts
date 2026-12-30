@@ -41,7 +41,8 @@ function checkNames({ command, subcommand, known, given, usage }: Invocation): {
   return { warnings: [...warnings] };
 }
 
-function checkCount({ command: { maxPositionals = Infinity }, usage }: Invocation, positionals: readonly string[]): Failure | null {
+function checkCount({ command, subcommand, usage }: Invocation, positionals: readonly string[]): Failure | null {
+  const maxPositionals = subcommand?.maxPositionals ?? command.maxPositionals ?? Infinity;
   return positionals.length > maxPositionals ? [INVALID, `Unexpected argument "${clean(positionals[maxPositionals]!)}". ${usage}`] : null;
 }
 
