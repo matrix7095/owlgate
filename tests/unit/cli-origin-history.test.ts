@@ -99,6 +99,37 @@ it("checks live linked checkout identity even when Git still lists a replaced pa
   expect((await cli("why", "HEAD")).output.data).toMatchObject({ caseId: "rev-linked", status: "block" });
 });
 
+it.each(["bare", "separate"])("keeps sibling history with a %s Git directory and no conventional primary", async (layout) => {
+  const common = join(dir, "app.git"), first = join(dir, "first"), second = join(dir, "second");
+  if (layout === "bare") {
+    runGit(dir, ["clone", "--local", "--bare", "--origin", "upstream", app, common]);
+    runGit(common, ["worktree", "add", "--detach", first, head]);
+  } else runGit(dir, ["clone", "--local", "--origin", "upstream", "--separate-git-dir", common, app, first]);
+  runGit(first, ["worktree", "add", "--detach", second, head]);
+  review(first, "rev-sibling", "block");
+  review(other, "rev-foreign", "pass");
+  withoutSource("rev-foreign");
+  const inspect = (...args: string[]) => cli(...args, "--repo-root", second);
+  for (const remote of [false, true]) {
+    if (remote) runGit(second, ["remote", "add", "origin", origin]);
+    for (const view of ["--short", "--attention"]) {
+      expect((await inspect("status", view)).output.data).toMatchObject({
+        casesRead: 1, worktrees: [{ caseId: "rev-sibling", state: "blocked" }],
+      });
+    }
+    for (const flags of [[], ["--compact"]]) {
+      expect((await inspect("status", ...flags)).output.data).toMatchObject({
+        pipelines: [{ state: "blocked", steps: [{ caseId: "rev-sibling" }] }],
+      });
+    }
+    for (const target of ["HEAD", head, head.slice(0, 8)]) {
+      expect((await inspect("why", target)).output.data).toMatchObject({
+        source: "store", caseId: "rev-sibling", repo: "local/app", status: "block", headSha: head,
+      });
+    }
+  }
+});
+
 it("scopes both sides of SHA ranking and pagination without joining different origins", async () => {
   review(app, "rev-local", "block");
   runGit(app, ["remote", "add", "origin", "https://old.invalid/team/service.git"]);
@@ -131,8 +162,14 @@ it("requires local attribution even on a miss and preserves genuine remote histo
   runGit(other, ["remote", "add", "origin", "git@example.invalid:team/service.git"]);
   review(other, "rev-clone", "block");
   withoutSource("rev-clone");
-  expect((await cli("why", "HEAD")).output.data).toMatchObject({ caseId: "rev-clone", status: "block" });
-  expect((await cli("status")).output.data).toMatchObject({ reviewers: [{ caseId: "rev-clone" }] });
+  for (const rename of [false, true]) {
+    if (rename) runGit(other, ["remote", "rename", "origin", "upstream"]);
+    expect((await cli("why", "HEAD")).output.data).toMatchObject({ caseId: "rev-clone", status: "block" });
+    expect((await cli("status")).output.data).toMatchObject({ reviewers: [{ caseId: "rev-clone" }] });
+  }
+  runGit(other, ["remote", "add", "origin", "https://other.invalid/team/service.git"]);
+  expect(findRecorded("HEAD", undefined, { cwd: app, v1DbPath })).toMatchObject({ kind: "none" });
+  expect((await cli("status", "--short")).output.data).toMatchObject({ casesRead: 0 });
 });
 
 it("shows an earlier local PASS without giving the push gate a new eligible review", async () => {
