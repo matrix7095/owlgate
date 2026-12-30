@@ -48,7 +48,14 @@ describe("GitHub Pages", () => {
       }
     }
     expect(map.match(/<loc>/g)).toHaveLength(26);
-    expect(read("index-zh.html")).toContain("我提的需求也得审");
+    for (const suffix of ["", "-zh"]) {
+      const handoff = `href="improve${suffix}.html#scheduled-handoff"`;
+      expect(read(`index${suffix}.html`)).toContain(handoff);
+      expect(read(`agents${suffix}.html`)).toContain(handoff);
+      expect(read(`improve${suffix}.html`)).toContain('id="scheduled-handoff"');
+    }
+    expect(read("index-zh.html")).toContain("无论需求由你还是 Agent 提出");
+    expect(read("index.html")).toContain("whether the idea came from you or an agent");
     expect(read("index.html")).toContain('id="how-it-works"');
     expect(read("agents-zh.html")).toContain('id="read-the-answer"');
     expect(read("start.html")).toContain('id="orca-plugin-panel"');

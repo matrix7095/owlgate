@@ -11,9 +11,11 @@ English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095
 
 **You set the direction. Agents make the improvements.**
 
-I want my agent to work out what to improve next. My worry is that each change can make sense on its own, and six months later I barely recognize my own project.
+A one-time request can lead to years of maintenance. Even useful changes can gradually steer a project away from its original purpose.
 
-**That’s why my requests get reviewed too.** OwlGate is an open source [Orca](https://orca.dev/) plugin for autonomous coding agents. It checks plans against your project scope and asks a second agent for an independent code review. Routine work can proceed. You decide whether the project takes on new responsibilities.
+OwlGate is an open source [Orca](https://orca.dev/) plugin for autonomous coding agents. It checks plans against the project’s scope, whether the idea came from you or an agent. A second agent independently reviews the committed code.
+
+Agents choose what to improve within the limits you set. **You decide what the project takes on.**
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -23,13 +25,15 @@ orca plugin install matrix7095/owlgate
 
 ## Two bowls or a delivery service?
 
-Imagine you run a noodle shop. Lunch should be on the table in ten minutes. A staff member sees the line to order blocking pickup and proposes opening a second window. The manager spots an empty stretch of counter. Moving the pickup sign might be enough. A colleague checks the wait and watches for mix-ups.
+Imagine you run a noodle shop. Your goal is to serve lunch within ten minutes. A staff member notices the line to order blocks pickup. After visiting other shops, they suggest opening a second window. The manager spots some unused counter space and suggests moving pickup there first. A colleague checks wait times and order mix-ups during the lunch rush.
 
-**You own the shop. The agent works the counter. OwlGate plays the manager’s part in reviewing changes.** Asking someone to take two bowls next door today doesn’t put “We deliver” on tomorrow’s menu. You decide whether the shop starts taking delivery orders.
+If you ask someone to take two bowls next door, should the shop start accepting delivery orders?
+
+**The agent is the staff member who finds and makes the improvement. OwlGate plays the manager’s role, reviewing the plan and arranging an independent check.** Moving pickup serves your existing goal. You decide whether to offer delivery.
 
 ## How OwlGate works
 
-Your requests and the agent’s ideas go through the same review.
+The project records its scope and review process in the repository. Agents can follow the same agreement across models and tools.
 
 | When | Who does what |
 | --- | --- |
@@ -37,9 +41,9 @@ Your requests and the agent’s ideas go through the same review.
 | Before coding | The agent runs `owlgate oracle plan <plan-file.md>`. Oracle, the [plan reviewer](https://matrix7095.github.io/owlgate/plan.html), looks for a simpler way. It can recommend leaving things alone if upkeep outweighs the benefit. A change of direction comes back to you. |
 | After a commit | The agent runs `owlgate review`. OwlGate asks another agent for an [independent review](https://matrix7095.github.io/owlgate/review.html). If it finds a defect, the author gets the evidence, fixes the code and asks for another review. |
 
-You or your scheduler start the next round. The agent checks whether the previous change helped, then looks at new packages, APIs, tools and techniques from other open source projects. You can step in at any time.
+On the OwlGate project, an external agent uses [project-improve](./skills/project-improve/SKILL.md) daily to check the last change, examine new SDKs and study other open source projects. An authorized writer shares evidence in GitHub Issues. Every ten minutes, an Orca bot checks permissions and work in progress before assigning a task. [See how research reaches the bot](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff).
 
-When two reversible options are hard to choose between, you can [delegate that choice for a limited time](https://matrix7095.github.io/owlgate/overnight.html).
+You can start a round yourself or step in at any time. For reversible engineering choices, you can [delegate a decision for a limited time](https://matrix7095.github.io/owlgate/overnight.html).
 
 ## Quick Start
 

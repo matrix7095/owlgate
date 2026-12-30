@@ -11,6 +11,7 @@
 | 只调查，不修改 | [只读调研](./index-zh.md#explore) | 只在原对话交回证据。 |
 | 接入仓库 | [接入项目](./setup-zh.md) | 写入前等负责人确认。 |
 | 处理需求、缺陷或新想法 | [改进项目](./improve-zh.md) | 即使审查通过，也只能做到授权范围内。 |
+| 定时处理 GitHub Issue | [Orca Bot 接单示例](./improve-zh.md#scheduled-handoff) | 认领前核对权限，确认没有重复实施。 |
 | 检查方案或提交 | [方案审核](./plan-zh.md)或[代码审查](./review-zh.md) | 按实际结果处理。 |
 | 两种可撤销的方案难分高下 | [限时委托](./overnight-zh.md) | 只执行授权内的有效决定。 |
 

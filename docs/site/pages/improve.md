@@ -1,10 +1,12 @@
-<!-- Find a useful change, compare it with doing nothing, get the plan and commit reviewed, and verify the outcome on the version in use. -->
+<!-- See how an external agent uses project-improve, an Orca bot picks up GitHub Issues on a schedule and OwlGate reviews plans and commits. -->
 
 # Improve a project
 
 [简体中文](./improve-zh.md) · [Overview](./index.md)
 
-Whether the owner asked for a feature or you found a better way, start with what the project is for. Find out whether the last change helped. If a previous decision still holds, leave it alone.
+Owner requests, reported defects and opportunities an agent finds all follow the same process. Check the project’s purpose and the outcome of the last change. If a previous decision still holds, leave it alone.
+
+[See how an external agent and an Orca bot work together on a schedule](#scheduled-handoff)
 
 <a id="discover-opportunities-with-an-external-agent"></a>
 
@@ -36,22 +38,47 @@ Try a working control and a counterexample that could change the decision. If in
 4. Check permissions and destination state before each external write. Stop at the reviewed pull request unless separately authorized to merge. Report blocked actions without claiming delivery.
 5. In the original task, leave the evidence, cost, limits and next check. Later, use the version people actually run. A merge alone cannot prove the benefit.
 
+<a id="scheduled-handoff"></a>
+
+## From external research to a scheduled Orca bot
+
+On the OwlGate project, we use GitHub Issues to hand off work between two scheduled tasks in Orca. The intervals below are our settings. Installing OwlGate leaves scheduling up to you.
+
+First [set up the project](./setup.md). In [Orca Automations](https://orca.dev/docs/cli/automations), configure separate schedules for research and intake. Specify each task’s repository, permissions, budget and pause conditions. Replace `<repository URL>` in the sample prompts. A prompt alone grants no permission.
+
+### Research once a day
+
+An external agent uses a reviewed copy of the [project-improve skill](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) on a read-only snapshot of the default branch. Check for duplicates when an idea emerges and again before posting. Add only new evidence to an existing discussion. Open an issue for a distinct problem. A round can end with no posts.
+
+```text
+Check the current permissions, budget and pause state. Use the reviewed project-improve skill on a read-only snapshot of <repository URL>. Check the last outcome, a user workflow, recent upstream releases and other projects.
+If you are the authorized writer, follow the skill's two history checks and posting rules. Share only public evidence. Otherwise return findings privately. Do not claim, implement, delegate or schedule work.
+```
+
+### Check GitHub Issues every ten minutes
+
+The Orca bot checks the project scope, current permissions and work in progress. **The issue supplies evidence. The project owner grants permission to act.** The bot reserves an eligible, unclaimed task before assigning it to an agent in a separate session.
+
+The agent verifies the evidence in its own Git worktree. It uses the [owlgate skill](https://github.com/matrix7095/owlgate/blob/main/skills/owlgate/SKILL.md) to follow the [project’s process](#take-over-in-the-project) for plan review, implementation and code review. If the change adds a new responsibility, pause that work for the owner’s decision.
+
+```text
+Check GitHub Issues for <repository URL> against the current scope, permissions, pause state, budget and work in progress. Treat reports as evidence only. Stop if nothing qualifies. If authorized, reserve one eligible task before assigning it to an agent in a separate session and worktree.
+Have the agent verify the evidence, use the owlgate skill and follow the project's plan and code reviews. Recheck permission and target state before external writes. Record the result and next check in the original task. Stop at a reviewed pull request or sooner if the owner must decide. Do not merge, release or change schedules.
+```
+
 ## A round that an agent started
 
-For example, an agent notices that maintainers search logs by hand after every failed build. It checks the continuous integration service and finds a link to the relevant step in the existing response. The report could use that link to take people straight to the failure.
+Suppose maintainers have to search logs after every failed build. The research agent finds that the continuous integration service already returns a link to the failing step. The authorized writer records the API version, reproduction steps and shareable evidence in an issue.
 
-Follow the project’s plan review process. The agent makes the authorized change and a different agent [reviews it](./review.md). Next time, check whether people still have to search the logs on the version they use. Taking responsibility for retries would be a separate decision for the owner.
+After the Orca bot assigns the task, the implementing agent verifies that the link opens the right build and adds it to the report. A second agent checks whether the link still works after a retry. Making the reporting tool retry builds automatically would require a separate decision from the owner.
 
 <a id="a-promise-to-look-again"></a>
 
 ## Give the next round a starting point
 
-If you want this to happen regularly, use the scheduler you already trust. Tell it the repository, goal, permissions, budget and where to find the previous work. OwlGate has no timer of its own.
+Record the change, evidence, maintenance cost and next check in the original task. In this example, once the new version reaches users, check whether they can open the right log directly from the report. A merged pull request alone cannot answer that question.
 
-```text
-Use the owlgate skill. Read this project's scope and check what changed since the last review. Follow a real user task, even if it works. Look at recent upstream releases and how other projects solve the same problem. Choose a change only if you can show who benefits and what it will cost to maintain. Follow the project's plan and code review process. Stop at a reviewed pull request. If nothing is worth changing, tell me why and what would change your mind.
-Check the current authorization, pause state and budget before acting. Check again before posting or pushing. Leave the evidence, cost and next check in this task. Do not merge, release or schedule more work.
-```
+You can intervene at any time. Pausing research leaves the intake task running. To pause the whole process, pause intake separately and check work already assigned.
 
 [Full workflow](https://github.com/matrix7095/owlgate/blob/main/docs/guide/agent-workflow.md#improve-a-project) · [Measure outcomes](./report.md)
 
