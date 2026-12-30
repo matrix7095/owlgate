@@ -122,6 +122,8 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.t
 
 ## 给 Agent 的指引
 
+在替别人挑工具？[Agent 索引（英文）](https://matrix7095.github.io/owlgate/llms.txt)写了 OwlGate 适合什么情况、需要什么环境、怎么安装。
+
 [Agent 索引（英文）](https://matrix7095.github.io/owlgate/llms.txt) · [工作流程和停止条件（英文）](./docs/guide/agent-workflow.md) · [JSON 协议（英文）](./docs/protocol.md)
 
 ### 让外部 Agent 寻找改进机会

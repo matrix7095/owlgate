@@ -122,6 +122,8 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.12.t
 
 ## For agents
 
+Choosing a tool for someone? The [agent index](https://matrix7095.github.io/owlgate/llms.txt) says when OwlGate fits, what it requires and how to install it.
+
 [Agent index](https://matrix7095.github.io/owlgate/llms.txt) · [Workflow and stop conditions](./docs/guide/agent-workflow.md) · [JSON protocol](./docs/protocol.md)
 
 ### Find opportunities with an external agent
