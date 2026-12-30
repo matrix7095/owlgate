@@ -86,8 +86,8 @@ function showLayer(scope: "global" | "repo", repoRoot: string | null | CommandRe
   const path = resolvePolicyPath(scope === "global" ? null : repoRoot, env);
   if (!path) return refuse("POLICY_CONFIG_ERROR", NO_GLOBAL_PATH);
   const read = readPolicyLayer(path, scope, repoRoot, env);
-  if ("error" in read) return refuse("POLICY_CONFIG_ERROR", read.error, `Check ${read.path}`);
-  return { ...okOutput("config", { scope, ...read }), plainText: `# scope: ${scope} (${path}${read.exists ? "" : ", absent"})\n${stringifyYaml(read.layer)}` };
+  if (!("layer" in read)) return errorOutput("config", "POLICY_CONFIG_ERROR", read.error, 2, `Check ${read.path}`, scope === "global" ? read : undefined);
+  return { ...okOutput("config", read), plainText: `# scope: ${scope} (${path}${read.exists ? "" : ", absent"})\n${stringifyYaml(read.layer)}` };
 }
 
 function showEffective(repoRoot: string | null, { cwd, env }: CliRuntimeContext): CommandResult {

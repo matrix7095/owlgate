@@ -13,6 +13,14 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
 | `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | NO_CHANGE` + non-empty `summary` and `revisit_when` | `ASK_OWNER`, with optional `same_plan` and `reopen_reason`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
+### Global policy reads
+
+`config show --scope global --json` returns the inspected file in `data.layer`. The command succeeds when the layer is readable, even if the host rejects the resulting policy. Invalid YAML still returns `POLICY_CONFIG_ERROR` (exit 2). With `status --include-policy`, read the same global fields under `data.globalPolicy`. The separate `data.policy` can include repository overrides.
+
+Check `effective.ok` inside the global result before using its values. The host evaluates its built-in defaults and the global layer together. A success includes the policy, source, path, layers, field origins and hashes. A failure includes the error. The enclosing global object's `ok` and `error` also report failures for older paired readers. The raw file path and hash still identify the inspected layer.
+
+The paired plugin marks a checked global summary with `validationSource: "host"`. For older CLIs that send only a raw layer, it validates against its own defaults and marks the result with `validationSource: "local"`. An invalid or unverifiable result has `source: "error"` and no rules.
+
 ### Manual delegation
 
 Status format 2 reports the grant ID, repository scope, start and expiry. An earlier grant can carry `requiresRenewal: true` and does not authorize decisions. `remainingLeaseMs` reports time. The count fields and exhaustion reason are retired. The CLI envelope and the script's `resting` response are unchanged.

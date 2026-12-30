@@ -30,7 +30,8 @@ import { sweepOrphanSyncTerminals } from "../../src/apps/plugin/hosts/sweep.js";
 import { type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn } from "../../src/apps/plugin/hosts/types.js";
 import { buildPairedEnvSnapshot, currentStatus, clearRemoteRootProbeCache, installRemoteCli } from "../helpers/paired-host.js";
 import { type RemoteHostOps } from "../../src/apps/plugin/hosts/paired/access.js";
-import { loadLocalScopedPolicy, mergeScopedPolicyOverlays, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys } from "../../src/apps/plugin/policy/scoped.js";
+import { readGlobalPolicyReply } from "../../src/apps/plugin/hosts/paired/policy.js";
+import { loadLocalScopedPolicy, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys } from "../../src/apps/plugin/policy/scoped.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
@@ -1527,12 +1528,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
     const alreadySet = { NODE_OPTIONS: `--trace-warnings ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` };
     expect(withHappyEyeballsEnv(alreadySet)).toBe(alreadySet);
 
-    const mixedGlobal = mergeScopedPolicyOverlays(
-      { cross_family: { reviewer: "require_cross", oracle: "any" } },
-      {},
-      { globalPath: "/g.yaml", repoPath: null, globalExists: true, repoExists: false, hashes: { global: "h", repo: null } },
-    );
-    expect(mixedGlobal.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
+    const mixedGlobal = readGlobalPolicyReply({ scope: "global", path: "/g.yaml", exists: true, hash: "h", layer: { cross_family: { reviewer: "require_cross", oracle: "any" } } });
+    expect(mixedGlobal?.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
 
     if (process.platform !== "win32") {
       const f6Dir = mkdtempSync(join(tmpdir(), "owlgate-f6-orca-"));

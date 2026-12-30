@@ -1,10 +1,12 @@
+import { checkOverlay } from "../../../../adapters/fs/policy-file.js";
+import { evaluateGlobalLayer } from "../../../../adapters/fs/policy.js";
 import { compact } from "../../../../kernel/compact.js";
 import { normRepoPathKey } from "../../../../kernel/path-key.js";
 import { extractRoundRiskDetails } from "../../../../kernel/round-outcome.js";
 import { isPlainObject } from "../../../../kernel/utils.js";
 import { m } from "../../i18n/index.js";
 import { PLUGIN_VERSION } from "../../plugin-version.js";
-import { mergeScopedPolicyOverlays, type PolicyScope } from "../../policy/scoped.js";
+import { type PolicyScope, summarizeLoadedPolicy } from "../../policy/scoped.js";
 import { cleanPolicyFieldSources, cleanRubricFieldSources, emptyPolicySummary, parsePolicyObject, type PolicyOrigin } from "../../policy/summary.js";
 import type { PolicyConflictKind, PolicySummaryView, PolicyTestView } from "../../views/policy.js";
 import type { PolicyChange, PolicyPromotion, PolicyTarget } from "../client.js";
@@ -34,14 +36,39 @@ export function readPolicyReply(raw: unknown): PolicySummaryView | null {
 /** The owner's own policy there. Null for an older CLI, which does not know this scope and answers with another one. */
 export function readGlobalPolicyReply(raw: unknown): PolicySummaryView | null {
   if (!isPlainObject(raw) || raw["scope"] !== "global") return null;
-  const globalPath = text(raw["path"]) ?? "~/.config/owlgate/policy.yaml", hashes = readHashes(raw["hashes"]) ?? { global: text(raw["hash"]), repo: null };
-  if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, text(raw["error"]) ?? "Global policy config error"), hashes };
-  return mergeScopedPolicyOverlays({ ...objectOf(raw["layer"]) }, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
+  const path = text(raw["path"]), exists = raw["exists"], layer = raw["layer"];
+  const hashes = readHashes(raw["hashes"]), hash = text(raw["hash"]) ?? hashes?.global ?? null;
+  const failed = (error?: string | null, file = path) => ({ ...emptyPolicySummary("error", file ?? "", error ?? "Unable to verify global policy"), hashes: { global: hash, repo: null } });
+  const effective = objectOf(raw["effective"]);
+  if (effective["ok"] === false) return { ...failed(text(effective["error"]), text(effective["path"]) ?? path), validationSource: "host" };
+  if (raw["ok"] === false) return { ...failed(text(raw["error"])), validationSource: "host" };
+  if (("ok" in raw && raw["ok"] !== true) || raw["error"] || (hashes && hashes.global !== hash)) return failed();
+  if (!path || !isPlainObject(layer) || exists !== Boolean(hash) || (!exists && Object.keys(layer).length)) return failed();
+  if ("effective" in raw) return readCheckedGlobal(effective, path, hash) ?? failed();
+  // A scoped CLI predating the host result sent just the inspected layer.
+  const parsed = hash ? checkOverlay({ ok: true, parsed: layer, sha256: hash }, path, "global") : null;
+  const loaded = evaluateGlobalLayer(parsed && { path, parsed });
+  return { ...summarizeLoadedPolicy(loaded), hashes: { global: hash, repo: null }, validationSource: "local" };
+}
+
+function readCheckedGlobal(effective: Data, path: string, hash: string | null): PolicySummaryView | null {
+  const global = hash ? path : null, layers = objectOf(effective["layers"]), hashes = objectOf(effective["hashes"]);
+  if (effective["ok"] !== true || effective["source"] !== (hash ? "global" : "default") || !text(effective["path"]) || effective["error"]) return null;
+  if (hashes["global"] !== hash || hashes["repo"] !== null || layers["repo"] != null || (layers["global"] ?? null) !== global) return null;
+  const policy = readPolicyReply(effective);
+  if (!policy?.fieldSources || !policy.rubricFieldSources || (global && policy.path !== global)) return null;
+  const foreign = (source?: string) => source === "repo" || (!global && source === "global");
+  if (Object.values(policy.fieldSources).some(foreign) || Object.values(policy.rubricFieldSources).some((s) => foreign(s.enforcement) || foreign(s.paths))) return null;
+  return { ...policy, layers: { global, repo: null }, validationSource: "host" };
 }
 
 export async function showPolicy(host: PairedAccess, scope: PolicyScope, repoRoot: string | null): Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView; readonly error?: string }> {
   const failed = (error: string) => ({ ok: false, policy: emptyPolicySummary("error", "", error), error }), isGlobal = scope === "global";
   const res = await host.run(["config", "show", "--scope", isGlobal ? "global" : "effective", ...(!isGlobal && repoRoot ? ["--repo-root", repoRoot] : [])]), data = res.output?.data;
+  if (isGlobal && !res.ok && res.output?.error?.code === "POLICY_CONFIG_ERROR") {
+    const policy = readGlobalPolicyReply(res.output.error.details);
+    if (policy?.source === "error") return { ok: false, policy, ...compact({ error: policy.error }) };
+  }
   if (!res.ok || !data) return failed(res.error ?? `Failed to load policy from remote ${host.name}`);
   const policy = isGlobal ? readGlobalPolicyReply(data) : readPolicyReply({ ok: true, ...data });
   if (!policy) return failed(isGlobal ? `Remote ${host.name} CLI is outdated and does not support global default policy; upgrade CLI to v${PLUGIN_VERSION}.` : `Unable to parse policy payload returned by remote ${host.name}`);

@@ -36,7 +36,7 @@ export function isOwlgateDevCheckout(repoRoot: string): boolean {
   try { return (JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: unknown }).name === "owlgate"; } catch { return false; }
 }
 
-export function resolveDefaultPolicyPath(repoRoot: string): string | null {
-  if (isOwlgateDevCheckout(repoRoot)) { const p = join(repoRoot, "policy", "default.yaml"); if (existsSync(p)) return p; }
+export function resolveDefaultPolicyPath(repoRoot: string | null): string | null {
+  if (repoRoot !== null && isOwlgateDevCheckout(repoRoot)) { const p = join(repoRoot, "policy", "default.yaml"); if (existsSync(p)) return p; }
   return resolvePackagedAsset("policy", "default.yaml");
 }

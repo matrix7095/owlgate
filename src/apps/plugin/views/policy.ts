@@ -57,6 +57,8 @@ export interface PolicySavePatch {
 export interface PolicyRuleSummaryView { readonly index: number; readonly when: string; readonly then: string; readonly title: string; readonly subtitle?: string; readonly actionLabel: string; readonly actionTone: RuleActionTone }
 export interface PolicySummaryView {
   readonly source: "repo" | "global" | "default" | "error"; readonly path: string;
+  /** Paired global reads from older CLIs can only be checked against this plugin's defaults. */
+  readonly validationSource?: "host" | "local";
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly rubricFieldSources?: Readonly<Record<string, PolicyRubricFieldSources>>;
