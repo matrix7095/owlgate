@@ -71,7 +71,7 @@ orca plugin install matrix7095/owlgate
 
 ## 快速开始
 
-需要 Node.js 24+、Orca 1.4.292+，以及已在 Orca 中配置好的编程 Agent，例如 Claude Code、Codex 或 Antigravity。
+需要 Node.js 24+、Orca 1.4.292+，以及已在 Orca 中配置好的编程 Agent，例如 Claude Code、Codex 或 Antigravity。OpenCode 和 Pi 也支持。
 
 1. 安装 [Orca 插件](https://orca.dev/plugins/matrix7095/owlgate)。核对来源、权限和指纹。确认信任后，再运行 Orca 显示的批准命令。
 

@@ -10,7 +10,7 @@ Pick a project you know. Tell your agent what matters to its users and what it c
 
 ## Install on the host you use
 
-You need Node.js 24+, Orca 1.4.292+ and a coding agent such as Claude Code, Codex or Antigravity configured in Orca. In a terminal, run the [plugin](https://orca.dev/plugins/matrix7095/owlgate) installer.
+You need Node.js 24+, Orca 1.4.292+ and a coding agent such as Claude Code, Codex or Antigravity configured in Orca. OpenCode and Pi work too. In a terminal, run the [plugin](https://orca.dev/plugins/matrix7095/owlgate) installer.
 
 ```sh
 orca plugin install matrix7095/owlgate
