@@ -22,6 +22,24 @@ async function expectWorking(dir: string, files: readonly ChangedFileStat[]) {
   expect(statSync(index).mtimeMs).toBe(mtime);
 }
 
+it("keeps staged edits visible when the working file matches HEAD", async () => {
+  const { dir, cleanup } = createGitRepoTemplate({ files: { "tracked.txt": "original\n" } });
+  try {
+    const clean = { worktreePath: dir, scope: "clean", files: 0, added: 0, deleted: 0 };
+    expect(statusDiff(dir)).toEqual(clean);
+    expect(await panelDiff(dir)).toEqual(clean);
+
+    writeFileSync(join(dir, "tracked.txt"), "staged edit\nsecond line\n");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: dir });
+    execFileSync("git", ["restore", "--source=HEAD", "--worktree", "--", "tracked.txt"], { cwd: dir });
+    const index = join(dir, ".git", "index"), staged = readFileSync(index);
+    const working = { ...clean, scope: "working" };
+    expect(statusDiff(dir)).toEqual(working);
+    expect(await panelDiff(dir)).toEqual(working);
+    expect(readFileSync(index)).toEqual(staged);
+  } finally { cleanup(); }
+});
+
 it("counts current lines before the first commit regardless of staging", async () => {
   const { dir, cleanup } = createGitRepoTemplate();
   try {
