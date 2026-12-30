@@ -78,11 +78,11 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
   const [{ available, unavailableAgents }, { authorAgent, authorFamily }] = await Promise.all([
     discoverPolicyModels(desk, basis.policy.roles), resolveAuthor({ ...ctx, orca }, desk.namedAuthor),
   ]);
-  const lastRound = rework ? store.listRounds(rework.caseId).at(-1) ?? null : null;
+  const rounds = rework ? store.listRounds(rework.caseId) : [], lastRound = rounds.at(-1) ?? null;
   const worker = lastRound?.terminalHandle ? await inspectWorkerTerminal(orca, lastRound.terminalHandle) : null;
   const session = {
     reviewerAlive: worker?.alive ?? false,
-    totalTokens: worker?.alive && rework && lastRound ? retainedTokens(desk, rework.worktreePath, lastRound, worker.sessionId) : null,
+    totalTokens: worker?.alive && rework ? retainedTokens(desk, rework.worktreePath, rounds, worker.sessionId) : null,
   };
   const reviewState = rework && { round: rework.round, ...session, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null };
   const choose = async (): Promise<PolicyDecision> => {
@@ -95,16 +95,19 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
   return { choose, authorFamily, lastRound, session };
 }
 
-/** The stored ID may come from timing alone. Without a live provider ID, require the round's task or dispatch in the transcript. */
-function retainedTokens({ env }: ReviewDesk, worktreePath: string, round: RoundRecord, liveId: string | null): number | null {
-  const sessionId = liveId?.trim() || null, storedId = round.sessionId?.trim(), expectedId = sessionId || storedId;
-  if (!expectedId || (sessionId && storedId && sessionId !== storedId)) return null;
-  const { agent, startedAt, endedAt, orcaTaskId, orcaDispatchId } = round;
-  const input = { agent, startedAt, endedAt, sessionId, terminalHandle: null, ...(sessionId ? {} : { orcaTaskId, orcaDispatchId }) };
+/** A stored ID can come from timing alone. Without a live ID, verify a task or dispatch from this session's transcript prefix. */
+function retainedTokens({ env }: ReviewDesk, worktreePath: string, rounds: readonly RoundRecord[], liveId: string | null): number | null {
+  const last = rounds.at(-1), sessionId = liveId?.trim() || null, storedId = last?.sessionId?.trim(), expectedId = sessionId || storedId;
+  if (!last || !expectedId || (sessionId && storedId && sessionId !== storedId)) return null;
+  // Later turns in a long session may be beyond the prefix. Only the same uninterrupted session can supply earlier evidence.
+  const previous = rounds.findLastIndex(r => r.agent !== last.agent || r.terminalHandle !== last.terminalHandle || r.sessionId !== last.sessionId);
+  const inputs = rounds.slice(previous + 1).map(({ agent, startedAt, endedAt, orcaTaskId, orcaDispatchId }) => ({
+    agent, startedAt, endedAt, sessionId, terminalHandle: null, ...(sessionId ? {} : { orcaTaskId, orcaDispatchId }),
+  }));
   try {
     const transcripts = getSharedTranscriptTokenResolver(env?.["HOME"] || env?.["USERPROFILE"] || undefined, env);
-    const { roundSessionIds, roundTokens } = transcripts.resolveCaseRoundTranscripts(worktreePath, [input], { requireVerifiedMatch: true });
-    return roundSessionIds[0] === expectedId ? roundTokens[0] ?? null : null;
+    const { roundSessionIds, roundTokens } = transcripts.resolveCaseRoundTranscripts(worktreePath, inputs, { requireVerifiedMatch: true });
+    return roundTokens[roundSessionIds.indexOf(expectedId)] ?? null;
   } catch { return null; }
 }
 

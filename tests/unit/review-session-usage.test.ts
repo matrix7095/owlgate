@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openDesk } from "../../src/usecases/desk.js";
@@ -27,10 +27,12 @@ function project(limit = 400_000, rounds = 3) {
   const dir = join(p.box, ".claude", "projects", p.root.replace(/[^a-zA-Z0-9-]/g, "-"));
   mkdirSync(dir, { recursive: true });
   const transcript = (sessionId: string, tokens: number | null, task = "task_a") => {
-    writeFileSync(join(dir, `${sessionId}.jsonl`), [
+    const path = join(dir, `${sessionId}.jsonl`);
+    writeFileSync(path, [
       JSON.stringify({ timestamp: new Date().toISOString(), sessionId, content: task }),
       JSON.stringify({ message: { id: "reply", usage: { input_tokens: tokens } } }),
     ].join("\n"));
+    return path;
   };
   p.state.review = { verdict: "BLOCK", findings: [{
     id: "F1", severity: "blocker", file: "src/a.ts", line: 1, claim: "Defect", evidence: "e",
@@ -86,6 +88,29 @@ it("ignores a named transcript whose provider ID conflicts with the retained ses
   p.store(s => s.upsertRound({ ...s.getRound(first.caseId, 1)!, sessionId: "retained" }));
   p.transcript("different", 500_000);
   await claimFix(p, first.caseId, true);
+});
+
+it.each([
+  { added: 80_000, firstHandle: "term_a", reuse: true },
+  { added: 280_000, firstHandle: "term_a", reuse: false },
+  { added: 280_000, firstHandle: "different", reuse: true },
+])("counts a long transcript once after $added more tokens since the turn on $firstHandle", async ({ added, firstHandle, reuse }) => {
+  const p = project();
+  const path = p.transcript("retained", 120_000);
+  const first = await p.run(["review"]);
+  expect(first.result).toBe("BLOCK");
+  p.commit({ "src/a.ts": "first fix\n" });
+  const second = await p.run(["review"]);
+  expect(second).toMatchObject({ caseId: first.caseId, result: "BLOCK", round: 2, data: { reusedSession: true } });
+  p.store(s => {
+    s.upsertRound({ ...s.getRound(first.caseId, 1)!, terminalHandle: firstHandle });
+    s.upsertRound({ ...s.getRound(first.caseId, 2)!, orcaTaskId: "task_b", orcaDispatchId: "dispatch_b" });
+  });
+  appendFileSync(path, [
+    "", JSON.stringify({ content: "x".repeat(65_536) }), JSON.stringify({ content: "task_b dispatch_b" }),
+    JSON.stringify({ message: { id: "reply-b", usage: { input_tokens: added } } }),
+  ].join("\n"));
+  await claimFix(p, first.caseId, reuse);
 });
 
 it("excludes the previous session from the same case when deciding round three", async () => {
