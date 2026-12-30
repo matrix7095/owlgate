@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as CommandSpecModule from "../src/apps/cli/command-spec.js";
@@ -399,12 +400,16 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   let englishBody = input.readmeEn.replaceAll("\r\n", "\n").trimEnd();
   const chineseHome = input.sitePages?.["docs/site/pages/index-zh.md"];
   if (chineseHome !== undefined) {
+    // Load the site's parser only for the document check. The scheduled precheck needs no packages.
+    const { marked } = createRequire(import.meta.url)("marked") as typeof import("marked");
     const description = /^<!-- ([^<>\r\n]+) -->\r?\n/.exec(chineseHome)?.[1];
-    const footer = `\n\n**${chineseLink}** · ${description}\n\n<!-- owlgate:showcase-synced ${syncedVersion} -->`;
-    if (description && CJK_RE.test(description) && englishBody.endsWith(footer)) {
+    const intro = `**${chineseLink}** · ${description}`;
+    const footer = `\n\n${intro}\n\n<!-- owlgate:showcase-synced ${syncedVersion} -->`;
+    const lastParagraph = marked.lexer(englishBody).findLast((t) => t.type === "paragraph");
+    if (description && CJK_RE.test(description) && englishBody.endsWith(footer) && lastParagraph?.raw === intro) {
       englishBody = englishBody.slice(0, -footer.length);
     } else {
-      errors.push("README.md must link the Chinese homepage description above the showcase watermark.");
+      errors.push("README.md must show the linked Chinese homepage description in a paragraph above the watermark.");
     }
   }
   if (input.readmeZh !== undefined) {

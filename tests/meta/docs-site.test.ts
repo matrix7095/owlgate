@@ -1,7 +1,6 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { marked } from "marked";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildSite } from "../../tools/build-docs.mjs";
 import { checkDocsConsistency } from "../../tools/showcase-sync.js";
@@ -26,12 +25,11 @@ describe("GitHub Pages", () => {
     expect(languageErrors(intro)).toEqual([]);
     for (const invalid of [
       "", intro + "其他内容", intro.replace("方向", "计划"), intro.replace("zh-CN", "wrong"),
-      `<!-- ${intro} -->`, `${intro}\n\n${intro}`, `正文\n\n${intro}`,
+      `<!-- ${intro} -->`, `<!--\n\n${intro}`, `~~~\n\n${intro}`,
+      `${intro}\n\n${intro}`, `正文\n\n${intro}`,
     ]) {
       expect(languageErrors(invalid), invalid).not.toEqual([]);
     }
-    const tokens = marked.lexer(readFileSync("README.md", "utf8"));
-    expect(tokens.findLast((t) => t.type === "paragraph")?.raw).toContain(link);
   });
 
   it("publishes searchable topic pairs, working bookmarks and the repository's agent index", () => {
