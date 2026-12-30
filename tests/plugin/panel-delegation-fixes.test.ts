@@ -377,11 +377,11 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
     const testRes = await testRemoteDelegationScript("Gcp", "/tmp/probe.mjs", {
       runRemote: async (_env, args) => {
         remoteArgs.push([...args]);
-        return { ok: true, output: { schema_version: 1, protocol_version: 1, ok: true, command: "presence", data: { ok: true, script: "/tmp/probe.mjs", state: "default", reason: "America/New_York" } } };
+        return { ok: true, output: { schema_version: 1, protocol_version: 1, ok: true, command: "presence", data: { ok: true, scope: "global", script: "/tmp/probe.mjs", state: "default", reason: "America/New_York" } } };
       },
     }, "America/New_York");
     expect(testRes.ok).toBe(true);
-    expect(remoteArgs[0]).toEqual(["presence", "test-script", "--script", "/tmp/probe.mjs", "--timezone", "America/New_York"]);
+    expect(remoteArgs[0]).toEqual(["presence", "test-script", "--global", "--script", "/tmp/probe.mjs", "--timezone", "America/New_York"]);
 
     // Worker test 1: local v1.delegation.revokeLease overrides quiet_window and returns presence=online.
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-worker-delfix-"));

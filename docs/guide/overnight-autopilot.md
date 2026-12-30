@@ -38,7 +38,12 @@ owlgate presence revoke --repo
 # Test custom availability script (bypasses 60s cache; optionally override quiet window)
 owlgate presence test-script
 owlgate presence test-script --quiet-window 20:00-09:00
+owlgate presence test-script --global
 ```
+
+**Test** in personal settings and `owlgate presence test-script --global` leave `OWLGATE_REPO` unset. An older paired CLI can reject `--global` or ignore it and run the script in a repository context. The panel asks you to upgrade that CLI if it cannot confirm the global scope. It does not retry the script.
+
+To test a specific repository, run `owlgate presence test-script` inside it or pass `--repo-root <dir>`. Runtime delegation still passes the repository when known.
 
 ### Upgrading from a version with a decision limit
 

@@ -27,6 +27,12 @@ export function clearDelegationProbeCache(): void {
   probeCache.clear();
 }
 
+/** A host-wide test must neither inherit a repository nor populate the runtime's repository-free cache. */
+export function globalProbeOptions(env: NodeJS.ProcessEnv = process.env) {
+  const entries = Object.entries(env).filter(([key]) => (process.platform === "win32" ? key.toUpperCase() : key) !== "OWLGATE_REPO");
+  return { env: Object.fromEntries(entries), cacheTtlMs: 0 };
+}
+
 export function resolveTrustedProbeBaseDir(env?: NodeJS.ProcessEnv): string {
   const globalPolicyPath = resolveGlobalPolicyPath(env);
   if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname(globalPolicyPath);

@@ -42,11 +42,21 @@ export const revokeLease = (host: PairedAccess, repoRoot: string | null): Promis
   runSwitch(host, ["presence", "online", ...(repoRoot ? ["--repo", "--repo-root", repoRoot] : [])], `Failed to revoke delegation lease on remote ${host.name}`);
 
 export async function testScript(host: PairedAccess, { script, timezone, quietWindow }: ScriptTest): Promise<V1DelegationTestScriptResponse> {
-  const flag = (name: string, value: string | null | undefined) => (value?.trim() ? [name, value.trim()] : []), start = quietWindow?.start?.trim(), end = quietWindow?.end?.trim();
-  const res = await host.run(["presence", "test-script", ...flag("--script", script), ...flag("--timezone", timezone), ...flag("--quiet-window", quietWindow === null ? "none" : start && end ? `${start}-${end}` : null)]);
-  const data = res.output?.data;
+  const flag = (name: string, value: string | null | undefined) => {
+    const text = value?.trim();
+    if (!text) return [];
+    return text.startsWith("-") ? [`${name}=${text}`] : [name, text];
+  };
+  const start = quietWindow?.start?.trim(), end = quietWindow?.end?.trim();
+  const res = await host.run(["presence", "test-script", "--global", ...flag("--script", script), ...flag("--timezone", timezone), ...flag("--quiet-window", quietWindow === null ? "none" : start && end ? `${start}-${end}` : null)]);
+  const { data, error } = res.output ?? {};
+  // Some older CLIs silently ignore --global and return a repository-specific result.
+  if ((data && data["scope"] !== "global") || error?.code === "INVALID_ARGUMENT") {
+    return { ok: false, error: m.notice_cli_outdated_title({ host: host.name }, host.locale) };
+  }
   // A script that fails is an answer too, so the data counts and not the exit code.
-  return data ? { ...readProbe(data), ...(typeof data["script"] === "string" ? { script: data["script"] } : {}) } : { ok: false, error: res.error ?? `Script test failed on remote ${host.name}` };
+  if (data) return { ...readProbe(data), ...(typeof data["script"] === "string" ? { script: data["script"] } : {}) };
+  return { ok: false, error: error?.message ?? res.error ?? `Script test failed on remote ${host.name}` };
 }
 
 export async function reviewDecision(host: PairedAccess, caseId: string, action: DecisionAction): Promise<DecisionOutcome> {

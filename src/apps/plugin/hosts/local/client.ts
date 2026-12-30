@@ -1,8 +1,8 @@
 import { createStarterRubricFile } from "../../../../adapters/fs/rubrics.js";
-import { loadPolicy } from "../../../../adapters/fs/policy.js";
+import { loadGlobalPolicy, loadPolicy } from "../../../../adapters/fs/policy.js";
 import { resolveRepoRoot } from "../../../../adapters/git/index.js";
 import { OrcaCliPort } from "../../../../adapters/orca-cli/index.js";
-import { runDelegationScriptProbe } from "../../../../adapters/probe/index.js";
+import { globalProbeOptions, runDelegationScriptProbe } from "../../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../../adapters/sqlite/store.js";
 import { compact } from "../../../../kernel/compact.js";
 import { DEFAULT_DELEGATION_TIMEZONE, resolveDelegationConfig } from "../../../../kernel/delegation.js";
@@ -74,11 +74,11 @@ export class LocalClient implements HostClient {
     return res.ok ? { ok: true } : res;
   }
   async testScript(request: ScriptTest): ReturnType<HostClient["testScript"]> {
-    const loaded = policyOf(false, null), config = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, script = request.script?.trim() || config?.script, asked = request.quietWindow;
+    const loaded = loadGlobalPolicy(), config = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, script = request.script?.trim() || config?.script, asked = request.quietWindow;
     if (!script) return { ok: false, error: m.worker_script_missing({}, this.lo) };
     const timezone = request.timezone?.trim() || config?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE;
     const quietWindow = asked ? { start: asked.start ?? "", end: asked.end ?? "", timezone: asked.timezone?.trim() || timezone } : asked === null ? null : config?.quiet_window ?? null;
-    return { script, ...await runDelegationScriptProbe({ script, timezone, quietWindow, bypassCache: true }) };
+    return { script, ...await runDelegationScriptProbe({ script, timezone, quietWindow, ...globalProbeOptions() }) };
   }
   async reviewDecision(caseId: string, action: DecisionAction): Promise<DecisionOutcome> {
     const res = reviewDecision({ caseId, accept: action === "accept", rollback: action === "rollback", ...compact({ v1DbPath: this.options.v1DbPath }) }), data = res.ok ? { ...res.data } : null, isDone = res.ok && res.exitCode === 0;

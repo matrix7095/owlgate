@@ -1,7 +1,7 @@
 import type { OwlGatePolicy } from "../../../contracts/index.js";
-import { loadPolicy } from "../../../adapters/fs/policy.js";
+import { loadGlobalPolicy, loadPolicy } from "../../../adapters/fs/policy.js";
 import { isUnbornHead } from "../../../adapters/git/index.js";
-import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
+import { globalProbeOptions, runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { grantBoundedDelegationLease, returnOnlineDelegation, revokeBoundedDelegationLeases } from "../../../usecases/delegation/lease.js";
@@ -27,6 +27,11 @@ const HANDLERS: Readonly<Record<string, Handler>> = { status: showStatus, show: 
 
 export async function handleV1Presence(args: ParsedArgs, ctx: CliRuntimeContext): Promise<CommandResult> {
   const sub = args.positionals[1]?.trim().toLowerCase() || "status", handler = Object.hasOwn(HANDLERS, sub) ? HANDLERS[sub] : undefined;
+  if (sub === "test-script" && boolFlag(args.flags, "global")) {
+    if (args.flags.has("repo-root")) return refused("INVALID_ARGUMENT", "Cannot combine --global and --repo-root.", "owlgate presence test-script --help");
+    const env = ctx.env ? { env: ctx.env } : {}, own = loadGlobalPolicy(env);
+    return testScript({ flags: args.flags, env, slug: null, policy: own.ok ? own.policy : null });
+  }
   const presence = readPresence(args, ctx, handler === showStatus);
   if ("exitCode" in presence) return presence;
   if (sub === "test-script") return testScript(presence);
@@ -53,7 +58,7 @@ function readPresence({ flags }: ParsedArgs, ctx: CliRuntimeContext, status: boo
   return { flags, env, ...delegationScope(place?.repoRoot, place?.repo ?? null), policy, globalPolicy, policyError, globalPolicyError };
 }
 
-async function testScript({ flags, env, slug: repo, policy }: Presence): Promise<CommandResult> {
+async function testScript({ flags, env, slug: repo, policy }: Pick<Presence, "flags" | "env" | "slug" | "policy">): Promise<CommandResult> {
   const cfg = resolveDelegationConfig(policy), script = stringFlag(flags, "script")?.trim() || cfg.script;
   if (!script) return refused("NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", "owlgate config show");
   const timezone = stringFlag(flags, "timezone")?.trim() || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, help = "owlgate presence test-script --help";
@@ -64,9 +69,10 @@ async function testScript({ flags, env, slug: repo, policy }: Presence): Promise
     if (!isOff && !range) return refused("INVALID_QUIET_WINDOW", `Invalid --quiet-window "${raw}" (expected HH:MM-HH:MM with distinct start/end, or none).`, help);
     quietWindow = range && { ...range, timezone };
   }
-  const probe = await runDelegationScriptProbe({ script, timezone, quietWindow, repo, bypassCache: true, ...env }), took = `${probe.durationMs ?? 0}ms`;
+  const isGlobal = boolFlag(flags, "global"), options = isGlobal ? globalProbeOptions(env.env) : { repo, bypassCache: true, ...env };
+  const probe = await runDelegationScriptProbe({ script, timezone, quietWindow, ...options }), took = `${probe.durationMs ?? 0}ms`;
   const text = probe.ok ? `OK (${took}): state=${probe.state}${probe.reason ? ` (${probe.reason})` : ""}\n` : `FAIL (${took}): ${probe.error ?? "unknown error"}\n`;
-  return { ...shown({ script, ...probe }, text), exitCode: probe.ok ? 0 : 1 };
+  return { ...shown({ script, ...probe, ...(isGlobal ? { scope: "global" } : {}) }, text), exitCode: probe.ok ? 0 : 1 };
 }
 
 async function showStatus({ policy, repo, slug, env }: Presence, store: SqliteV1Store): Promise<CommandResult> {
