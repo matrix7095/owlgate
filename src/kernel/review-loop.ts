@@ -32,6 +32,7 @@ export function canInitiateGate(
 
 export interface ReviewerSessionRef {
   readonly agent: string; readonly model: string; readonly family: string;
+  readonly effort?: string | null;
   readonly terminalHandle: string | null; readonly sessionId: string | null; readonly dispatchId: string | null;
 }
 export interface ReviewFindingItem {
@@ -49,7 +50,7 @@ export interface ReviewLoopConfig {
 export interface ArbitrationRulingItem { readonly findingId: string; readonly ruling: "upheld" | "overruled"; readonly reason: string; }
 
 export type ReviewLoopEvent =
-  | { readonly type: "start_round"; readonly headSha: string; readonly reviewerAlive: boolean; readonly totalTokens: number | null; readonly selectedAgent?: string; readonly selectedModel?: string }
+  | { readonly type: "start_round"; readonly headSha: string; readonly reviewerAlive: boolean; readonly totalTokens: number | null; readonly selectedAgent?: string; readonly selectedModel?: string; readonly selectedEffort?: string }
   | { readonly type: "tampered" }
   | { readonly type: "conclusion_invalid"; readonly retryCount: number; readonly errors: readonly string[] }
   | { readonly type: "conclusion_valid"; readonly conclusion: ReviewerConclusion; readonly reviewer: ReviewerSessionRef }
@@ -95,16 +96,20 @@ const escalate = (nextState: ReviewState, reason: string): ReviewLoopStep => ({
 export function isWithinSessionRotationBounds(inp: {
   readonly round: number; readonly reviewerAlive: boolean; readonly totalTokens: number | null;
   readonly prevAgent?: string | null; readonly prevModel?: string | null; readonly selectedAgent?: string | null; readonly selectedModel?: string | null;
+  readonly prevEffort?: string | null; readonly selectedEffort?: string | null;
   readonly rotateAfterRounds: number; readonly rotateAfterTokens: number;
 }): boolean {
   if (!inp.reviewerAlive || inp.round <= 0) return false;
   if ((inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent) || (inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel)) return false;
+  if (inp.selectedEffort != null && inp.prevEffort !== inp.selectedEffort) return false;
   return inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
 }
 
 function startRound(state: ReviewState, event: Extract<ReviewLoopEvent, { type: "start_round" }>, cfg: ReviewLoopConfig): ReviewLoopStep {
-  const round = state.round + 1, prevHandle = state.reviewer?.terminalHandle ?? null;
-  if (prevHandle && isWithinSessionRotationBounds({ round: state.round, reviewerAlive: event.reviewerAlive, totalTokens: event.totalTokens, prevAgent: state.reviewer?.agent ?? null, prevModel: state.reviewer?.model ?? null, selectedAgent: event.selectedAgent ?? null, selectedModel: event.selectedModel ?? null, rotateAfterRounds: cfg.rotateAfterRounds, rotateAfterTokens: cfg.rotateAfterTokens })) {
+  const round = state.round + 1, previous = state.reviewer, prevHandle = previous?.terminalHandle ?? null;
+  if (previous && prevHandle && isWithinSessionRotationBounds({
+    ...event, ...cfg, round: state.round, prevAgent: previous.agent, prevModel: previous.model, prevEffort: previous.effort ?? null,
+  })) {
     return { nextState: { ...state, round }, action: { kind: "dispatch_reuse", round, terminalHandle: prevHandle, reason: `reusing existing reviewer terminal for round ${round}` } };
   }
   const sameModel = (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent)
@@ -113,6 +118,7 @@ function startRound(state: ReviewState, event: Extract<ReviewLoopEvent, { type: 
   const reason = state.round === 0 ? "starting fresh reviewer session"
     : !event.reviewerAlive || !prevHandle ? "previous reviewer terminal is no longer alive; starting fresh session"
     : !sameModel ? "selected reviewer model changed; rotating to fresh session"
+    : event.selectedEffort !== undefined && previous?.effort !== event.selectedEffort ? "reviewer effort changed or unknown; rotating to fresh session"
     : !underRound ? `reached rotate_after_rounds (${cfg.rotateAfterRounds}); rotating to fresh session`
     : `reached rotate_after_tokens (${cfg.rotateAfterTokens}); rotating to fresh session`;
   return {

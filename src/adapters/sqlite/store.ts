@@ -1,4 +1,4 @@
-import { encodeRoundResult, INTERRUPTED_SUFFIX } from "../../kernel/round-outcome.js";
+import { encodeRoundResult, INTERRUPTED_SUFFIX, type StoredRoundResult } from "../../kernel/round-outcome.js";
 import type { CaseFilter, CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, DelegationReviewStatus, FindingRecord, FindingStatus, RoundRecord, StorePort } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../fs/path.js";
 import { type CaseHistory, findByCommit, listCases, readReviewerCasesHistory, readStatusWindow, runningSlots } from "./case-queries.js";
@@ -130,10 +130,11 @@ export class SqliteV1Store implements StorePort {
     return row ? ROUNDS.read(row) : null;
   }
   listRounds(caseId: string): readonly RoundRecord[] { return this.sql.all("SELECT * FROM rounds WHERE case_id = ? ORDER BY round ASC", caseId).map(ROUNDS.read); }
-  /** Closes a round that will never get a result. Leaves a round that ended, or that another run started, alone. */
-  closeRound(round: Pick<RoundRecord, "caseId" | "round" | "startedAt">, note: string): void {
-    this.sql.run("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND started_at=? AND ended_at IS NULL",
-      new Date().toISOString(), note, round.caseId, round.round, round.startedAt);
+  /** Closes only this run's open round, preserving dispatch evidence even without a verdict. */
+  closeRound(round: Pick<RoundRecord, "caseId" | "round" | "startedAt">, note: string, opening?: Pick<StoredRoundResult, "requested_effort">): void {
+    const evidence = opening?.requested_effort === undefined ? null : encodeRoundResult(opening);
+    this.sql.run("UPDATE rounds SET ended_at=?, reason=reason || ?, result=COALESCE(result, ?) WHERE case_id=? AND round=? AND started_at=? AND ended_at IS NULL",
+      new Date().toISOString(), note, evidence, round.caseId, round.round, round.startedAt);
   }
 
   recordDispute(caseId: string, findingId: string, reason: string): void {

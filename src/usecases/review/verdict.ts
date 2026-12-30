@@ -38,9 +38,9 @@ export async function settleVerdict(owned: OwnedReview, request: ReviewRequest, 
   const { basis, claim, caseId, round } = owned, { choice: { pick }, step: { action, nextState }, loop } = claim, { terminalHandle, sessionId, dispatchId, recoveredFrom } = session;
   const weighed = weigh(owned, work, session.conclusion), { conclusion } = weighed;
   const blocked = claim.sequence?.blocks ?? (basis.rework ? earlierBlocks(owned.store, caseId) : 0);
-  const next = stepReviewLoop({ ...nextState, round: round + blocked }, { type: "conclusion_valid", conclusion, reviewer: { agent: pick.agent, model: pick.model, family: pick.family, terminalHandle, sessionId, dispatchId } }, loop).action;
+  const next = stepReviewLoop({ ...nextState, round: round + blocked }, { type: "conclusion_valid", conclusion, reviewer: { agent: pick.agent, model: pick.model, effort: pick.effort, family: pick.family, terminalHandle, sessionId, dispatchId } }, loop).action;
   const end = {
-    round: { ...session.roundRecord, result: encodeAnswer(owned, request, work, weighed, recoveredFrom, plan?.caseId ?? null), endedAt: new Date().toISOString() },
+    round: { ...session.roundRecord, result: encodeAnswer(owned, request, work, weighed, session, plan?.caseId ?? null), endedAt: new Date().toISOString() },
     findings: mergeFindings(owned.store.listFindings(caseId), caseId, round, conclusion.resolved_prior_ids, conclusion.findings),
   };
   const lost = async () => {
@@ -94,11 +94,11 @@ function weigh({ desk, basis, round }: OwnedReview, { prior, rubrics, since, isI
   return { conclusion: capped.conclusion, downgraded: frozen.downgraded, rekeyedIds: frozen.rekeyedIds, rubricDowngrades: capped.downgraded };
 }
 
-function encodeAnswer({ desk, basis, claim: { timing, choice, sequence } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, recoveredFrom: string | undefined, planId: string | null): string {
+function encodeAnswer({ desk, basis, claim: { timing, choice, sequence } }: OwnedReview, request: ReviewRequest, { scope, template, rubricDocs, replaced }: Assignment, weighed: ReturnType<typeof weigh>, { recoveredFrom, opening }: Answered<ReviewerConclusion>, planId: string | null): string {
   const { conclusion, downgraded, rekeyedIds, rubricDowngrades } = weighed, { proof } = basis;
   timing.enter();
   return encodeRoundResult({
-    ...conclusion, ...(recoveredFrom ? { recovered_from: recoveredFrom } : {}), timing_ms: timing.ms, attempts: timing.attempts,
+    ...conclusion, ...opening, ...(recoveredFrom ? { recovered_from: recoveredFrom } : {}), timing_ms: timing.ms, attempts: timing.attempts,
     base_sha: basis.baseSha, project_scope: scopeBasis(basis.scope), sync_fingerprint: syncFingerprint(desk, basis, template, rubricDocs),
     ...(conclusion.verdict === "PASS" ? { status_same_family: choice.pick.crossFamily === false } : {}),
     review_scope: {
@@ -118,7 +118,7 @@ function findMovedRules({ desk, basis }: OwnedReview, verdict: string): "project
 
 async function dropVerdict(owned: OwnedReview, session: Answered<ReviewerConclusion>, what: "project scope" | "plan rules", lost: () => Promise<ReviewRefusal>): Promise<ReviewRefusal> {
   const { caseId, round } = owned, message = `The ${what} on the default branch changed during the review. Its verdict was not recorded. Run owlgate review again.`;
-  if (!owned.giveBack({ round: { ...session.roundRecord, endedAt: new Date().toISOString(), result: encodeRoundResult({ summary: message }) } })) return lost();
+  if (!owned.giveBack({ round: { ...session.roundRecord, endedAt: new Date().toISOString(), result: encodeRoundResult({ ...session.opening, summary: message }) } })) return lost();
   await closeReviewer(owned, session);
   await owned.publish("error", `The ${what} changed during review`);
   return refuseReview(what === "project scope" ? "SCOPE_CHANGED" : "PLAN_EVIDENCE_CHANGED", message, 2, { caseId, round });

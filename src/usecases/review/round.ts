@@ -56,6 +56,7 @@ function startReviewer(owned: OwnedReview, recovery: ReviewRecovery | null, work
     orca: desk.orca, store: owned.store, repoRoot: desk.repoRoot, roundDir: caseRoundDir(desk.stateDir, caseId, round), retrySeed: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
     identity: { caseId, round, headSha: basis.headSha, trigger: "manual", ruleIndex: choice.ruleIndex, reason: choice.reason, pick: choice.pick, cliVersion: desk.ctx.cliVersion ?? null, promptHash: work.promptHash, startedAt: basis.startedAt },
     from: desk.from, checkTamper: true, timeoutMinutes: basis.timeoutMinutes, deadlineMs, pollIntervalMs: desk.pollIntervalMs, label: "reviewer", title, keepOpen: false, correctByDispatch: true, timing: claim.timing, progress: desk.progress,
+    recordOpeningEffort: Boolean(basis.rework),
     ...(action.kind === "dispatch_reuse" ? { resume: { terminal: action.terminalHandle, runId: lastRound?.orcaRunId ?? undefined, sessionId: lastRound?.sessionId ?? null } } : {}), ...(recovery ? { recovery } : {}),
     missing: (path) => `conclusion file missing at ${path}`, malformed: (error) => `conclusion file is not valid JSON: ${error}`, render: (path, retryErrors) => work.render(path, retryErrors),
     check: (parsed) => validateReviewerConclusionSemantics(hydratePriorBlockerAcceptanceCriteria(parsed, work.prior.blockers), basis.headSha),
@@ -113,7 +114,7 @@ async function recordFailure(owned: OwnedReview, session: Stopped, tab: string |
   timing.enter();
   const endedAt = new Date().toISOString();
   const checkpoint = session.kind === "question" && recovery && timing.attempts === 1 && checkpointQuestion(recovery, session.roundRecord, endedAt, deadlineMs);
-  const result = encodeRoundResult({ ...(owned.claim.sequence ? { review_scope: { blockedCaseId: owned.claim.sequence.source.caseId } } : {}),
+  const result = encodeRoundResult({ ...session.opening, ...(owned.claim.sequence ? { review_scope: { blockedCaseId: owned.claim.sequence.source.caseId } } : {}),
     ...(checkpoint ? { question_checkpoint: checkpoint } : {}), ...(attention ? { attention } : {}), ...storedWarnings(basis.risk), timing_ms: timing.ms, attempts: timing.attempts });
   const end = { round: { ...session.roundRecord, endedAt, ...(note ? { reason: note } : {}), result } };
   const isOwned = basis.rework && (session.kind === "timeout" || session.kind === "worker_failed") ? owned.giveBack(end) : owned.settle({ status }, end);

@@ -5,6 +5,7 @@ import { deriveRetryRequestUUID, OrcaCliPort } from "../../adapters/orca-cli/ind
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle } from "../../kernel/orca-handle.js";
 import type { ModelPick } from "../../kernel/policy.js";
+import type { StoredRoundResult } from "../../kernel/round-outcome.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../ports/orca.js";
 import type { RoundRecord } from "../../ports/store.js";
 import { makeRoundRecord } from "../records.js";
@@ -30,6 +31,7 @@ export interface WorkerJob<T> {
   readonly checkTamper: boolean; readonly timeoutMinutes: number; readonly deadlineMs: number; readonly pollIntervalMs: number;
   readonly label: string; readonly title?: string; readonly keepOpen: boolean;
   readonly correctByDispatch?: boolean;
+  readonly recordOpeningEffort?: boolean;
   /** An earlier session that this round continues. */
   readonly resume?: { readonly terminal: string | null; readonly runId?: string | undefined; readonly sessionId?: string | null };
   readonly recovery?: ReviewRecovery; readonly timing?: ReviewTiming; readonly progress?: (line: string) => void;
@@ -39,7 +41,8 @@ export interface WorkerJob<T> {
   readonly mayRetry: (retries: number, errors: readonly string[]) => boolean;
 }
 
-export interface SessionBase { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined }
+type Opening = Pick<StoredRoundResult, "requested_effort">;
+export interface SessionBase { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined; readonly opening: Opening }
 /** No worker answered, and no round needs closing. */
 export type Unstarted = { readonly ok: false } & (
   | { readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }
@@ -51,7 +54,7 @@ export type Answered<T> = SessionBase & { readonly ok: true; readonly recoveredF
 export type WorkerSessionResult<T> = Answered<T> | Unstarted | Stopped;
 
 /** The session as it goes on over retries. */
-interface Thread { terminal: string | null; runId: string | undefined; sessionId: string | null; worktreePath: string | null; readonly owned: string[] }
+interface Thread { terminal: string | null; runId: string | undefined; sessionId: string | null; worktreePath: string | null; readonly owned: string[]; opening: Opening }
 interface Attempt { readonly base: SessionBase; readonly rendered: string; readonly answerPath: string; readonly correction: boolean }
 type AttemptInput = Pick<OrcaWorkerStartRequest, "followUpOf"> & { readonly errors?: readonly string[] };
 type Retry = { readonly retry: AttemptInput };
@@ -66,7 +69,7 @@ export async function runWorker<T>(job: WorkerJob<T>): Promise<WorkerSessionResu
   mkdirSync(job.roundDir, { recursive: true });
   const recovered = await recover(job);
   if (recovered) return recovered;
-  const thread: Thread = { terminal: job.resume?.terminal ?? null, runId: job.resume?.runId, sessionId: job.resume?.sessionId ?? null, worktreePath: null, owned: [] };
+  const thread: Thread = { terminal: job.resume?.terminal ?? null, runId: job.resume?.runId, sessionId: job.resume?.sessionId ?? null, worktreePath: null, owned: [], opening: {} };
   let next: AttemptInput = {}, last: SessionBase | undefined;
   for (let retries = 0; ; retries += 1) {
     const refused = refuseAttempt(job, last, next.errors);
@@ -93,7 +96,7 @@ async function recover<T>(job: WorkerJob<T>): Promise<Answered<T> | null> {
   job.timing?.enter("validation");
   job.progress?.(`Revalidating ${prior.retained ? "answered" : "interrupted"} ${job.recovery.current.kind} ${source.caseId}`);
   return {
-    ok: true, recoveredFrom: source.caseId, conclusion: checked.conclusion, sessionId: null, terminalHandle: source.terminalHandle!, dispatchId: source.orcaDispatchId!,
+    ok: true, recoveredFrom: source.caseId, conclusion: checked.conclusion, sessionId: null, terminalHandle: source.terminalHandle!, dispatchId: source.orcaDispatchId!, opening: {},
     ownedDispatchIds: prior.retained ? [source.orcaDispatchId!] : [], runId: undefined, roundRecord: makeRoundRecord({ ...job.identity, ...job.identity.pick, family: source.family }),
   };
 }
@@ -132,9 +135,11 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, input:
   if (!(res.status === "ready" || res.status === "starting" || res.recoverableStartUnknown) || !res.dispatchId || !res.terminal) {
     if (res.status === "starting" && res.dispatchId) await job.orca.workerStop?.({ dispatchId: res.dispatchId }).catch(() => {});
     if (t.owned.length > 0) await drain(job, t);
-    job.store.closeRound(job.identity, " [retry dispatch failed]");
+    job.store.closeRound(job.identity, " [retry dispatch failed]", t.opening);
     return { ok: false, kind: "dispatch_failed", errorMessage: res.errorMessage, notes: res.notes };
   }
+  // A correction carries the expected worker settings for receipt checks, not a new --effort.
+  if (job.recordOpeningEffort && retries === 0) t.opening = { requested_effort: request.effort ?? null };
   if (input.followUpOf && t.terminal !== res.terminal) t.sessionId = t.worktreePath = null;
   t.terminal = res.terminal;
   t.runId = res.runId ?? t.runId;
@@ -149,7 +154,7 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, input:
     ...job.identity, ...job.identity.pick, orcaRunId: t.runId ?? null, orcaTaskId: res.taskId ?? null, orcaDispatchId: res.dispatchId, terminalHandle: res.terminal, sessionId: t.sessionId,
   });
   job.store.upsertRound(roundRecord);
-  const base = { terminalHandle: res.terminal, roundRecord, dispatchId: res.dispatchId, ownedDispatchIds: [...t.owned], runId: t.runId };
+  const base = { terminalHandle: res.terminal, roundRecord, dispatchId: res.dispatchId, ownedDispatchIds: [...t.owned], runId: t.runId, opening: t.opening };
   return { rendered, answerPath, correction: Boolean(input.followUpOf), base };
 }
 
