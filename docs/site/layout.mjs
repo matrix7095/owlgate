@@ -111,7 +111,25 @@ export function layout(key, zh, { title, description, html }) {
     .join("");
   const guide = t("浏览文档", "Browse Documentation");
   const mainNav = t("主导航", "Main");
-  const heading = home ? `OwlGate · ${title}` : `${title} · OwlGate`;
+  const heading = home
+    ? t("OwlGate · 你定方向，编程 Agent 自主改进项目（Orca 开源插件）", "OwlGate · Let coding agents improve your project while you set the direction")
+    : `${title} · OwlGate`;
+  // Search tools and agents read this block without rendering the page.
+  const data = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: "OwlGate",
+    description,
+    url: canonical,
+    applicationCategory: "DeveloperApplication",
+    operatingSystem: "macOS, Windows, Linux",
+    softwareRequirements: "Orca 1.4.292 or later, Node.js 24 or later",
+    license: "https://opensource.org/license/mit",
+    codeRepository: github,
+    inLanguage: lang,
+    isAccessibleForFree: true,
+    offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },
+  }).replaceAll("<", "\\u003c");
   return `<!doctype html>
 <html lang="${lang}"><head>
 <meta charset="utf-8">
@@ -129,7 +147,10 @@ export function layout(key, zh, { title, description, html }) {
 <meta property="og:description" content="${description}">
 <meta property="og:image" content="${base}cover.png">
 <meta property="og:image:alt" content="${t("OwlGate · 你定方向，Agent 自主改进项目。", "OwlGate · You set the direction. Agents make the improvements.")}">
-<link rel="icon" href="icon.png">
+<meta property="og:site_name" content="OwlGate">
+<meta property="og:locale" content="${t("zh_CN", "en_US")}">
+<meta name="twitter:card" content="summary_large_image">
+${home ? `<script type="application/ld+json">${data}</script>\n` : ""}<link rel="icon" href="icon.png">
 <link rel="stylesheet" href="site.css">
 <script defer src="site.js"></script></head>
 <body>
