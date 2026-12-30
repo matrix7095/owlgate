@@ -8886,6 +8886,10 @@ var DEFAULT_TIMEOUT_MS2 = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, MAX_PROBE_CACHE_ENTRI
 function clearDelegationProbeCache() {
   probeCache.clear();
 }
+function globalProbeOptions(env = process.env) {
+  let entries = Object.entries(env).filter(([key]) => (process.platform === "win32" ? key.toUpperCase() : key) !== "OWLGATE_REPO");
+  return { env: Object.fromEntries(entries), cacheTtlMs: 0 };
+}
 function resolveTrustedProbeBaseDir(env) {
   let globalPolicyPath = resolveGlobalPolicyPath(env);
   if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname6(globalPolicyPath);
@@ -13872,7 +13876,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.15", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.16", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -20509,10 +20513,10 @@ var LocalClient = class {
     return res.ok ? { ok: !0 } : res;
   }
   async testScript(request3) {
-    let loaded = policyOf(!1, null), config = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, script = request3.script?.trim() || config?.script, asked = request3.quietWindow;
+    let loaded = loadGlobalPolicy(), config = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, script = request3.script?.trim() || config?.script, asked = request3.quietWindow;
     if (!script) return { ok: !1, error: m.worker_script_missing({}, this.lo) };
     let timezone = request3.timezone?.trim() || config?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, quietWindow = asked ? { start: asked.start ?? "", end: asked.end ?? "", timezone: asked.timezone?.trim() || timezone } : asked === null ? null : config?.quiet_window ?? null;
-    return { script, ...await runDelegationScriptProbe({ script, timezone, quietWindow, bypassCache: !0 }) };
+    return { script, ...await runDelegationScriptProbe({ script, timezone, quietWindow, ...globalProbeOptions() }) };
   }
   async reviewDecision(caseId, action) {
     let res = reviewDecision({ caseId, accept: action === "accept", rollback: action === "rollback", ...compact({ v1DbPath: this.options.v1DbPath }) }), data = res.ok ? { ...res.data } : null, isDone = res.ok && res.exitCode === 0, outcome = hasDecisionOutcome(isDone, action, data) ? formatDecisionReviewOutcome(caseId, action, data, this.lo) : null;
@@ -20611,8 +20615,11 @@ async function grantLease(host, { scopeType, repoRoot, forDuration, untilClock }
 }
 var revokeLease = (host, repoRoot) => runSwitch(host, ["presence", "online", ...repoRoot ? ["--repo", "--repo-root", repoRoot] : []], `Failed to revoke delegation lease on remote ${host.name}`);
 async function testScript(host, { script, timezone, quietWindow }) {
-  let flag2 = (name, value) => value?.trim() ? [name, value.trim()] : [], start = quietWindow?.start?.trim(), end = quietWindow?.end?.trim(), res = await host.run(["presence", "test-script", ...flag2("--script", script), ...flag2("--timezone", timezone), ...flag2("--quiet-window", quietWindow === null ? "none" : start && end ? `${start}-${end}` : null)]), data = res.output?.data;
-  return data ? { ...readProbe2(data), ...typeof data.script == "string" ? { script: data.script } : {} } : { ok: !1, error: res.error ?? `Script test failed on remote ${host.name}` };
+  let flag2 = (name, value) => {
+    let text4 = value?.trim();
+    return text4 ? text4.startsWith("-") ? [`${name}=${text4}`] : [name, text4] : [];
+  }, start = quietWindow?.start?.trim(), end = quietWindow?.end?.trim(), res = await host.run(["presence", "test-script", "--global", ...flag2("--script", script), ...flag2("--timezone", timezone), ...flag2("--quiet-window", quietWindow === null ? "none" : start && end ? `${start}-${end}` : null)]), { data, error } = res.output ?? {};
+  return data && data.scope !== "global" || error?.code === "INVALID_ARGUMENT" ? { ok: !1, error: m.notice_cli_outdated_title({ host: host.name }, host.locale) } : data ? { ...readProbe2(data), ...typeof data.script == "string" ? { script: data.script } : {} } : { ok: !1, error: error?.message ?? res.error ?? `Script test failed on remote ${host.name}` };
 }
 async function reviewDecision2(host, caseId, action) {
   let res = await host.run(["decide-review", caseId, `--${action}`]), data = res.output?.data ? objectOf(res.output.data) : null;
