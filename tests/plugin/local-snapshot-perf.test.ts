@@ -30,16 +30,22 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   const cleanups: Array<() => void> = [];
   afterEach(async () => { await deactivate(); while (cleanups.length > 0) cleanups.pop()!(); });
 
-  it("matches loadLocalScopedPolicy across scopes and invalidates transcript memo on round transitions", async () => {
-    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-pol-"))), prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+  function useGlobalPolicyPath(path: string) {
+    const key = "OWLGATE_GLOBAL_POLICY_PATH", previous = process.env[key];
     cleanups.push(() => {
-      if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
-      rmSync(tmp, { recursive: true, force: true });
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
     });
+    process.env[key] = path;
+  }
+
+  it("matches loadLocalScopedPolicy across scopes and invalidates transcript memo on round transitions", async () => {
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-pol-")));
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
     const home = join(tmp, "home"), repo = join(tmp, "repo"), sub = join(repo, "packages", "sub"), dbPath = join(tmp, "v1.sqlite");
     const globalPolPath = join(home, ".config", "owlgate", "policy.yaml");
     for (const d of [join(home, ".config", "owlgate"), join(repo, ".owlgate"), sub]) mkdirSync(d, { recursive: true });
-    process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPolPath;
+    useGlobalPolicyPath(globalPolPath);
     writeFileSync(globalPolPath, "version: 1\ncross_family:\n  oracle: any\n", "utf8");
     writeFileSync(join(repo, ".owlgate", "policy.yaml"), "version: 1\nreview:\n  max_rounds: 8\n", "utf8");
     const sha = initGitRepo(repo);
@@ -87,6 +93,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   it("preserves local activeHost across local grantLease without contacting remotes, dedupes same-repo snapshots, coalesces persists, and disposes listeners", async () => {
     const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-worker-")));
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+    useGlobalPolicyPath(join(tmp, "global.yaml"));
     const repoA = join(tmp, "repoA"), repoB = join(tmp, "repoB"), dbPath = join(tmp, "v1.sqlite");
     initGitRepo(repoA); initGitRepo(repoB);
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>(), events = new Map<string, (ev?: unknown) => Promise<void> | void>();
@@ -157,6 +164,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   it("keeps newest local workspace A authoritative across A -> B -> A workspace.changed while initial A lookup is held open (F1)", async () => {
     const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-f1-")));
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+    useGlobalPolicyPath(join(tmp, "global.yaml"));
     const repoA = join(tmp, "repoA"), repoB = join(tmp, "repoB"), dbPath = join(tmp, "v1.sqlite");
     const shaA = initGitRepo(repoA), shaB = initGitRepo(repoB);
     const store = new SqliteV1Store(dbPath);
