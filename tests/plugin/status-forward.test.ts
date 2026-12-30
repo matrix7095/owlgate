@@ -2,11 +2,17 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:https";
+import { Agent, get, request } from "node:https";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { buffer } from "node:stream/consumers";
+import { gunzipSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
+import { REVISION } from "../../src/adapters/host-status/delta.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
+import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { forwardLedger } from "../../src/apps/cli/forward-ledger.js";
 import { createStatusForward } from "../../src/apps/cli/status-forward.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
 import { LOOPBACK, readForwardCredentials, STATUS_PATH } from "../../src/adapters/host-status/forward-config.js";
@@ -29,6 +35,126 @@ function issue(dir: string, role: "client" | "server") {
   chmodSync(join(dir, "key.pem"), 0o600);
 }
 
+const config = (path: string, data: object) => writeFileSync(join(path, "config.json"), JSON.stringify(data));
+
+function configurePair(client: string, remote: string, root: string) {
+  issue(client, "client");
+  issue(remote, "server");
+  copyFileSync(join(client, "cert.pem"), join(remote, "peer.pem"));
+  copyFileSync(join(remote, "cert.pem"), join(client, "peer.pem"));
+  config(remote, { port: 18765, roots: [root] });
+}
+
+const start = Date.parse("2026-12-20T02:15:00Z");
+
+function startWorker(store: SqliteV1Store, root: string) {
+  const ts = new Date(start - 240_000).toISOString();
+  const running = { caseId: "live", role: "reviewer", kind: "review", repo: "org/app", branch: "main",
+    worktreePath: root, status: "running", round: 1, baseSha: null, lastReviewedSha: null,
+    planPath: null, planHash: null, createdAt: ts, updatedAt: ts } as const;
+  store.beginRunningCase(running);
+  store.db.prepare("INSERT INTO rounds(case_id,round,trigger,reason,started_at) VALUES('live',1,'manual','test',?)").run(ts);
+  store.recordWorkerCheck(running.caseId, running.round, start);
+  return store.getCase(running.caseId)!;
+}
+
+it("matches fresh status across two confirmation gaps on one unconditional HTTPS connection", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "owlgate-forward-clock-")));
+  const root = join(home, "repo"), dbPath = join(home, "store.sqlite");
+  const client = join(home, "client"), remote = join(home, "server");
+  const store = new SqliteV1Store(dbPath), agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  let server: ReturnType<typeof createStatusForward>["server"] | undefined;
+  try {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("ORCA_USER_DATA_PATH", home);
+    vi.stubEnv("OWLGATE_V1_DB_PATH", dbPath);
+    execFileSync("git", ["init", "-q", root]);
+    configurePair(client, remote, root);
+    const running = startWorker(store, root);
+    server = createStatusForward(PLUGIN_VERSION, remote, dbPath).server;
+    server.listen(0, LOOPBACK);
+    await once(server, "listening");
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP");
+    const path = STATUS_PATH + Buffer.from(root).toString("base64url");
+    const options = { ...readForwardCredentials(client).tls, hostname: LOOPBACK, port: addr.port, path, agent };
+    const args = parseCliArgs([...PANEL_STATUS_ARGS, "--repo-root", root, "--json"]);
+    const check = async (elapsed: number, lastContact?: number) => {
+      vi.setSystemTime(start + elapsed);
+      const req = get(options);
+      const [res] = await once(req, "response");
+      expect(req.hasHeader("if-none-match")).toBe(false);
+      expect(req.reusedSocket).toBe(elapsed !== 0);
+      expect(res.statusCode).toBe(200);
+      const sent = JSON.parse(gunzipSync(await buffer(res)).toString("utf8"));
+      const step = sent.data.pipelines[0].steps[0];
+      expect(step).toMatchObject({ caseId: running.caseId, verdict: "running", sessionAlive: lastContact === undefined });
+      expect(step.unconfirmedSince).toBe(lastContact === undefined ? undefined : new Date(lastContact).toISOString());
+      const fresh = new SqliteV1Store(dbPath, { readOnly: true });
+      try {
+        expect(sent).toEqual(handleV1Status(args, { cwd: root }, PLUGIN_VERSION, fresh, true).output);
+      } finally { fresh.close(); }
+      return res.headers[REVISION];
+    };
+    const first = await check(0);
+    expect(first).toBeTruthy();
+    expect(await check(179_999)).toBe(first);
+    expect(await check(180_000, start)).toBe(first);
+    expect(await check(180_001, start)).toBe(first);
+    expect(await check(600_000, start)).toBe(first);
+    const heartbeat = start + 600_001;
+    store.recordWorkerCheck(running.caseId, running.round, heartbeat);
+    const second = await check(600_001);
+    expect(second).not.toBe(first);
+    expect(await check(780_001, heartbeat)).toBe(second);
+    store.setSetting("unrelated", "1");
+    expect(await check(900_000, heartbeat)).not.toBe(second);
+    expect(store.getCase(running.caseId)).toEqual(running);
+  } finally {
+    agent.destroy();
+    if (server?.listening) await new Promise<void>((done) => server!.close(() => done()));
+    store.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("reuses stable history and round details while confirmation changes in either clock direction", () => {
+  const home = mkdtempSync(join(tmpdir(), "owlgate-forward-cache-")), path = join(home, "store.sqlite");
+  const writer = new SqliteV1Store(path), ledger = forwardLedger(path);
+  try {
+    const running = startWorker(writer, home);
+    writer.upsertCase({ ...running, caseId: "done", status: "pass", updatedAt: new Date(start).toISOString() });
+    const read = () => ledger.current().store.readStatusHistory();
+    vi.setSystemTime(start);
+    const initial = read();
+    expect(read()).toBe(initial);
+    vi.setSystemTime(start + 180_000);
+    const expired = read();
+    expect(expired[1]!.c.unconfirmedSince).toBe(new Date(start).toISOString());
+    expect(initial[1]!.c).not.toHaveProperty("unconfirmedSince");
+    expect(expired[0]).toBe(initial[0]);
+    expect(expired[1]!.rounds).toBe(initial[1]!.rounds);
+    expect(expired[1]!.findings).toBe(initial[1]!.findings);
+    expect(read()).toBe(expired);
+    vi.setSystemTime(start);
+    expect(read()).toStrictEqual(initial);
+    writer.setSetting("unrelated", "1");
+    expect(read()[0]).not.toBe(initial[0]);
+
+    // Finish the case between checking the revision and refreshing its cached confirmation.
+    const { store } = ledger.current();
+    writer.upsertCase({ ...running, status: "pass" });
+    vi.setSystemTime(start + 180_000);
+    expect(store.readStatusHistory()[1]!.c.status).toBe("pass");
+  } finally {
+    ledger.close();
+    writer.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("forwards only pinned, scoped status, preserving large snapshots and recovering from failures", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "owlgate-forward-")));
   const root = join(home, "repo"), dbPath = join(home, "store.sqlite");
@@ -38,7 +164,6 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
   const metrics: ForwardMetrics[] = [];
   const target = { ...identity, root, version: PLUGIN_VERSION, environments, onMetrics: (sample: ForwardMetrics) => metrics.push(sample) };
   const warn = vi.fn(), read = () => readForwardedStatus(client, target, 5000, warn);
-  const config = (path: string, data: object) => writeFileSync(join(path, "config.json"), JSON.stringify(data));
   const argv = [...PANEL_STATUS_ARGS, "--repo-root", root];
   let server: ReturnType<typeof createStatusForward>["server"] | undefined;
   try {
@@ -49,11 +174,7 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
     writeFileSync(join(home, "orca-environments.json"), JSON.stringify({ environments: environments() }));
     mkdirSync(root);
     execFileSync("git", ["init", "-q"], { cwd: root });
-    issue(client, "client");
-    issue(remote, "server");
-    copyFileSync(join(client, "cert.pem"), join(remote, "peer.pem"));
-    copyFileSync(join(remote, "cert.pem"), join(client, "peer.pem"));
-    config(remote, { port: 18765, roots: [root] });
+    configurePair(client, remote, root);
     const store = new SqliteV1Store(dbPath);
     const ts = new Date().toISOString();
     try {
