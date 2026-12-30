@@ -7,6 +7,12 @@
 
 <h1 align="center">OwlGate</h1>
 
+<p align="center">
+  <a href="https://www.npmjs.com/package/owlgate"><img src="https://img.shields.io/npm/v/owlgate" alt="npm 版本"></a>
+  <a href="https://github.com/matrix7095/owlgate/actions/workflows/ci.yml"><img src="https://github.com/matrix7095/owlgate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI 状态"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/owlgate" alt="MIT 许可证"></a>
+</p>
+
 [English](./README.md) · 简体中文 · [使用指南](https://matrix7095.github.io/owlgate/start-zh.html) · [给 Agent 的指引](#给-agent-的指引) · [Orca 插件](https://orca.dev/plugins/matrix7095/owlgate)
 
 **你定方向，Agent 自主改进项目。**
@@ -158,4 +164,4 @@ Study <repository URL> read-only. If we built it today for the same users, what 
 
 ## 继续阅读
 
-[中文文档](https://matrix7095.github.io/owlgate/index-zh.html) · [使用指南](https://matrix7095.github.io/owlgate/start-zh.html) · [命令参考](https://matrix7095.github.io/owlgate/cli-zh.html) · [Orca 侧栏](https://matrix7095.github.io/owlgate/start-zh.html#orca-plugin-panel) · [贡献指南（英文）](./CONTRIBUTING.md) · [安全说明（英文）](./SECURITY.md) · [MIT 许可证（英文）](./LICENSE)
+[中文文档](https://matrix7095.github.io/owlgate/index-zh.html) · [使用指南](https://matrix7095.github.io/owlgate/start-zh.html) · [命令参考](https://matrix7095.github.io/owlgate/cli-zh.html) · [Orca 侧栏](https://matrix7095.github.io/owlgate/start-zh.html#orca-plugin-panel) · [贡献指南（英文）](./CONTRIBUTING.md) · [安全说明（英文）](./SECURITY.md) · [稳定性与版本（英文）](./docs/stability.md) · [MIT 许可证（英文）](./LICENSE)

@@ -7,6 +7,12 @@
 
 <h1 align="center">OwlGate</h1>
 
+<p align="center">
+  <a href="https://www.npmjs.com/package/owlgate"><img src="https://img.shields.io/npm/v/owlgate" alt="npm version"></a>
+  <a href="https://github.com/matrix7095/owlgate/actions/workflows/ci.yml"><img src="https://github.com/matrix7095/owlgate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/owlgate" alt="MIT license"></a>
+</p>
+
 English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095.github.io/owlgate/start.html) · [For agents](#for-agents) · [Orca plugin](https://orca.dev/plugins/matrix7095/owlgate)
 
 **You set the direction. Agents make the improvements.**
@@ -158,7 +164,7 @@ Start with the [operator skill](./skills/owlgate/SKILL.md). For a new repository
 
 ## Learn more
 
-[Documentation](https://matrix7095.github.io/owlgate/) · [Usage guide](./docs/guide/usage.md) · [CLI reference](https://matrix7095.github.io/owlgate/cli.html) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
+[Documentation](https://matrix7095.github.io/owlgate/) · [Usage guide](./docs/guide/usage.md) · [CLI reference](https://matrix7095.github.io/owlgate/cli.html) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [Stability and versions](./docs/stability.md) · [MIT License](./LICENSE)
 
 **[简体中文](./README.zh-CN.md)** · 你定方向，编程 Agent 自主改进项目。OwlGate 是 Orca 的开源插件。它对照项目定位审核方案，再请另一个 Agent 做独立代码审查。
 
