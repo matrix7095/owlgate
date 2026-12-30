@@ -12,6 +12,7 @@ import { describePolicy, readPolicyLayer, resolvePolicyPath } from "../config.js
 import { delegationScope } from "../delegation/scope.js";
 import { readForwardedDelegation, syncAndResolveDelegationSync } from "../delegation/state.js";
 import type { RuntimeContext } from "../runtime.js";
+import { historyScope } from "./history.js";
 import { locateProject, projectScope, type LocatedProject } from "./locate.js";
 import { buildStatusRows, type CaseEntry } from "./rows.js";
 import { matchesReportProjectScope } from "./same-project.js";
@@ -36,7 +37,8 @@ const envOf = ({ env }: RuntimeContext): { readonly env?: NodeJS.ProcessEnv } =>
 export function readStatus(store: SqliteV1Store, query: StatusQuery, ctx: RuntimeContext) {
   const { dir, includeAll, compact, isTextOnly } = query, project = tryLocate(dir ?? ctx.cwd, dir !== undefined), unresolved = !project && dir ? `Cannot resolve repository at "${dir}".` : null;
   if (unresolved && !includeAll) return { kind: "refused", message: unresolved } as const;
-  const repoRoot = project?.repoRoot ?? null, repo = includeAll ? null : project?.repo ?? null, history = store.readStatusHistory(repo), rootsOf = oncePerFolder(inspectCheckoutRoots), primaryOf = (path: string) => rootsOf(path).effectivePrimary;
+  const repoRoot = project?.repoRoot ?? null, repo = includeAll ? null : project?.repo ?? null, rootsOf = oncePerFolder(inspectCheckoutRoots), primaryOf = (path: string) => rootsOf(path).effectivePrimary;
+  const history = store.readStatusHistory(project && !includeAll ? historyScope(project) : null);
   const rows = readRows(history, query, ctx, repoRoot, rootsOf), policies = readPolicies(repoRoot ?? (dir ? null : history[0]?.c.worktreePath ?? null), query, ctx), worktreeDiff = repoRoot ? readWorktreeDiff(repoRoot) : null;
   const snapshot = buildStatusSnapshot(store, {
     pipelineInputs: isTextOnly ? [] : rows.pipelineInputs, delegation: readDelegation(store, policies.policy, project, query, ctx), liveCheckouts: repoRoot ? [repoRoot] : [], resolveEffectivePrimary: primaryOf, rubrics: policies.rubrics,

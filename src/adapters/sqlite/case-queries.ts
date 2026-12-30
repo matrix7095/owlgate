@@ -1,10 +1,37 @@
+import { decodeRoundOutcome, type ProjectSource } from "../../kernel/round-outcome.js";
 import type { CaseFilter, CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../fs/path.js";
 import { runningSlot } from "./round-owner.js";
-import type { Row, Sql } from "./sql.js";
+import type { Row, Sql, SqlValue } from "./sql.js";
 import { CASES, FINDINGS, readByCase, ROUNDS, selectRecent } from "./tables.js";
 
 export interface CaseHistory { readonly c: CaseRecord; readonly rounds: readonly RoundRecord[]; readonly findings: readonly FindingRecord[] }
+
+export interface HistoryScope {
+  readonly repo: string; readonly localRepo: string;
+  readonly includes: (repo: string, path: string, source: ProjectSource | null) => boolean;
+}
+export type HistoryFilter = string | HistoryScope | null | undefined;
+
+function historyFilter(scope: HistoryFilter) {
+  if (!scope || typeof scope === "string") return { where: scope ? "c.repo = ?" : "1", params: scope ? [scope] : [], project: null };
+  return {
+    where: "c.repo IN (?, ?) AND (c.repo = ? OR (c.role = 'reviewer' AND c.kind = 'review'))",
+    params: [scope.repo, scope.localRepo, scope.repo], project: scope,
+  };
+}
+
+/** Sort candidates without their potentially large results. Only inspect provenance as rows are consumed. */
+function* historyRows(sql: Sql, project: HistoryScope | null, ordered: string, ...params: SqlValue[]): Generator<Row> {
+  const query = project ? `SELECT item.*, (SELECT result FROM rounds WHERE case_id = item.case_id AND round = item.source_round) AS result FROM (${ordered}) item` : ordered;
+  for (const row of sql.db.prepare(query).iterate(...params)) {
+    if (project) {
+      const source = decodeRoundOutcome(row["result"] as string | null)?.projectSource ?? null;
+      if (!project.includes(String(row["repo"]), String(row["worktree_path"]), source)) continue;
+    }
+    yield row;
+  }
+}
 
 export const listCases = (sql: Sql, f: CaseFilter): readonly CaseRecord[] => selectRecent(sql, "cases", CASES, [
   ["role = ?", f.role], ["kind = ?", f.kind], ["repo = ?", f.repo], ["branch = ?", f.branch],
@@ -19,37 +46,44 @@ function withHistory(sql: Sql, cases: readonly CaseRecord[]): readonly CaseHisto
 }
 
 /** The latest cases with their rounds and findings, all from one moment. `annotate` runs in the same transaction. */
-export const readStatusWindow = (sql: Sql, repo: string | null | undefined, limit: number | "all", annotate: (c: CaseRecord) => CaseRecord): { readonly entries: readonly CaseHistory[]; readonly hasMore: boolean } =>
+export const readStatusWindow = (sql: Sql, repo: HistoryFilter, limit: number | "all", annotate: (c: CaseRecord) => CaseRecord): { readonly entries: readonly CaseHistory[]; readonly hasMore: boolean } =>
   sql.transaction(() => {
-    const rows = sql.db.prepare(`SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(...(repo ? [repo] : []), limit === "all" ? -1 : limit + 1) as Row[];
-    const shown = limit === "all" ? rows : rows.slice(0, limit);
-    return { entries: withHistory(sql, shown.map((row) => annotate(CASES.read(row)))), hasMore: shown.length < rows.length };
+    const { where, params, project } = historyFilter(repo);
+    const rows = historyRows(sql, project, `SELECT c.*, c.round AS source_round FROM cases c WHERE ${where} ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?`,
+      ...params, project || limit === "all" ? -1 : limit + 1);
+    const shown: CaseRecord[] = [];
+    let hasMore = false;
+    for (const row of rows) {
+      if (shown.length === limit) { hasMore = true; break; }
+      shown.push(annotate(CASES.read(row)));
+    }
+    return { entries: withHistory(sql, shown), hasMore };
   }, "BEGIN");
 
 export const readReviewerCasesHistory = (sql: Sql, filter: { readonly sinceIso: string; readonly repo?: string | null; readonly limit?: number }): readonly CaseHistory[] =>
   sql.transaction(() => withHistory(sql, selectRecent(sql, "cases", CASES, [["role = ?", "reviewer"], ["kind = ?", "review"], ["repo = ?", filter.repo]], { column: "updated_at", since: filter.sinceIso }, filter.limit)), "BEGIN");
 
 /** The case and round that judged a commit, by at least four digits of its ID. */
-export function findByCommit(sql: Sql, ref: string, repo?: string): { readonly caseId: string; readonly round: number | null } | "ambiguous" | null {
+export function findByCommit(sql: Sql, ref: string, repo?: HistoryFilter): { readonly caseId: string; readonly round: number | null } | "ambiguous" | null {
   if (!/^[a-f0-9]{4,64}$/i.test(ref)) return null;
-  const lo = ref.toLowerCase(), hi = `${lo}\uffff`;
-  const scope = repo ? " AND c.repo = ?" : "";
-  const params = repo ? [lo, hi, repo] : [lo, hi];
-  const matches = sql.all(`
-    WITH candidates AS (
-      SELECT c.case_id, c.role, r.round, r.head_sha AS sha, r.started_at AS ts
-      FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE lower(r.head_sha) >= ? AND lower(r.head_sha) < ?${scope}
+  const lo = ref.toLowerCase(), hi = `${lo}\uffff`, { where, params, project } = historyFilter(repo);
+  // Keep both SHA range scans on their indexes before SQLite considers the repository labels.
+  const matches = historyRows(sql, project, `
+    WITH candidates AS MATERIALIZED (
+      SELECT c.case_id, c.role, c.kind, c.repo, c.worktree_path, r.round, r.head_sha AS sha, r.started_at AS ts, r.round AS source_round
+      FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE lower(r.head_sha) >= ? AND lower(r.head_sha) < ?
       UNION ALL
-      SELECT c.case_id, c.role, NULL, c.last_reviewed_sha, c.updated_at
-      FROM cases c WHERE lower(c.last_reviewed_sha) >= ? AND lower(c.last_reviewed_sha) < ?${scope}
-    ), ranked AS (
-      SELECT *, ROW_NUMBER() OVER (
-        PARTITION BY lower(sha) ORDER BY (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC
-      ) AS priority FROM candidates
-    ) SELECT case_id, round FROM ranked WHERE priority = 1 LIMIT 2`, ...params, ...params);
-  if (matches.length > 1) return "ambiguous";
-  const [row] = matches;
-  return row ? { caseId: String(row["case_id"]), round: row["round"] as number | null } : null;
+      SELECT c.case_id, c.role, c.kind, c.repo, c.worktree_path, NULL, c.last_reviewed_sha, c.updated_at, c.round
+      FROM cases c WHERE lower(c.last_reviewed_sha) >= ? AND lower(c.last_reviewed_sha) < ?
+    ) SELECT * FROM candidates c WHERE ${where}
+    ORDER BY lower(sha), (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC`,
+    lo, hi, lo, hi, ...params);
+  let best: Row | undefined;
+  for (const row of matches) {
+    if (!best) best = row;
+    else if (String(best["sha"]).toLowerCase() !== String(row["sha"]).toLowerCase()) return "ambiguous";
+  }
+  return best ? { caseId: String(best["case_id"]), round: best["round"] as number | null } : null;
 }
 
 /** Both limits use the same running rounds. Look up owners even when the case predates the legacy cutoff. */

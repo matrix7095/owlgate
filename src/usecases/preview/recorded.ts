@@ -4,9 +4,10 @@ import { isOpen } from "../../kernel/pipeline/blockers.js";
 import { decodeRoundOutcome, nonEmptyString, parseStored, type RoundOutcome } from "../../kernel/round-outcome.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../evidence/plan-gate.js";
-import { resolveRepoContext, type RepoContext } from "../repo.js";
 import type { RuntimeContext } from "../runtime.js";
+import { historyScope } from "../status/history.js";
 import { readLedger } from "../status/ledger.js";
+import { locateProject, type LocatedProject } from "../status/locate.js";
 
 /** What the ledger says about a case, or about a commit. */
 export interface RecordedCase {
@@ -36,7 +37,7 @@ export const findRecorded = (target: string, dir: string | undefined, ctx: Runti
   };
   const at = tryLocate(target, dir ?? ctx.cwd);
   if (!at && (target === "HEAD" || dir)) return { kind: "unresolved" };
-  const found = store.findByCommit(at?.headSha ?? target, at?.repo);
+  const found = store.findByCommit(at?.headSha ?? target, at ? historyScope(at) : undefined);
   if (found === "ambiguous") return { kind: "ambiguous" };
   if (found) return describeCase(found.caseRecord, found.round, false, []);
   return (at?.headSha && describePlanGate(at.repoRoot, at.headSha)) || { kind: "none" };
@@ -51,9 +52,9 @@ function readDelegationDecision(store: SqliteV1Store, { caseId, role, kind, stat
 }
 
 /** Null outside a repository, and for `HEAD` on a branch without commits. */
-function tryLocate(target: string, dir: string): (RepoContext & { readonly headSha: string | null }) | null {
+function tryLocate(target: string, dir: string): (LocatedProject & { readonly headSha: string | null }) | null {
   try {
-    const repo = resolveRepoContext(dir);
+    const repo = locateProject(dir);
     return { ...repo, headSha: target === "HEAD" ? resolveHeadSha(repo.repoRoot) : null };
   } catch { return null; }
 }
