@@ -84,7 +84,7 @@ owlgate guidance install
 如需指定版本，将上面的 npm 安装命令替换为以下命令。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.10.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.11.tar.gz
 ```
 
 [避免重复提醒（英文）](./docs/guide/usage.md#avoid-duplicate-reminders) · [升级配对主机（英文）](./docs/guide/usage.md#upgrade-the-paired-cli)

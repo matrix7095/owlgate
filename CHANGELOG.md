@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.11
+
+### Patch Changes
+
+- 2beba82: Refresh the Orca listing and publish English and Simplified Chinese guides. The new examples show how agents can improve a project, how OwlGate checks plans and commits, and which decisions stay with the owner.
+
 ## 6.0.10
 
 ### Patch Changes
