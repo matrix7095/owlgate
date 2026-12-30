@@ -64,7 +64,7 @@ owlgate policy test --explain
 
 在「worktree」查看具体问题，在「项目」比较各分支，在「主机」查看哪些事项还需要你决定。[谁来审查改动](./models-zh.md) · [查看报告](./report-zh.md)。
 
-**示例数据。** 这个项目是一个格式转换工具。加新格式、修 bug 直接做。自动提取 JSON 字段会扩大项目定位，这件事要你决定。
+**示例数据。** 这个项目是一个格式转换工具。换成 Rust、加新格式、修 bug 直接做。自动提取 JSON 字段会扩大项目定位，这件事要你决定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">

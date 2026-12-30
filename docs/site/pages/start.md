@@ -62,7 +62,7 @@ Look for the matched rule and possible reviewers. A real commit still needs its 
 
 Open **Worktree** for a finding, **Project** to compare branches or **Host** for cases that need you. [Who reviews a change?](./models.md) · [Read the report](./report.md).
 
-**Example data.** The project is a format converter. New formats and fixes go ahead. Extracting JSON fields would widen its scope, so that decision stays with you.
+**Example data.** The project is a format converter. A rewrite in Rust, new formats and fixes go ahead. Extracting JSON fields would widen its scope, so that decision stays with you.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">

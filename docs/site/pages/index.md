@@ -4,11 +4,11 @@
 
 [简体中文](./index-zh.md)
 
-Let a coding agent improve a project on its own and two things tend to go wrong. A one-time request becomes a feature you maintain for years. And nobody but the author reads the code.
+Let a coding agent improve a project on its own and two things tend to go wrong. Features pile up until the project is no longer the one you set out to build. And nobody but the author reads the code.
 
 OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source plugin for [Orca](https://orca.dev/), the agent development environment. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
 
-Day-to-day changes go ahead without you. When a change would give the project a new job, OwlGate stops and asks you.
+Changes that serve the project’s goal go ahead without you, large or small. When a change would give the project a new job, OwlGate stops and asks you.
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -18,22 +18,22 @@ orca plugin install matrix7095/owlgate
 
 <a id="why-owlgate"></a>
 
-## Two bowls or a delivery service?
+## A new kitchen or a delivery service?
 
-You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member finds the pickup window crowded and moves pickup to the unused end of the counter. That serves the goal you already set, so nobody needs to ask you.
+You run a noodle shop. The goal is lunch on the table within ten minutes. To serve faster, the staff rearrange the whole kitchen. It is a big change, but the shop is still the same shop, so nobody needs to ask you.
 
-Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
+Then someone suggests taking delivery orders. It only means answering a few more calls, but the shop now runs a second business and has to staff deliveries through every lunch rush. That decision is yours.
 
 ## The same question in a repository
 
-A project sets out to be a format converter that does one thing precisely. The agent finds a faster way to convert, adds a new format and fixes a conversion bug. Then it wants the tool to extract fields from JSON automatically. That is no longer conversion.
+A project sets out to be a format converter that does one thing precisely. The agent rewrites the core from Python to Rust, adds a new format and fixes conversion bugs. The change is large, but the tool is still the same converter. Then the agent wants it to extract fields from JSON automatically. It is a few lines of code, and it is no longer conversion.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
   <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the converter start extracting JSON fields? Two options with a recommendation, and the answer goes back to the agent.">
 </picture>
 
-**New formats, faster conversion and bug fixes serve the goal the project already has, so the agent goes ahead. Field extraction widens what the project is, so OwlGate brings the question to you.** Example data.
+**OwlGate asks whether a change stays on the project’s goal, whatever its size. The Rust rewrite, new formats and bug fixes go ahead. Field extraction widens what the project is, so OwlGate brings the question to you.** Example data.
 
 <a id="how-it-works"></a>
 

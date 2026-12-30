@@ -6,7 +6,7 @@ const SHOTS = {
   scope: {
     panel: "decision-en-dark", cropped: true,
     title: ["Same job,", "or a new one?"],
-    body: ["New formats and fixes go ahead.", "Should the converter also", "extract JSON fields?", "That decision stays with you."],
+    body: ["The Rust rewrite went ahead.", "Should the converter also", "extract JSON fields?", "That decision stays with you."],
   },
   review: {
     panel: "fix", title: ["What still", "needs fixing?"],

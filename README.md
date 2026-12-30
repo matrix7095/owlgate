@@ -17,11 +17,11 @@ English · [简体中文](./README.zh-CN.md) · [Get started](https://matrix7095
 
 **You set the direction. Agents make the improvements.**
 
-Let a coding agent improve a project on its own and two things tend to go wrong. A one-time request becomes a feature you maintain for years. And nobody but the author reads the code.
+Let a coding agent improve a project on its own and two things tend to go wrong. Features pile up until the project is no longer the one you set out to build. And nobody but the author reads the code.
 
 OwlGate lets coding agents keep improving your project on their own without changing what the project is. It is an open source plugin for [Orca](https://orca.dev/), the agent development environment. It checks each plan against the project’s scope, whether the idea came from you or an agent, and a second agent independently reviews the committed code.
 
-Day-to-day changes go ahead without you. When a change would give the project a new job, OwlGate stops and asks you.
+Changes that serve the project’s goal go ahead without you, large or small. When a change would give the project a new job, OwlGate stops and asks you.
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -36,15 +36,15 @@ orca plugin install matrix7095/owlgate
   </picture>
 </p>
 
-Example data. The project is a format converter. New formats and bug fixes go ahead. Extracting JSON fields would widen what the project is, so OwlGate brings the question to you.
+Example data. The project is a format converter. A rewrite from Python to Rust, new formats and bug fixes go ahead. Extracting JSON fields would widen what the project is, so OwlGate brings the question to you.
 
-## Two bowls or a delivery service?
+## A new kitchen or a delivery service?
 
-You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member finds the pickup window crowded and moves pickup to the unused end of the counter. That serves the goal you already set, so nobody needs to ask you.
+You run a noodle shop. The goal is lunch on the table within ten minutes. To serve faster, the staff rearrange the whole kitchen. It is a big change, but the shop is still the same shop, so nobody needs to ask you.
 
-Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
+Then someone suggests taking delivery orders. It only means answering a few more calls, but the shop now runs a second business and has to staff deliveries through every lunch rush. That decision is yours.
 
-In a repository, take a format converter. A new format or a faster conversion is moving the pickup counter. Extracting JSON fields is putting “We deliver” on the menu.
+In a repository, take a format converter. Rewriting its core from Python to Rust is rearranging the kitchen. Extracting JSON fields is opening a delivery service. OwlGate asks whether a change stays on the project’s goal, whatever its size.
 
 ## How OwlGate works
 
