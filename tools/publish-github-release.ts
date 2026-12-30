@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export type GithubReleaseState = "missing" | "draft" | "published";
@@ -102,7 +102,7 @@ function getGithubReleaseState(tag: string, cwd: string): GithubReleaseState {
   }
 }
 
-function buildOfflineReleaseAssets(root: string, version: string): { readonly bundlePath: string; readonly shaPath: string } {
+export function buildOfflineReleaseAssets(root: string, version: string): { readonly bundlePath: string; readonly shaPath: string } {
   const builtDist = join(root, "dist/owlgate.mjs");
   if (!existsSync(builtDist)) {
     execFileSync(process.execPath, ["--import", "tsx", join(root, "tools/build.ts")], {
@@ -115,7 +115,7 @@ function buildOfflineReleaseAssets(root: string, version: string): { readonly bu
   copyFileSync(builtDist, versionedBundle);
   const digest = createHash("sha256").update(readFileSync(versionedBundle)).digest("hex");
   const shaPath = `${versionedBundle}.sha256`;
-  writeFileSync(shaPath, `${digest}  dist/owlgate-${version}.mjs\n`, "utf8");
+  writeFileSync(shaPath, `${digest}  ${basename(versionedBundle)}\n`, "utf8");
   return { bundlePath: versionedBundle, shaPath };
 }
 

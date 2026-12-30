@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +8,7 @@ import YAML from "yaml";
 import { diffSchemas, isBreakingSchemaChangeCovered, readGitSchemas } from "../../tools/check-schema-compat.js";
 import { syncVersionFiles } from "../../tools/sync-version.js";
 import {
+  buildOfflineReleaseAssets,
   classifyGithubReleaseState,
   extractChangelogSection,
   isPrereleaseVersion,
@@ -139,6 +141,37 @@ describe("syncVersionFiles", () => {
 });
 
 describe("publish-github-release helpers", () => {
+  it("verifies the downloaded bundle beside its checksum and rejects tampering", () => {
+    const root = mkdtempSync(join(tmpdir(), "owlgate-release-"));
+    tempDirs.push(root);
+    const dist = join(root, "dist");
+    const download = join(root, "download");
+    mkdirSync(download);
+    const { version } = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
+    execFileSync(process.execPath, [join(REPO_ROOT, "tools/build.ts"), "--out-dir", dist]);
+    const { bundlePath, shaPath } = buildOfflineReleaseAssets(root, version);
+    const name = `owlgate-${version}.mjs`;
+    expect(bundlePath).toBe(join(dist, name));
+    expect(shaPath).toBe(`${bundlePath}.sha256`);
+
+    const bundle = join(download, name);
+    const checksum = `${name}.sha256`;
+    copyFileSync(bundlePath, bundle);
+    copyFileSync(shaPath, join(download, checksum));
+    const bytes = readFileSync(join(dist, "owlgate.mjs"));
+    expect(readFileSync(bundle).equals(bytes)).toBe(true);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    expect(readFileSync(join(download, checksum), "utf8")).toBe(`${digest}  ${name}\n`);
+
+    if (process.platform === "linux") {
+      const verify = () => spawnSync("sha256sum", ["-c", checksum], { cwd: download }).status;
+      expect(verify()).toBe(0);
+      bytes[0] = bytes.readUInt8(0) ^ 1;
+      writeFileSync(bundle, bytes);
+      expect(verify()).toBe(1);
+    }
+  });
+
   it("extracts standard and dated changelog sections for the target version only", () => {
     const changelog = [
       "# Changelog",
