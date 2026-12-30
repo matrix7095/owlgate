@@ -75,8 +75,9 @@ export class UpdateState {
     if (isPreserved) this.fail(hostId, "SHIM-PRESERVED", { unmanaged: true });
     else this.unconfirmed.add(hostId);
   }
-  observePairedStatus({ hostId, cliVersion, cliMissing, dataStale, hostError }: V1PanelSnapshot): void {
-    if (!this.unconfirmed.has(hostId) || dataStale || hostError || cliMissing || !cliVersion) return;
+  /** A live reply can report the CLI version even when hostError describes an incompatible status format. */
+  observePairedStatus({ hostId, cliVersion, cliMissing, dataStale }: V1PanelSnapshot): void {
+    if (!this.unconfirmed.has(hostId) || dataStale || cliMissing || !cliVersion) return;
     if (!isCliOutdated(cliVersion)) this.succeed(hostId);
     else if (!this.breakers.has(hostId)) this.fail(hostId, `unmanaged CLI shadowed (v${cliVersion})`, { unmanaged: true });
   }

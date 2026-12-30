@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import type { RemoteCliResult } from "../../src/apps/plugin/hosts/types.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import type { V1ActionResult, V1UpdatePluginResult } from "../../src/apps/plugin/views/replies.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/views/snapshot.js";
@@ -230,7 +231,14 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     expect(again.snapshot?.cliAutoUpdate?.status).toBe("idle");
   });
 
-  function pairedUpdate(afterInstall: () => Promise<string | null>, preserved = false) {
+  function pairedStatus(version: string | null): RemoteCliResult {
+    if (!version) return { ok: false, output: null, error: "ECONNRESET" };
+    const reply = makeRemoteStatusResult(version);
+    Object.assign(reply.output.data, currentStatus());
+    return reply;
+  }
+
+  function pairedUpdate(afterInstall: () => Promise<RemoteCliResult>, preserved = false) {
     const hostId = "env:Lab", h = createHarness({ [STORAGE.cliAutoUpdate]: true });
     let installs = 0;
     createPluginWorker({
@@ -238,13 +246,7 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
       discoverHosts: async () => ({ hosts: [{ hostId, label: "Lab", kind: "environment", envName: "Lab" }] }),
       remoteOps: {
         listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
-        runRemote: async () => {
-          const version = installs ? await afterInstall() : "6.0.16";
-          if (!version) return { ok: false, output: null, error: "ECONNRESET" };
-          const reply = makeRemoteStatusResult(version);
-          Object.assign(reply.output.data, currentStatus());
-          return reply;
-        },
+        runRemote: async () => installs ? afterInstall() : pairedStatus("6.0.16"),
         installCli: async () => {
           installs++;
           return { ok: true, message: preserved ? "preserved existing non-plugin shim" : "Synced OwlGate CLI" };
@@ -260,7 +262,7 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
 
   it.each([PLUGIN_VERSION, "99.0.0", "6.0.16"])("waits for a fresh CLI version after a failed post-install read (%s)", async (version) => {
     let reported: string | null = null;
-    const host = pairedUpdate(async () => reported);
+    const host = pairedUpdate(async () => pairedStatus(reported));
     await flush();
     const stale = { cliVersion: "6.0.16", dataStale: true, hostError: "ECONNRESET", cliAutoUpdate: { enabled: true, status: "idle" } };
     expect(await host.cached()).toMatchObject(stale);
@@ -281,11 +283,33 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     { name: "a fresh old version", version: "6.0.16", preserved: false, detail: "unmanaged CLI shadowed (v6.0.16)" },
     { name: "a preserved shim despite a failed read", version: null, preserved: true, detail: "SHIM-PRESERVED" },
   ])("handles $name immediately after an automatic install", async ({ version, preserved, detail }) => {
-    const host = pairedUpdate(async () => version, preserved);
+    const host = pairedUpdate(async () => pairedStatus(version), preserved);
     await flush();
     const expected = detail ? { enabled: true, status: "skipped_unmanaged", detail } : { enabled: true, status: "idle" };
     expect((await host.cached()).cliAutoUpdate).toEqual(expected);
     expect((await host.refresh()).cliAutoUpdate).toEqual(expected);
+    expect(host.installs()).toBe(1);
+  });
+
+  it.each([false, true])("uses a live version despite status format warnings (failed first read: %s)", async (failFirst) => {
+    const legacy = makeRemoteStatusResult("6.0.16");
+    let reply: RemoteCliResult = failFirst ? pairedStatus(null) : legacy;
+    const host = pairedUpdate(async () => reply);
+    await flush();
+    if (failFirst) {
+      expect(await host.cached()).toMatchObject({ dataStale: true, cliAutoUpdate: { status: "idle" } });
+      reply = legacy;
+    }
+    const old = failFirst ? await host.refresh() : await host.cached();
+    expect(old).toMatchObject({ dataStale: false, cliVersion: "6.0.16", cliAutoUpdate: { status: "skipped_unmanaged" } });
+    expect(old.hostError).toContain("lacks delegation data");
+
+    const newer = makeRemoteStatusResult("99.0.0");
+    Object.assign(newer.output.data, { snapshotVersion: 99 });
+    reply = newer;
+    const recovered = await host.refresh();
+    expect(recovered.hostError).toContain("uses status format 99");
+    expect(recovered.cliAutoUpdate).toEqual({ enabled: true, status: "idle" });
     expect(host.installs()).toBe(1);
   });
 
@@ -296,7 +320,7 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
         first = false;
         throw new Error("ECONNRESET");
       }
-      return "6.0.16";
+      return pairedStatus("6.0.16");
     });
     await flush();
     expect((await host.cached()).cliAutoUpdate?.status).toBe("idle");
@@ -304,10 +328,23 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     expect(host.installs()).toBe(1);
   });
 
+  it("keeps waiting through a failed reply with a version and a live reply without one", async () => {
+    let reply: RemoteCliResult = { ...makeRemoteStatusResult("6.0.16"), ok: false };
+    const host = pairedUpdate(async () => reply);
+    await flush();
+    expect(await host.cached()).toMatchObject({ cliVersion: "6.0.16", dataStale: true, cliAutoUpdate: { status: "idle" } });
+    expect((await host.refresh()).cliAutoUpdate?.status).toBe("idle");
+    reply = makeRemoteStatusResult("");
+    expect(await host.refresh()).toMatchObject({ cliVersion: null, dataStale: false, cliAutoUpdate: { status: "idle" } });
+    reply = pairedStatus("6.0.16");
+    expect((await host.refresh()).cliAutoUpdate?.status).toBe("skipped_unmanaged");
+    expect(host.installs()).toBe(1);
+  });
+
   it("keeps the newer forced snapshot when the automatic post-install read finishes late", async () => {
     const late = Promise.withResolvers<string>();
     let reads = 0;
-    const host = pairedUpdate(async () => ++reads === 1 ? late.promise : PLUGIN_VERSION);
+    const host = pairedUpdate(async () => pairedStatus(++reads === 1 ? await late.promise : PLUGIN_VERSION));
     await flush();
     expect(reads).toBe(1);
     expect(await host.refresh()).toMatchObject({ cliVersion: PLUGIN_VERSION, cliAutoUpdate: { status: "idle" } });
