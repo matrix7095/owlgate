@@ -48,8 +48,8 @@ function icon(name) {
 
 // Use the stable section links in the Markdown. Editing a paragraph never moves an action or hides a step.
 function landing(html) {
-  const [intro, story, how, explore] = html.split(/<a id="(?:why-owlgate|how-it-works|explore)"><\/a>/);
-  if (!explore) throw Error("Missing home page sections");
+  const [intro, story, how, explore, fit] = html.split(/<a id="(?:why-owlgate|how-it-works|explore|fit)"><\/a>/);
+  if (!fit) throw Error("Missing home page sections");
   const [title, purpose] = intro.split("</h1>");
   const [lead, ...steps] = how.split(/(?=<h3 )/);
   const [next, summary, prompt] = explore.split(/<h3 [^>]+>(.*?)<\/h3>/);
@@ -79,6 +79,7 @@ function landing(html) {
     <section class="next"><div class="container">${discovery}${links}
       <details id="explore"><summary>${summary}</summary>${prompt}</details>
     </div></section>
+    <section class="fit container" id="fit">${fit}</section>
   </main>`;
 }
 
@@ -94,10 +95,10 @@ export function layout(key, zh, { title, description, html }) {
     ["index", "start", "agents", "cli"]
       .map((topic, i) => {
         const text = t(
-          ["设计理念", "快速开始", "给 Agent", "命令参考"],
+          ["概览", "快速开始", "给 Agent", "命令参考"],
           mobile
-            ? ["Philosophy", "Start", "Agents", "CLI"]
-            : ["Philosophy", "Get Started", "For Agents", "CLI Reference"],
+            ? ["Overview", "Start", "Agents", "CLI"]
+            : ["Overview", "Get Started", "For Agents", "CLI Reference"],
         )[i];
         return route(topic, (mobile ? icon(topic) : "") + text);
       })

@@ -11,11 +11,11 @@
 
 **你定方向，Agent 自主改进项目。**
 
-为满足临时需求而增加的功能，可能需要维护多年。即使每次改动都解决了实际问题，项目也可能逐渐偏离初衷。
+让编程 Agent 自己改项目，常出两个问题：顺手加的功能，后面要维护好几年；代码写完，只有它自己看过。
 
-OwlGate 让编程 Agent 持续自主改进项目，又不把项目改歪。它是 [Orca](https://orca.dev/) 的开源插件：无论需求由你还是 Agent 提出，都依据项目定位审核方案；代码提交后，由另一个 Agent 独立审查。
+OwlGate 让编程 Agent 持续自主改进项目，又不把项目改歪。它是 [Orca](https://orca.dev/)（一个开源的 Agent 开发环境）的开源插件：无论需求由你还是 Agent 提出，都依据项目定位审核方案；代码提交后，由另一个 Agent 独立审查。
 
-Agent 在授权范围内选择下一项改进。**项目是否承担新职责，由你决定。**
+日常改动不用找你。只有改动会让项目多管一摊事，OwlGate 才停下来问你。
 
 ```sh
 orca plugin install matrix7095/owlgate
@@ -23,13 +23,22 @@ orca plugin install matrix7095/owlgate
 
 [接入你的项目](#快速开始) · [了解工作原理](#owlgate-如何把关) · [免安装做调研](#让外部-agent-寻找改进机会)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/media/decision-zh-dark.png">
+    <img src="./docs/media/decision-zh-light.png" width="480" alt="Orca 里的 OwlGate 侧栏示例。报告工具要不要自动重试失败的构建？给出两个选项和推荐，答案交回给 Agent。">
+  </picture>
+</p>
+
+以上为示例数据。你让 Agent 把某次失败的构建重跑一遍。工具以后要不要自动重试每次失败，是让项目多管一件事，所以 OwlGate 把问题交给你。
+
 ## 送一次，还是天天送？
 
-假设你经营一家面馆，希望顾客在十分钟内吃上面。店员发现，点单的队伍挡住了取餐口。他参考了几家同行的做法，建议增设一个窗口。店长发现柜台另一端还有空位，建议先把取餐区移过去。调整后，另一位店员在午餐高峰核实等候时间是否缩短、取餐是否准确。
+假如你开了一家面馆，目标是顾客进店十分钟内吃上面。店员发现点单的队伍挡住了取餐口，提议加开一个窗口。店长看到柜台另一头空着，建议先把取餐挪过去。这没有超出你定的目标，直接做。
 
-如果你请店员给隔壁送两碗面，门店就应该开始接受外送订单吗？
+后来你让店员给隔壁送两碗面。面馆从此就送外卖了吗？把「提供外送」写上菜单，意味着每个午高峰都得留人送餐。这件事得你来定。
 
-**在这个例子里，Agent 是提出并落实改进的店员，OwlGate 是审核方案、安排复查的店长。** 调整取餐区符合现有目标。是否长期提供外送服务，仍由你决定。
+放到仓库里：给构建报告加一个指向失败步骤的链接，是挪取餐口；让工具自动重试构建，是开外卖。
 
 ## OwlGate 如何把关
 
@@ -45,7 +54,7 @@ orca plugin install matrix7095/owlgate
 
 ## 如何发现下一项改进
 
-我们用 Orca Bot 派单，由 Agent 调研和实施。 [查看定时配置与指令](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)
+这是我们在 OwlGate 自己身上的用法。project-improve 技能、方案审核和代码审查随 OwlGate 提供，定时任务和 Orca Bot 由 Orca 提供，间隔是我们自己的设置。 [查看定时配置与指令](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)
 
 <p align="center">
   <picture>
@@ -135,6 +144,15 @@ Study <repository URL> read-only. If we built it today for the same users, what 
 - **现在能用。** Agent 可以自己选一项改进，做到审过的拉取请求。途中用到[方案审核](https://matrix7095.github.io/owlgate/plan-zh.html)、[独立代码审查](https://matrix7095.github.io/owlgate/review-zh.html)和限时委托。推送前的本地检查只提醒。
 - **我们的目标。** 让任何项目都能接上这套做法。每一轮，Agent 先检查上次的改动有没有用，再找下一件事。换了工具，项目约定仍然算数。
 - **怎么判断。** 看用户少了哪一步、你少回答了哪些问题、往后需要多维护什么。[检查实际效果](https://matrix7095.github.io/owlgate/report-zh.html)。
+
+## 什么时候适合用 OwlGate
+
+| 你想要 | 合适的选择 |
+| --- | --- |
+| Agent 持续改进项目，方向仍由你定 | OwlGate |
+| 只想给一次改动找个第二意见 | 用审查类插件更轻。OwlGate 多问一句：这个改动该不该归这个项目。 |
+| 每个功能先写一份规格说明 | Spec Kit、OpenSpec 这类规格驱动的工具 |
+| 让循环去优化一个可量化的指标 | 目标驱动的循环工具。OwlGate 对照的是写下来的定位，不打分。 |
 
 ## 继续阅读
 

@@ -232,3 +232,26 @@ article table td+td{min-width:10rem}
 article td code,article th code{white-space:normal}
 :lang(zh-CN) article p{line-height:1.76}
 @media (max-height:28rem) {.bottom{position:static;transform:none;margin:0 auto}body{padding-bottom:env(safe-area-inset-bottom)}}
+
+.hero .manifesto pre{text-align:left;max-width:27rem;margin:1.5rem auto 0}
+.scene picture{display:block;margin-top:1.5rem}
+.scene picture img{display:block;width:100%;max-width:30rem;height:auto;border-radius:1rem;box-shadow:0 0 0 1px var(--line),0 12px 32px #0809121f}
+.fit{padding-block:clamp(3.7rem,6vw,5.5rem)}
+.fit h2{font-size:clamp(1.875rem,2.78vw,2.65rem);font-weight:700}
+.fit table{border-collapse:collapse;width:100%;margin-top:1.7rem;font-size:1.1rem;line-height:1.5}
+.fit th,.fit td{text-align:left;vertical-align:top;padding:1rem 1.5rem 1rem 0;border-top:1px solid var(--line)}
+.fit th{border-top:0;padding-block:.4rem;color:var(--sub);font-size:.9rem;font-weight:560}
+.fit td:first-child{width:46%;font-weight:620}
+.fit td+td{color:var(--sub)}
+.fit tr:first-child td+td{color:var(--link);font-weight:680}
+.fit table+p{margin-top:1.6rem;color:var(--sub)}
+@media(max-width:36rem){
+.fit{padding-block:3rem}
+.fit h2{font-size:1.8rem}
+.fit thead{display:none}
+.fit table,.fit tbody,.fit tr,.fit td{display:block;width:auto}
+.fit tr{border-top:1px solid var(--line);padding-block:.95rem}
+.fit td,.fit td:first-child{border:0;padding:0;width:auto}
+.fit td+td{margin-top:.3rem}
+.fit table{font-size:1.0625rem}
+}
