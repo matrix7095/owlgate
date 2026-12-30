@@ -389,21 +389,27 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       claude: { sessionRemainingPct: 12, weeklyRemainingPct: 50 },
       "agy-gemini": { sessionRemainingPct: 90, weeklyRemainingPct: 90, poolLabel: "Gemini" },
     });
-    const sticky = decide(BASE_POLICY, {
-      event: "manual",
+    const reviewState = { round: 1, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5", effort: "high" };
+    const input = {
+      event: "manual" as const,
       changedFiles: [{ path: "src/app.ts", added: 10, deleted: 2 }],
-      risk: "L0",
+      risk: "L0" as const,
       authorAgent: "codex",
       authorFamily: "openai",
       available: availDegraded,
-      reviewState: { round: 1, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5" },
-    }, glob);
+      reviewState,
+    };
+    const sticky = decide(BASE_POLICY, input, glob);
     expect(sticky.action).toBe("review");
     if (sticky.action === "review") {
       expect(sticky.pick.agent).toBe("claude");
       expect(sticky.pick.crossFamily).toBe(true);
       expect(sticky.reuseSession).toBe(true);
       expect(sticky.reason).toContain("Reusing live session");
+    }
+    for (const effort of ["medium", null]) {
+      const changed = decide(BASE_POLICY, { ...input, reviewState: { ...reviewState, effort } }, glob);
+      expect(changed).toMatchObject({ action: "review", reuseSession: false, pick: { agent: "antigravity" } });
     }
 
     const availExhausted = mkAvail({
@@ -417,7 +423,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       authorAgent: "codex",
       authorFamily: "openai",
       available: availExhausted,
-      reviewState: { round: 1, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5" },
+      reviewState,
     }, glob);
     expect(brokenExhausted.action).toBe("review");
     if (brokenExhausted.action === "review") {
@@ -432,7 +438,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       authorAgent: "codex",
       authorFamily: "openai",
       available: availDegraded,
-      reviewState: { round: 1, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5" },
+      reviewState,
     }, glob);
     expect(brokenRule.action).toBe("review");
     if (brokenRule.action === "review") {
@@ -458,7 +464,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       authorAgent: "codex",
       authorFamily: "openai",
       available: availDegraded,
-      reviewState: { round: 1, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5" },
+      reviewState,
     }, glob);
     expect(brokenReorder.action).toBe("review");
     if (brokenReorder.action === "review") {
@@ -473,7 +479,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       authorAgent: "codex",
       authorFamily: "openai",
       available: availDegraded,
-      reviewState: { round: 3, reviewerAlive: true, totalTokens: 50_000, agent: "claude", model: "claude-opus-5-5" },
+      reviewState: { ...reviewState, round: 3 },
     }, glob);
     expect(brokenRotate.action).toBe("review");
     if (brokenRotate.action === "review") {

@@ -46,7 +46,8 @@ export async function claimReview(desk: ReviewDesk, basis: ReviewBasis, plan: Ca
   for (;;) {
     const { agent, model } = choice.pick;
     if (full && Date.now() >= deadlineMs) return refuseReview("REVIEW_TIMEOUT", `Timed out waiting for ${agent} concurrency slot (${full.activeCount}/${full.limit} active across worktrees).`, 10, { caseId, agent });
-    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }), step = stepReviewLoop(state, { type: "start_round", headSha, ...session, selectedAgent: agent, selectedModel: model }, loop);
+    const state = describeState(desk, basis, caseId, { lastRound, priorFindings, choice, sequence }, pool.previousEffort);
+    const step = stepReviewLoop(state, { type: "start_round", headSha, ...session, selectedAgent: agent, selectedModel: model, selectedEffort: choice.pick.effort }, loop);
     const record = recordOf(desk, basis, caseId, step.nextState.round, plan);
     const slot = store.tryBeginRunningCaseWithSlot(record, { agent, maxConcurrentPerAgent: config.max_concurrent_per_agent, freshCutoffIso: freshSince(basis), deadlineMs, observed });
     if (slot.acquired) {
@@ -84,7 +85,9 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
     reviewerAlive: worker?.alive ?? false,
     totalTokens: worker?.alive && rework ? retainedTokens(desk, rework.worktreePath, rounds, worker.sessionId) : null,
   };
-  const reviewState = rework && { round: rework.round, ...session, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null };
+  // Older sessions could record a new selection without requesting it on the retained handle.
+  const previousEffort = lastRound && rounds.every(r => r.terminalHandle !== lastRound.terminalHandle || r.effort === lastRound.effort) ? lastRound.effort : null;
+  const reviewState = rework && { round: rework.round, ...session, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null, effort: previousEffort };
   const choose = async (): Promise<PolicyDecision> => {
     ledger.recoverOrphans();
     const active = store.countActiveRunningAgents(freshSince(basis), caseId), busyAgents = new Set([...active].filter(([, count]) => count >= config.max_concurrent_per_agent).map(([agent]) => agent));
@@ -92,7 +95,7 @@ async function findReviewers(desk: ReviewDesk, basis: ReviewBasis, caseId: strin
     await ledger.stopOrphans();
     return decision;
   };
-  return { choose, authorFamily, lastRound, session };
+  return { choose, authorFamily, lastRound, session, previousEffort };
 }
 
 /** A stored ID can come from timing alone. Without a live ID, verify a task or dispatch from this session's transcript prefix. */
@@ -111,13 +114,14 @@ function retainedTokens({ env }: ReviewDesk, worktreePath: string, rounds: reado
   } catch { return null; }
 }
 
-function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, sequence, choice: { pick } }: Pick<ReviewClaim, "sequence" | "lastRound" | "priorFindings" | "choice">): ReviewState {
+function describeState(desk: ReviewDesk, { rework }: ReviewBasis, caseId: string, { lastRound, priorFindings, sequence, choice: { pick } }: Pick<ReviewClaim, "sequence" | "lastRound" | "priorFindings" | "choice">, previousEffort: string | null): ReviewState {
   const { repo, branch, worktreePath } = desk, terminalHandle = lastRound?.terminalHandle;
   return {
     caseId, repo, branch, worktreePath, round: rework?.round ?? 0, lastReviewedSha: rework?.lastReviewedSha ?? null, lastVerdict: rework ? "BLOCK" : null,
     openFindings: priorFindings.filter(isUnsettled).map(({ findingId: id, severity, file, line, claim, status }) => ({ id, severity, file, line, claim, status })),
     reviewer: lastRound && terminalHandle ? {
-      agent: lastRound.agent ?? pick.agent, model: lastRound.model ?? pick.model, family: lastRound.family ?? pick.family, terminalHandle, sessionId: lastRound.sessionId, dispatchId: lastRound.orcaDispatchId,
+      agent: lastRound.agent ?? pick.agent, model: lastRound.model ?? pick.model, family: lastRound.family ?? pick.family, effort: previousEffort,
+      terminalHandle, sessionId: lastRound.sessionId, dispatchId: lastRound.orcaDispatchId,
     } : null,
     arbitrations: rework ? countDecidedArbitrations(desk.ledger.open(), repo, rework.caseId) : sequence?.arbitrations ?? 0,
   };

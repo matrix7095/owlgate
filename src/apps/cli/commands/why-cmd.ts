@@ -61,6 +61,7 @@ function explainCase(found: RecordedCase, show: Show): CommandResult {
   const summary = summarizeDecision(data) + current + waiting, warnings = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : [], headSha = round?.headSha ?? record.lastReviewedSha;
   return show(okOutput("why", { ...data, summary, ...(history ? { workerReadCommand: history } : {}) }, warnings.length > 0 ? warnings : undefined), () => [
     `owlgate why · ${record.caseId} (${record.role}/${record.kind}${record.branch ? ` · ${record.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`, summary,
+    ...describeEffort(found),
     ...describeDelegation(found.delegationDecision),
     ...(isStopped ? [`Stopped: ${outcome?.summary ?? "no reason recorded"}`, `Look again when: ${outcome?.revisitWhen ?? "not recorded"}`] : []), ...describeQuestion(found), ...describeRequest(outcome), ...describeRisk(outcome?.risk),
     ...describeState(found, history), ...warnings.map((w) => `Warning: ${w}`),
@@ -98,8 +99,21 @@ function caseData(found: RecordedCase): Record<string, unknown> {
     ruleIndex: round?.ruleIndex ?? null, reason: round?.reason ?? "",
     ...(found.delegationDecision ? { delegationDecision: found.delegationDecision } : {}),
     ...riskFields(outcome?.risk),
-    ...Object.fromEntries((["agent", "model", "effort", "family"] as const).flatMap((key) => (round?.[key] ? [[key, round[key]]] : []))),
+    ...modelFields(found),
   };
+}
+
+function modelFields({ round, outcome }: RecordedCase) {
+  return {
+    ...Object.fromEntries((["agent", "model", "effort", "family"] as const).flatMap((key) => (round?.[key] ? [[key, round[key]]] : []))),
+    ...(outcome?.requestedEffort !== undefined ? { requestedEffort: outcome.requestedEffort, effectiveEffort: null } : {}),
+  };
+}
+
+function describeEffort({ round, outcome }: RecordedCase): readonly string[] {
+  if (outcome?.requestedEffort === undefined) return [];
+  const request = outcome.requestedEffort === null ? "no new request" : `requested ${outcome.requestedEffort}`;
+  return [`Reviewer effort · selected ${round?.effort ?? "unknown"} · ${request} · effective effort unconfirmed`];
 }
 
 function riskFields(risk: StoredRiskDetails | null | undefined) {

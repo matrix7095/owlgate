@@ -17,7 +17,7 @@ export const DEFAULT_CROSS_FAMILY_CONFIG: ResolvedCrossFamilyConfig = { reviewer
 export type ChangedFileStat = LineStat;
 export interface ReviewSessionState {
   readonly round: number; readonly reviewerAlive: boolean; readonly totalTokens: number | null;
-  readonly agent?: string | null; readonly model?: string | null;
+  readonly agent?: string | null; readonly model?: string | null; readonly effort?: string | null;
 }
 export interface PolicyInput {
   readonly event: PolicyEvent; readonly changedFiles: readonly ChangedFileStat[]; readonly risk: RiskTier;
@@ -150,10 +150,14 @@ function describeRule(rule: PolicyRule, ruleIndex: number): string {
   return `Matched rule #${ruleIndex} (${parts.join(", ")})`;
 }
 
-export function shouldReuseSession(policy: OwlGatePolicy, reviewState: ReviewSessionState | null, selected?: { readonly agent: string; readonly model: string }): boolean {
+export function shouldReuseSession(policy: OwlGatePolicy, reviewState: ReviewSessionState | null, selected?: Pick<ModelPick, "agent" | "model" | "effort">): boolean {
   if (!reviewState) return false;
   const cfg = resolveReviewConfig(policy);
-  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
+  return isWithinSessionRotationBounds({
+    ...reviewState, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, prevEffort: reviewState.effort ?? null,
+    selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, selectedEffort: selected?.effort ?? null,
+    rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens,
+  });
 }
 
 const humanWithRisk = (ruleIndex: number, baseReason: string, matches: readonly RiskRuleMatch[]): PolicyDecision => {

@@ -1,4 +1,5 @@
 import type { OracleConclusion, ReviewerConclusion } from "../contracts/index.js";
+import type { OrcaEffort } from "../ports/orca.js";
 import { collectUniqueMatchedPaths, type L2ReviewMode, type RiskRuleMatch, type RiskTier } from "./risk.js";
 import type { OwnerQuestionView } from "./owner-question.js";
 import type { PlanReceipt } from "./plan-evidence.js";
@@ -44,6 +45,7 @@ export interface StoredRoundResult extends StoredRiskFields, Partial<Omit<Review
   readonly interrupted_digest?: string;
   readonly timing_ms?: object;
   readonly attempts?: number;
+  readonly requested_effort?: OrcaEffort | null;
   readonly base_sha?: string;
   readonly sync_fingerprint?: string;
   readonly status_same_family?: boolean;
@@ -124,6 +126,8 @@ export interface RoundOutcome {
   readonly rulings: readonly { readonly findingId: string; readonly ruling: string; readonly reason: string }[];
   readonly reviewCaseId: string | null;
   readonly reviewScope: Readonly<Record<string, unknown>> | null;
+  /** Null means no new effort was requested. Older records have no evidence. */
+  readonly requestedEffort?: string | null;
   readonly planEvidence: Readonly<Record<string, unknown>> | null;
   readonly timingMs: unknown;
   readonly attempts: number | null;
@@ -166,7 +170,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
   if (!p) return null;
   const { verdict, attention, project_source: source } = p, result = nonEmptyString(p["result"]), effective = nonEmptyString(p["effective_result"]);
   const confirmPending = waitsForConfirmation(p, effective), effectiveResult = confirmPending ? "CONFIRM" : effective ?? result;
-  const maxRounds = p["plan_max_rounds"], attempts = p["attempts"];
+  const maxRounds = p["plan_max_rounds"], attempts = p["attempts"], requested = p["requested_effort"];
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
     verdictText: nonEmptyString(verdict),
@@ -207,6 +211,7 @@ export function decodeRoundOutcome(raw: string | null | undefined): RoundOutcome
     rulings: (objects(p["rulings"]) ?? []).map(decodeRuling),
     reviewCaseId: nonEmptyString(p["review_case_id"] ?? p["reviewCaseId"]),
     reviewScope: object(p["review_scope"]),
+    ...(requested === null || typeof requested === "string" && requested.trim() ? { requestedEffort: requested } : {}),
     planEvidence: object(p["plan_evidence"]),
     timingMs: p["timing_ms"],
     attempts: typeof attempts === "number" && Number.isSafeInteger(attempts) ? attempts : null,

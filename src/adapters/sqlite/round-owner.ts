@@ -100,7 +100,11 @@ export class RoundOwners {
       this.sql.run("DELETE FROM settings WHERE key = ?", key);
       if (!interrupted) return null;
       if (isResumable(previous, owner)) writeCase(this.sql, { ...previous, updatedAt: now });
-      this.sql.run("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL", now, INTERRUPTED_SUFFIX, caseId, round);
+      // A re-review can have an opening request before the worker has answered.
+      this.sql.run(`UPDATE rounds SET ended_at=?, reason=reason || ?
+        WHERE case_id=? AND round=? AND ended_at IS NULL AND (result IS NULL OR
+          (round > 1 AND CASE WHEN json_valid(result) THEN json_type(result,'$.requested_effort') IN ('text','null')
+            AND json_remove(result,'$.requested_effort')='{}' END))`, now, INTERRUPTED_SUFFIX, caseId, round);
       const row = this.sql.get("SELECT orca_dispatch_id, terminal_handle FROM rounds WHERE case_id=? AND round=?", caseId, round);
       return { caseId, round, orcaDispatchId: (row?.["orca_dispatch_id"] as string | null | undefined) ?? null, terminalHandle: (row?.["terminal_handle"] as string | null | undefined) ?? null };
     });
