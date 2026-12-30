@@ -100,14 +100,14 @@ function reportLayer(target: Target, hash: string, layer: OwlGatePolicyOverlay):
   return merged.ok ? { ok: true, path: target.path, hash, layer, policy: merged.policy, warnings: merged.warnings } : fail("POLICY_CONFIG_ERROR", merged.error);
 }
 
-function commitLayer(target: Target, { overlay, yaml }: PreparedLayer): PolicyWriteResult {
+function writeLayer(target: Target, { yaml }: PreparedLayer): { readonly ok: true; readonly hash: string } | WriteErr {
   const { path, repoRoot } = target, isRepo = target.input.scope === "repo", trial = isRepo ? loadMerged(target, yaml) : null;
   if (trial && !trial.ok) return fail(trial.issues.some((i) => i.keyword === "gate_relaxation") ? "GATE_RELAXATION_FORBIDDEN" : "POLICY_CONFIG_ERROR", trial.error);
   // A global policy kept in a dotfiles repo stays a symlink. A repo policy symlink is never followed: a checkout could point it anywhere.
   try { writePolicyFileAtomic(isRepo ? path : resolveWriteTarget(path), yaml, repoRoot); } catch (err) {
     return fail("IO_ERROR", `Failed to write ${path}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return reportLayer(target, sha256Of(yaml), overlay);
+  return { ok: true, hash: sha256Of(yaml) };
 }
 
 function withLocks<T>(targets: readonly Target[], run: () => T | WriteErr): T | WriteErr {
@@ -125,7 +125,9 @@ function editLayer(input: BaseWriteInput, edit: (fields: PolicyFields, target: T
     const fields = structuredClone(loaded.fields), early = edit(fields, target, loaded);
     if (early) return early;
     const prepared = prepareLayer(target, fields);
-    return prepared.ok ? commitLayer(target, prepared) : prepared;
+    if (!prepared.ok) return prepared;
+    const written = writeLayer(target, prepared);
+    return written.ok ? reportLayer(target, written.hash, prepared.overlay) : written;
   });
 }
 
@@ -149,10 +151,28 @@ export interface PolicyPromoted {
   readonly policy: OwlGatePolicy; readonly warnings: readonly string[];
 }
 
+type PromotionProgress =
+  | { readonly failedStage: "global_write"; readonly written: "none" }
+  | { readonly failedStage: "global_readback" | "repo_write"; readonly written: "global"; readonly globalHash: string }
+  | { readonly failedStage: "repo_readback"; readonly written: "both"; readonly globalHash: string; readonly repoHash: string };
+type PromotionPaths = Pick<PolicyPromoted, "globalPath" | "repoPath">;
+type PromotionFailure = WriteErr & { readonly details?: PromotionProgress & PromotionPaths };
+
+function promotionFailure(cause: WriteErr, paths: PromotionPaths, progress: PromotionProgress): PromotionFailure {
+  const status = {
+    none: "Neither policy file was written.",
+    global: "Promotion partially completed. Only the global policy was written. Other repositories may already inherit the new defaults.",
+    both: "Both policy files were written, but the resulting policy could not be read.",
+  }[progress.written];
+  const inspect = "After fixing the cause, run owlgate config show --json and owlgate config show --scope global --json in the original repository. Confirm both paths, values and sources.";
+  const retry = progress.written === "both" ? "" : " If still needed, retry with fresh --expect-global-hash, --expect-repo-hash and --expect-repo-path.";
+  return { ...cause, error: `${status} ${cause.error} ${inspect}${retry}`, details: { ...paths, ...progress } };
+}
+
 /** Moves fields to the user's own policy. Both files are checked before the first one is written. */
 export function promotePolicyKeys(input: HostInput & {
   readonly repoRoot: string; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string; readonly expectRepoPath?: string;
-}): PolicyPromoted | WriteErr {
+}): PolicyPromoted | PromotionFailure {
   const { repoRoot, keys, expectRepoHash, expectGlobalHash, expectRepoPath, ...host } = input;
   const repo = resolveTarget({ ...host, repoRoot, scope: "repo", ...(expectRepoHash !== undefined ? { expectHash: expectRepoHash } : {}), ...(expectRepoPath !== undefined ? { expectPath: expectRepoPath } : {}) });
   if (!repo.ok) return repo;
@@ -170,12 +190,19 @@ export function promotePolicyKeys(input: HostInput & {
     if (!nextGlobal.ok) return nextGlobal;
     const nextRepo = prepareLayer(repo, next.repo);
     if (!nextRepo.ok) return nextRepo;
-    const inGlobal = commitLayer(global, nextGlobal);
-    if (!inGlobal.ok) return inGlobal;
-    const inRepo = commitLayer(repo, nextRepo);
-    if (!inRepo.ok) return inRepo;
+    const paths = { globalPath: global.path, repoPath: repo.path };
+    const globalWrite = writeLayer(global, nextGlobal);
+    if (!globalWrite.ok) return promotionFailure(globalWrite, paths, { failedStage: "global_write", written: "none" });
+    const globalHash = globalWrite.hash;
+    const inGlobal = reportLayer(global, globalHash, nextGlobal.overlay);
+    if (!inGlobal.ok) return promotionFailure(inGlobal, paths, { failedStage: "global_readback", written: "global", globalHash });
+    const repoWrite = writeLayer(repo, nextRepo);
+    if (!repoWrite.ok) return promotionFailure(repoWrite, paths, { failedStage: "repo_write", written: "global", globalHash });
+    const repoHash = repoWrite.hash;
+    const inRepo = reportLayer(repo, repoHash, nextRepo.overlay);
+    if (!inRepo.ok) return promotionFailure(inRepo, paths, { failedStage: "repo_readback", written: "both", globalHash, repoHash });
     return {
-      ok: true, promotedKeys: next.promoted, globalPath: inGlobal.path, repoPath: inRepo.path, globalHash: inGlobal.hash, repoHash: inRepo.hash, policy: inRepo.policy,
+      ok: true, promotedKeys: next.promoted, ...paths, globalHash, repoHash, policy: inRepo.policy,
       warnings: [...inRepo.warnings, `Promoted ${next.promoted.join(", ")} to global policy ${inGlobal.path}: merged result for this repo is unchanged, and defaults for other repos on this host are updated.`],
     };
   });
