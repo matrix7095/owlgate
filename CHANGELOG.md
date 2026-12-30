@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.17
+
+### Patch Changes
+
+- 875f925: Keep the latest review preview visible when you return to an empty worktree after refreshing another worktree on the same host.
+
 ## 6.0.16
 
 ### Patch Changes
