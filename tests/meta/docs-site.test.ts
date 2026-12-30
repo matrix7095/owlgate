@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildSite } from "../../tools/build-docs.mjs";
+import { checkDocsConsistency } from "../../tools/showcase-sync.js";
 
 const dir = mkdtempSync(join(tmpdir(), "owlgate-pages-"));
 const content = join(process.cwd(), "docs/site/pages");
@@ -11,6 +12,26 @@ const read = (file: string) => readFileSync(join(output, file), "utf8");
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("GitHub Pages", () => {
+  it("allows only the linked Chinese homepage description at the end of the default README", () => {
+    const link = "[简体中文](./README.zh-CN.md)";
+    const intro = `**${link}** · 你定方向。`;
+    const languageErrors = (footer: string) => checkDocsConsistency({
+      cliCommands: ["review"],
+      manifest: {},
+      readmeEn: `English · ${link}\n\n${footer}\n\n<!-- owlgate:showcase-synced 1.0.0 -->\n`,
+      sitePages: { "docs/site/pages/index-zh.md": "<!-- 你定方向。 -->\n\n# OwlGate" },
+    }).errors.filter((e) => /CJK|Chinese homepage/.test(e));
+
+    expect(languageErrors(intro)).toEqual([]);
+    for (const invalid of [
+      "", intro + "其他内容", intro.replace("方向", "计划"), intro.replace("zh-CN", "wrong"),
+      `<!-- ${intro} -->`, `<!--\n\n${intro}`, `~~~\n\n${intro}`,
+      `${intro}\n\n${intro}`, `正文\n\n${intro}`,
+    ]) {
+      expect(languageErrors(invalid), invalid).not.toEqual([]);
+    }
+  });
+
   it("publishes searchable topic pairs, working bookmarks and the repository's agent index", () => {
     expect(buildSite(content, output)).toBe(26);
     const map = read("sitemap.xml");

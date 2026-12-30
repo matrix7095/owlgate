@@ -35,6 +35,7 @@ Run `pnpm run docs:build` to check [both editions](../site/README.md). Edit the 
    - Keep the README a short landing page ([identity rules](../design/identity.md#visual-sources)); detail goes in the usage guide.
    - Ensure every command in `src/apps/cli/command-table.ts` is documented accurately in the README or its usage guide (the CLI reference lives in the guide).
    - Keep both READMEs and all site topics in English and Simplified Chinese. Match commands and prompts exactly. The usage and operator guides stay in English with links from their former Chinese paths.
+   - Readers who only fetch `README.md` need a short Chinese introduction. Keep the linked paragraph above the watermark identical to the description in the first comment of `docs/site/pages/index-zh.md`.
    - Update the Orca Plugin Panel section and `orca-plugin.json` (`description`, `cover.alt`) if panel views, settings, or host capabilities changed.
    - Update the bottom watermark in `README.md` to match the current `package.json` `version`:
      ```markdown
