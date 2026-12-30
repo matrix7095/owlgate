@@ -395,8 +395,20 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   const chineseLink = "[简体中文](./README.zh-CN.md)";
+  // GitHub repository searches can read just README.md. Allow one visible translation from the site.
+  let englishBody = input.readmeEn.replaceAll("\r\n", "\n").trimEnd();
+  const chineseHome = input.sitePages?.["docs/site/pages/index-zh.md"];
+  if (chineseHome !== undefined) {
+    const description = /^<!-- ([^<>\r\n]+) -->\r?\n/.exec(chineseHome)?.[1];
+    const footer = `\n\n**${chineseLink}** · ${description}\n\n<!-- owlgate:showcase-synced ${syncedVersion} -->`;
+    if (description && CJK_RE.test(description) && englishBody.endsWith(footer)) {
+      englishBody = englishBody.slice(0, -footer.length);
+    } else {
+      errors.push("README.md must link the Chinese homepage description above the showcase watermark.");
+    }
+  }
   if (input.readmeZh !== undefined) {
-    if (!input.readmeEn.includes(chineseLink)) errors.push("README.md must link to README.zh-CN.md.");
+    if (!englishBody.includes(chineseLink)) errors.push("README.md must link to README.zh-CN.md.");
     if (!input.readmeZh.includes("](./README.md)")) errors.push("README.zh-CN.md must link to README.md.");
     if (!/^## 快速开始\s*$/m.test(input.readmeZh)) {
       errors.push("README.zh-CN.md must include the Chinese quick start.");
@@ -408,7 +420,7 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   const documents = {
-    "README.md": input.readmeEn.replace(chineseLink, ""),
+    "README.md": englishBody.replace(chineseLink, ""),
     "docs/guide/usage.md": input.usageEn,
     "docs/guide/agent-workflow.md": input.workflow,
     "skills/owlgate/SKILL.md": input.skillDoc,

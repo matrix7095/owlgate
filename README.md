@@ -127,4 +127,6 @@ Start with the [operator skill](./skills/owlgate/SKILL.md). For a new repository
 
 [Documentation](https://matrix7095.github.io/owlgate/) · [Usage guide](./docs/guide/usage.md) · [CLI reference](https://matrix7095.github.io/owlgate/cli.html) · [Orca sidebar](./docs/guide/usage.md#orca-plugin-panel) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [MIT License](./LICENSE)
 
+**[简体中文](./README.zh-CN.md)** · 你定方向，编程 Agent 自主改进项目。OwlGate 是 Orca 的开源插件。它对照项目定位审核方案，再请另一个 Agent 做独立代码审查。
+
 <!-- owlgate:showcase-synced 6.0.10 -->

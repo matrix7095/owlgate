@@ -153,7 +153,7 @@ describe("badge-cmd fail-fast validation", () => {
 });
 
 describe("tools/showcase-sync spec-driven flag validation", () => {
-  it("validates real README.md, the usage guide, and skills/owlgate/SKILL.md against CLI_COMMAND_SPECS", () => {
+  it("validates the README, Chinese homepage, usage guide and operator skill against CLI_COMMAND_SPECS", () => {
     const root = process.cwd();
     const manifest = JSON.parse(readFileSync(join(root, "orca-plugin.json"), "utf8")) as {
       description?: unknown; icon?: unknown; cover?: { path?: unknown; alt?: unknown };
@@ -163,6 +163,7 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       commandSpecs: CLI_COMMAND_SPECS,
       getCommandKnownFlags,
       readmeEn: readFileSync(join(root, "README.md"), "utf8"),
+      sitePages: { "docs/site/pages/index-zh.md": readFileSync(join(root, "docs/site/pages/index-zh.md"), "utf8") },
       usageEn: readFileSync(join(root, "docs/guide/usage.md"), "utf8"),
       skillDoc: readFileSync(join(root, "skills/owlgate/SKILL.md"), "utf8"),
       manifest,
