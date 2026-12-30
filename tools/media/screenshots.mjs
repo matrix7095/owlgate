@@ -5,8 +5,8 @@ import { INK, owlMark, text } from "./owl.mjs";
 const SHOTS = {
   scope: {
     panel: "decision-en-dark", cropped: true,
-    title: ["Just this once,", "or every time?"],
-    body: ["You asked for one translation.", "Should every page now have", "a Spanish version?", "That decision stays with you."],
+    title: ["Same job,", "or a new one?"],
+    body: ["The Rust rewrite went ahead.", "Should the converter also", "extract JSON fields?", "That decision stays with you."],
   },
   review: {
     panel: "fix", title: ["What still", "needs fixing?"],
