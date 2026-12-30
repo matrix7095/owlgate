@@ -5,7 +5,7 @@ import { deriveRetryRequestUUID, OrcaCliPort } from "../../adapters/orca-cli/ind
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle } from "../../kernel/orca-handle.js";
 import type { ModelPick } from "../../kernel/policy.js";
-import type { StoredRoundResult } from "../../kernel/round-outcome.js";
+import { encodeRoundResult, type StoredRoundResult } from "../../kernel/round-outcome.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../ports/orca.js";
 import type { RoundRecord } from "../../ports/store.js";
 import { makeRoundRecord } from "../records.js";
@@ -135,7 +135,7 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, input:
   if (!(res.status === "ready" || res.status === "starting" || res.recoverableStartUnknown) || !res.dispatchId || !res.terminal) {
     if (res.status === "starting" && res.dispatchId) await job.orca.workerStop?.({ dispatchId: res.dispatchId }).catch(() => {});
     if (t.owned.length > 0) await drain(job, t);
-    job.store.closeRound(job.identity, " [retry dispatch failed]", t.opening);
+    job.store.closeRound(job.identity, " [retry dispatch failed]");
     return { ok: false, kind: "dispatch_failed", errorMessage: res.errorMessage, notes: res.notes };
   }
   // A correction carries the expected worker settings for receipt checks, not a new --effort.
@@ -152,6 +152,7 @@ async function start(job: WorkerJob<unknown>, t: Thread, retries: number, input:
   await nameAndInspect(job, t, res.terminal);
   const roundRecord = makeRoundRecord({
     ...job.identity, ...job.identity.pick, orcaRunId: t.runId ?? null, orcaTaskId: res.taskId ?? null, orcaDispatchId: res.dispatchId, terminalHandle: res.terminal, sessionId: t.sessionId,
+    result: t.opening.requested_effort === undefined ? null : encodeRoundResult(t.opening),
   });
   job.store.upsertRound(roundRecord);
   const base = { terminalHandle: res.terminal, roundRecord, dispatchId: res.dispatchId, ownedDispatchIds: [...t.owned], runId: t.runId, opening: t.opening };

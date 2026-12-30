@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OrcaCliPort } from "../../src/adapters/orca-cli/index.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import { isInterrupted } from "../../src/kernel/round-outcome.js";
+import type { RoundRecord } from "../../src/ports/store.js";
 import { planProject } from "../helpers/plan-project.js";
 import type { OrcaScript, WorkerAnswer } from "../parity/sandbox.js";
 
@@ -31,7 +33,7 @@ const block = {
 };
 const pass = { verdict: "PASS", head_sha: "<HEAD>", summary: "Fixed", findings: [], resolved_prior_ids: ["F1"] };
 
-async function reReview(count: number, state: "done" | "closed", replies: WorkerAnswer[] = [{ answer: pass }]) {
+async function prepareReReview(count: number, state: "done" | "closed", replies: WorkerAnswer[]) {
   const fixture = new URL("../parity/fakes/orca.mjs", import.meta.url).href;
   const command = (name: string) => `process.argv.splice(2, 0, "${name}"); import(${JSON.stringify(fixture)});`;
   const p = planProject(cleanup, { policy, model, files: { orchestration: command("orchestration"), agent: command("agent") } });
@@ -58,6 +60,11 @@ async function reReview(count: number, state: "done" | "closed", replies: Worker
   expect(first).toMatchObject({ result: "BLOCK", exit: 1, round: 1 });
   configure(state);
   const after = p.commit(lines(count));
+  return { p, base, before, after, first };
+}
+
+async function reReview(count: number, state: "done" | "closed", replies: WorkerAnswer[] = [{ answer: pass }]) {
+  const { p, base, before, after, first } = await prepareReReview(count, state, replies);
   const second = await p.run(["review", "--from", "term_caller"]);
   const calls: { op: string; argv: string[] }[] = readFileSync(join(p.box, "orca.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   const starts = calls.filter(c => c.op === "orchestration worker-start").map(c => c.argv);
@@ -130,4 +137,26 @@ it.each([[10, null], [25, "high"]] as const)("keeps the opening request when the
   expect(round.endedAt).not.toBeNull();
   expect(JSON.parse(round.result!)).toEqual({ requested_effort: request });
   expect(why).toMatchObject({ requestedEffort: request, effectiveEffort: null });
+});
+
+it.each([[10, null], [25, "high"]] as const)("retains the opening request after interruption at %i lines", async (count, request) => {
+  const { p, first: { caseId }, after } = await prepareReReview(count, "done", [{ answer: "invalid" }, { answer: pass }]);
+  const prior = p.store(s => s.getCase(caseId)!), waiting: RoundRecord[] = [];
+  await runCli(["review", "--from", "term_caller"], { ...p.ctx, reviewProgress(line) {
+    if (line.startsWith("Waiting for reviewer")) waiting.push(p.store(s => s.getRound(caseId, 2)!));
+  } });
+  // Replay each in-flight row through the same store close used on exit.
+  expect(waiting).toHaveLength(2);
+  for (const pending of waiting) {
+    p.store(s => {
+      s.upsertCase(prior);
+      s.beginRunningCase({ ...prior, status: "running", round: 2, updatedAt: pending.startedAt });
+      s.upsertRound(pending);
+    });
+    const ended = p.store(s => s.getRound(caseId, 2)!);
+    expect(ended.endedAt).not.toBeNull();
+    expect(isInterrupted(ended)).toBe(true);
+    expect(p.store(s => s.getCase(caseId))).toMatchObject({ status: "block", round: 1 });
+    expect((await p.run(["why", after])).data).toMatchObject({ status: "unknown", requestedEffort: request, effectiveEffort: null });
+  }
 });
