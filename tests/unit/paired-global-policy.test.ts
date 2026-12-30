@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadGlobalPolicy } from "../../src/adapters/fs/policy.js";
+import { evaluateGlobalLayer, loadGlobalPolicy, parseOverlayRaw } from "../../src/adapters/fs/policy.js";
 import { runCli, type CliExecutionResult } from "../../src/apps/cli/index.js";
 import { toCliResult } from "../../src/apps/plugin/hosts/cli-result.js";
 import type { RemoteHostOps } from "../../src/apps/plugin/hosts/paired/access.js";
@@ -71,6 +71,17 @@ describe("paired global policy", () => {
   });
 
   const legacy = { scope: "global", path: "/example/policy.yaml", exists: true, hash: "old", layer: { review: { max_rounds: 8 } } };
+  it("rejects a checked result contradicting an explicit override even when the hashes and origins match", () => {
+    const parsed = parseOverlayRaw(valid, legacy.path, "global");
+    if (!parsed.ok) throw new Error(parsed.err.error);
+    const effective = describePolicy(evaluateGlobalLayer({ path: legacy.path, parsed }));
+    if (!effective.ok) throw new Error(effective.error);
+    const raw = { ...legacy, hash: parsed.sha256, effective };
+    expect(readGlobalPolicyReply(raw)).toMatchObject({ source: "global", validationSource: "host", review: { max_rounds: 8 } });
+    const policy = { ...effective.policy, review: { ...effective.policy.review, max_rounds: 10 } };
+    expect(readGlobalPolicyReply({ ...raw, effective: { ...effective, policy } })).toMatchObject({ source: "error", rules: [] });
+  });
+
   it("uses the host's defaults and rejects repository or mismatched evidence", () => {
     const base = loadGlobalPolicy({ ignoreGlobal: true });
     if (!base.ok) throw new Error(base.error);

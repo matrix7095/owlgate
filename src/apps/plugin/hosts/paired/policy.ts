@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { checkOverlay } from "../../../../adapters/fs/policy-file.js";
-import { evaluateGlobalLayer } from "../../../../adapters/fs/policy.js";
+import { evaluateGlobalLayer, type GlobalInput, reapplyGlobalLayer } from "../../../../adapters/fs/policy.js";
 import { compact } from "../../../../kernel/compact.js";
 import { normRepoPathKey } from "../../../../kernel/path-key.js";
 import { extractRoundRiskDetails } from "../../../../kernel/round-outcome.js";
@@ -44,21 +45,22 @@ export function readGlobalPolicyReply(raw: unknown): PolicySummaryView | null {
   if (raw["ok"] === false) return { ...failed(text(raw["error"])), validationSource: "host" };
   if (("ok" in raw && raw["ok"] !== true) || raw["error"] || (hashes && hashes.global !== hash)) return failed();
   if (!path || !isPlainObject(layer) || exists !== Boolean(hash) || (!exists && Object.keys(layer).length)) return failed();
-  if ("effective" in raw) return readCheckedGlobal(effective, path, hash) ?? failed();
+  const input = hash ? { path, parsed: checkOverlay({ ok: true, parsed: layer, sha256: hash }, path, "global") } : null;
+  if ("effective" in raw) return readCheckedGlobal(effective, hash, input) ?? failed();
   // A scoped CLI predating the host result sent just the inspected layer.
-  const parsed = hash ? checkOverlay({ ok: true, parsed: layer, sha256: hash }, path, "global") : null;
-  const loaded = evaluateGlobalLayer(parsed && { path, parsed });
+  const loaded = evaluateGlobalLayer(input);
   return { ...summarizeLoadedPolicy(loaded), hashes: { global: hash, repo: null }, validationSource: "local" };
 }
 
-function readCheckedGlobal(effective: Data, path: string, hash: string | null): PolicySummaryView | null {
-  const global = hash ? path : null, layers = objectOf(effective["layers"]), hashes = objectOf(effective["hashes"]);
+function readCheckedGlobal(effective: Data, hash: string | null, input: GlobalInput | null): PolicySummaryView | null {
+  const global = input?.path ?? null, layers = effective["layers"], hashes = objectOf(effective["hashes"]);
   if (effective["ok"] !== true || effective["source"] !== (hash ? "global" : "default") || !text(effective["path"]) || effective["error"]) return null;
-  if (hashes["global"] !== hash || hashes["repo"] !== null || layers["repo"] != null || (layers["global"] ?? null) !== global) return null;
+  if (hashes["global"] !== hash || hashes["repo"] !== null || !isPlainObject(layers) || layers["repo"] != null || (layers["global"] ?? null) !== global) return null;
+  const replay = reapplyGlobalLayer(input, effective["policy"]);
+  if (!replay || !isDeepStrictEqual(replay.merged, effective["policy"])) return null;
+  if (!isDeepStrictEqual(replay.fieldSources, effective["fieldSources"]) || !isDeepStrictEqual(replay.rubricFieldSources, effective["rubricFieldSources"])) return null;
   const policy = readPolicyReply(effective);
-  if (!policy?.fieldSources || !policy.rubricFieldSources || (global && policy.path !== global)) return null;
-  const foreign = (source?: string) => source === "repo" || (!global && source === "global");
-  if (Object.values(policy.fieldSources).some(foreign) || Object.values(policy.rubricFieldSources).some((s) => foreign(s.enforcement) || foreign(s.paths))) return null;
+  if (!policy || (global && policy.path !== global)) return null;
   return { ...policy, layers: { global, repo: null }, validationSource: "host" };
 }
 

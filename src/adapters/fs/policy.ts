@@ -66,7 +66,7 @@ function loadDefaultPolicy(repoRoot: string | null, override: PolicyLayerRawOver
 }
 
 type Layers = ReturnType<typeof startPolicyLayers>;
-type GlobalInput = { readonly path: string; readonly parsed: OverlayParseResult };
+export type GlobalInput = { readonly path: string; readonly parsed: OverlayParseResult };
 type GlobalLayer = { readonly ok: true; readonly path: string; readonly sha256: string; readonly policy: OwlGatePolicy; readonly relaxations: readonly string[] };
 
 function applyGlobalLayer({ merged, fieldSources, rubricFieldSources }: Layers, base: OwlGatePolicy, { path, parsed }: GlobalInput): GlobalLayer | PolicyLoadError {
@@ -128,6 +128,15 @@ export const loadGlobalPolicy = (options: LoadPolicyOptions = {}): PolicyLoadRes
 
 /** Use the inspected overlay and hash together. The path may belong to another host. */
 export const evaluateGlobalLayer = (input: GlobalInput | null): PolicyLoadResult => loadLayers(null, {}, input);
+
+/** Reapplying a global layer to its own effective policy must preserve the values and their origins. */
+export function reapplyGlobalLayer(input: GlobalInput | null, policy: unknown): Layers | null {
+  const base = validateOwlGatePolicy(policy);
+  if (!base.ok) return null;
+  const layers = startPolicyLayers(base.value);
+  if (input && !applyGlobalLayer(layers, base.value, input).ok) return null;
+  return layers;
+}
 
 /** Check each layer before reading the next one. */
 function loadLayers(repoRoot: string | null, options: LoadPolicyOptions, inspected?: GlobalInput | null): PolicyLoadResult {
