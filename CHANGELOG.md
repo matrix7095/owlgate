@@ -1,5 +1,14 @@
 # Changelog
 
+## 6.0.15
+
+### Patch Changes
+
+- c4cd07a: Use the downloaded bundle's filename in the GitHub release checksum so `sha256sum -c` works with both files in the same directory.
+- 8ce57b2: Make the sample question concrete: a named converter, last week's Rust rewrite that needed no question, and a 40-line flag that does.
+  
+  Say what the project is after: improvement that follows agent capability, community practice and new frameworks without the owner stepping in, stated as a goal.
+
 ## 6.0.14
 
 ### Patch Changes
