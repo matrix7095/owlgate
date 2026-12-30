@@ -45,7 +45,7 @@ You can start a round yourself or step in at any time. For reversible engineerin
 
 ## How agents find the next improvement
 
-Orca schedules our tasks. Agents research and implement changes. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
+Our Orca bot assigns eligible tasks. Agents research and implement changes. [See schedules and prompts](https://matrix7095.github.io/owlgate/improve.html#scheduled-handoff)
 
 <p align="center">
   <picture>

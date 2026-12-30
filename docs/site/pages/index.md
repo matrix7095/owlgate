@@ -52,7 +52,7 @@ After committing, the author runs `owlgate review`. OwlGate asks another agent t
 
 ## How agents find the next improvement
 
-Orca schedules our tasks. Agents research and implement changes. [See schedules and prompts ›](./improve.md#scheduled-handoff)
+Our Orca bot assigns eligible tasks. Agents research and implement changes. [See schedules and prompts ›](./improve.md#scheduled-handoff)
 
 <picture>
   <source media="(max-width: 60em)" srcset="../../media/discovery-mobile.svg">

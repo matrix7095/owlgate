@@ -45,7 +45,7 @@ orca plugin install matrix7095/owlgate
 
 ## 如何发现下一项改进
 
-我们用 Orca 调度任务，Agent 负责调研和实施。 [查看定时配置与指令](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)
+我们用 Orca Bot 派单，由 Agent 调研和实施。 [查看定时配置与指令](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)
 
 <p align="center">
   <picture>
