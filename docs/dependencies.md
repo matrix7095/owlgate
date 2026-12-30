@@ -20,6 +20,7 @@ Node.js `>= 24.0.0` built-ins cover SQLite (`node:sqlite`), SHA-256 (`node:crypt
 | Package | Pinned Version | Purpose |
 |---|---|---|
 | `@changesets/cli` | `3.1.0` | Changeset authoring, semantic versioning, and major-bump checks. |
+| `@changesets/parse` | `1.1.0` | Read major release declarations for R-09 with the same parser as the Changesets CLI. |
 | `@stryker-mutator/core` | `10.1.1` | Mutation testing on `kernel/policy`, `kernel/risk`, and `kernel/review-loop`. |
 | `@stryker-mutator/vitest-runner` | `10.1.1` | Vitest adapter for Stryker mutation runs. |
 | `@types/node` | `26.6.11` | TypeScript declarations for Node 24/26 built-ins including `node:sqlite`. |
