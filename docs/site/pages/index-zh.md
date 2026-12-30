@@ -32,7 +32,7 @@ Agent 在授权范围内选择下一项改进。**项目是否承担新职责，
 
 ## OwlGate 如何把关
 
-项目定位和审查流程保存在仓库中。更换模型或开发工具后，Agent 仍可沿用这些约定。
+项目定位和审查流程保存在仓库中。更换模型或开发工具后，Agent 仍可沿用这些约定。你可以手动发起改进，也可以随时介入。
 
 ### 确认项目定位
 
@@ -44,23 +44,24 @@ Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](
 
 ### 提交后独立审查代码
 
-作者运行 `owlgate review`。OwlGate 在 Orca 中请另一个 Agent [独立审查提交](./review-zh.md)。发现缺陷时，审查方提供证据，作者修复后再提交复查。
+作者运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查提交](./review-zh.md)。发现缺陷后，作者根据证据修复并提交复查。本地推送检查只作提醒，流程仍由 Agent 遵守。
 
 <a id="explore"></a>
 
 ## 如何发现下一项改进
 
-先验证上次改动的效果，再观察用户如何完成一项日常任务。即使操作顺利，新版开发包（SDK）提供的接口也可能省去一个步骤，或替代项目自行维护的代码。
+我们用 Orca 调度任务，Agent 负责调研和实施。 [查看定时配置与指令 ›](./improve-zh.md#scheduled-handoff)
 
-在 OwlGate 项目中，外部 Agent 每天使用 [project-improve](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) 调研一次。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟检查一次，核实权限和进度后分派任务。[查看定时调研与接单流程](./improve-zh.md#scheduled-handoff)。
-
-你可以手动发起改进，也可以使用已有的调度器，随时介入。Agent 负责遵守项目约定，本地推送检查只作提醒。
+<picture>
+  <source media="(max-width: 60em)" srcset="../../media/discovery-zh-mobile.svg">
+  <img src="../../media/discovery-zh.svg" alt="外部 Agent 每天用 project-improve 调研用户操作、SDK 更新和开源项目。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟核查并分派符合条件的任务。Agent 实施改进，OwlGate 审核方案与代码。下一轮先验证改动效果。">
+</picture>
 
 [接入你的项目](./start-zh.md) · [给 Agent 的指引](./agents-zh.md) · [查看命令](./cli-zh.md)
 
 ### 只做调研，免安装
 
-将 `<repository URL>` 替换为仓库地址，把下面的指令交给有读取权限的 Agent。这段指令将[调研技能（英文）](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md)的使用范围限定为只读调研，结果仅在当前会话中返回。
+将 `<repository URL>` 替换为仓库地址，把下面的指令交给有读取权限的 Agent。它会使用 [project-improve（英文）](https://github.com/matrix7095/owlgate/blob/main/skills/project-improve/SKILL.md) 做只读调研，结果留在当前会话。
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md

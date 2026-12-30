@@ -41,9 +41,18 @@ orca plugin install matrix7095/owlgate
 | 实施前 | Agent 运行 `owlgate oracle plan <plan-file.md>`。Oracle 负责[审核方案](https://matrix7095.github.io/owlgate/plan-zh.html)，评估更简单的实现。若收益不足以抵消维护成本，可以保留现状。涉及方向调整时，由你决定。 |
 | 提交后 | Agent 运行 `owlgate review`。OwlGate 请另一个 Agent [独立审查提交](https://matrix7095.github.io/owlgate/review-zh.html)。发现缺陷时，审查方提供证据，作者修复后再提交复查。 |
 
-在 OwlGate 项目中，外部 Agent 每天使用 [project-improve](./skills/project-improve/SKILL.md) 复查上次改动的效果，调研新的开发包（SDK）和其他开源项目的实现。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟检查一次待办事项，核实权限和进度后分派任务。[查看定时调研与接单流程](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)。
-
 你可以手动发起改进，也可以随时介入。对于授权范围内的可逆技术选择，你可以[限时委托](https://matrix7095.github.io/owlgate/overnight-zh.html) OwlGate 决策。
+
+## 如何发现下一项改进
+
+我们用 Orca 调度任务，Agent 负责调研和实施。 [查看定时配置与指令](https://matrix7095.github.io/owlgate/improve-zh.html#scheduled-handoff)
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 60em)" srcset="./docs/media/discovery-zh-mobile.svg">
+    <img src="./docs/media/discovery-zh.svg" alt="外部 Agent 每天用 project-improve 调研用户操作、SDK 更新和开源项目。获授权的发布者通过 GitHub Issue 提交证据。Orca Bot 每 10 分钟核查并分派符合条件的任务。Agent 实施改进，OwlGate 审核方案与代码。下一轮先验证改动效果。">
+  </picture>
+</p>
 
 ## 快速开始
 
@@ -108,7 +117,7 @@ npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v6.0.11.t
 
 ### 让外部 Agent 寻找改进机会
 
-只做调研，无需安装 Orca 或 OwlGate。把[调研指南（英文）](./skills/project-improve/SKILL.md)和有权读取的仓库地址交给编程 Agent。替换 `<repository URL>` 后发送。这段话只授权调研，结果留在当前对话。
+只做调研，无需安装 Orca 或 OwlGate。把 [project-improve（英文）](./skills/project-improve/SKILL.md) 和有权读取的仓库地址交给编程 Agent。替换 `<repository URL>` 后发送。这段话只授权调研，结果留在当前对话。
 
 ```text
 Read https://raw.githubusercontent.com/matrix7095/owlgate/main/skills/project-improve/SKILL.md
