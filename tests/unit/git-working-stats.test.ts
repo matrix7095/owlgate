@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { readWorktreeChange } from "../../src/adapters/git/changes-async.js";
 import { readDirtyFileStats } from "../../src/adapters/git/dirty.js";
+import { readWorktreeDiff as panelDiff } from "../../src/apps/plugin/hosts/local/snapshot.js";
 import type { ChangedFileStat } from "../../src/kernel/policy.js";
 import { readPreviewedChange } from "../../src/usecases/preview/change.js";
+import { readWorktreeDiff as statusDiff } from "../../src/usecases/status/worktree-diff.js";
 import { createGitRepoTemplate } from "../helpers/git-template.js";
 
 async function expectWorking(dir: string, files: readonly ChangedFileStat[]) {
@@ -48,5 +50,8 @@ it("counts only the replacement and drops a staged file removed before the first
     await expectWorking(dir, [{ path: "draft.txt", added: 2, deleted: 0 }]);
     unlinkSync(draft);
     await expectWorking(dir, []);
+    const empty = { worktreePath: dir, scope: "working", files: 0, added: 0, deleted: 0 };
+    expect(statusDiff(dir)).toEqual(empty);
+    expect(await panelDiff(dir)).toEqual(empty);
   } finally { cleanup(); }
 });
