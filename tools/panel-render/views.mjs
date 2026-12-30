@@ -15,7 +15,7 @@ export const NARROW_VIEWS = [
 export const README_VIEWS = [
   ...["light", "dark"].flatMap((theme) => ["en", "zh"].map((lang) => ({
     ...view(`docs/media/decision-${lang}-${theme}.png`, lang === "en" ? "timeline_owner_en" : "timeline_owner"),
-    theme, retryQuestion: true, clipHeight: 362,
+    theme, sampleQuestion: true, clipHeight: 362,
   }))),
   view("docs/media/host.png", "timeline_host_en"),
   view("docs/media/host-zh.png", "timeline_host"),

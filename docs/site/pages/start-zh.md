@@ -64,11 +64,11 @@ owlgate policy test --explain
 
 在「worktree」查看具体问题，在「项目」比较各分支，在「主机」查看哪些事项还需要你决定。[谁来审查改动](./models-zh.md) · [查看报告](./report-zh.md)。
 
-**示例数据。** 报告工具原本只负责解释构建失败。接管自动重跑会增加执行权限和维护责任。即使你让 Agent 重跑过一次，长期接管这件事仍然要你决定。
+**示例数据。** 你只让 Agent 翻译了一篇文档。所有文档都维护两种语言，意味着以后每次改文档都要改两遍，这件事仍然要你决定。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-zh-dark.png">
-  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。报告工具是否应该自动重跑失败任务？">
+  <img src="../../media/decision-zh-light.png" width="480" alt="侧栏示例。以后所有文档都要维护英文版吗？">
 </picture>
 
 **只想用 CLI？** 审查仍使用 Orca。在目标主机上安装 CLI 和 Agent 指引。

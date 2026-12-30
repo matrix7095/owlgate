@@ -20,20 +20,20 @@ orca plugin install matrix7095/owlgate
 
 ## Two bowls or a delivery service?
 
-You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member sees the order line blocking pickup and proposes a second window. The manager notices unused counter space and suggests moving pickup there first. That serves the goal you already set, so it goes ahead.
+You run a noodle shop. The goal is lunch on the table within ten minutes. A staff member finds the pickup window crowded and moves pickup to the unused end of the counter. That serves the goal you already set, so nobody needs to ask you.
 
 Then you ask someone to take two bowls next door. Does the shop deliver now? Putting “We deliver” on the menu means staffing deliveries through every lunch rush. That decision is yours.
 
 ## The same question in a repository
 
-A tool explains why builds fail. You ask the agent to rerun one failed build. Should the tool retry every failed build from now on? It would need permission to run jobs and a way to prevent duplicates, for as long as the project lives.
+You ask the agent to translate the install guide into Spanish for one customer. Should every page have a Spanish version from now on? Say yes, and every later edit to the docs has to be made twice.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../media/decision-en-dark.png">
-  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should the reporting tool retry failed builds automatically? Two options with a recommendation, and the answer goes back to the agent.">
+  <img src="../../media/decision-en-light.png" width="480" alt="Example OwlGate sidebar in Orca. Should every page have a Spanish version from now on? Two options with a recommendation, and the answer goes back to the agent.">
 </picture>
 
-**Linking the report to the failed step fits what the tool already does, so the agent goes ahead. Retrying builds is a new job, so OwlGate brings the question to you.** Example data.
+**Translating one page is what you asked for, so the agent goes ahead. Keeping every page in two languages is a new job, so OwlGate brings the question to you.** Example data.
 
 <a id="how-it-works"></a>
 
