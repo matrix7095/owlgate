@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.0.12
+
+### Patch Changes
+
+- 80188ac: Before the first commit, status, the local panel and policy previews now count the current contents of staged files and exclude files deleted from the working tree.
+
 ## 6.0.11
 
 ### Patch Changes
