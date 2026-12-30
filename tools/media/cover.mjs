@@ -11,6 +11,6 @@ export function coverSvg() {
     ${line(536, "OwlGate", 148, 700)}
     ${line(670, "You set the direction.", 72, 600)}
     ${line(758, "Agents make the improvements.", 72, 600)}
-    ${line(905, "Plan review   ·   Code review   ·   Overnight delegation", 47, 500, INK.amberSoft)}
+    ${line(905, "Plan review   ·   Code review   ·   Time-limited delegation", 47, 500, INK.amberSoft)}
   </svg>`;
 }
