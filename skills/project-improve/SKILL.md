@@ -19,6 +19,12 @@ Investigate similar steps together. Look for a project that already avoids the s
 
 For example, if two importers fail, check whether one passes the wrong format and whether the other runs a parser older than the fix. A merged fix alone proves neither outcome. Only suggest a shared change when both examples support it. Keep separate acceptance examples. If the responsible project is outside the allowed targets, record the gap locally and stop there.
 
+## Read earlier outcomes first
+
+Before exploring, read what happened to the twenty most recent submissions that carry this skill's `Source:` line in the same repository. Note each result: delivered, declined, superseded or still open. Note the stated reason, the size of the change and any follow-up fix. Which kinds of finding were declined, needed repeated fixes or led to many small releases? Let that shape what you raise this time and how you rank it.
+
+Only a recorded decision by the owner or a maintainer is a verdict. A closure by another agent is evidence. Where no reason was recorded, say so in the original task and draw no conclusion from it.
+
 ## Directions for discovery
 
 **If we started today, serving the same people and pursuing the same purpose, what could they do for the first time? What could they stop doing?**
@@ -59,6 +65,18 @@ For example, a review succeeds after querying five model catalogs. Could it quer
 
 An existing feature, a required safeguard or a constraint in the deployed version may settle the question. Verify what changed before revisiting an earlier decision.
 
+## Propose a larger change
+
+Replacing a component, removing a subsystem or adopting a different architecture or runtime cannot pass a same-conditions test from reading alone. Raise such an idea as a proposal.
+
+- Name the project goal it serves and the number that would move. Where the project states no measurable goal, say which measure you used and why.
+- Build the smallest disposable prototype that can answer whether the idea works. Keep it in a throwaway copy outside the shared checkout. Never push or merge it. A prototype used only to measure is evidence, and it is still not implementation.
+- Measure the prototype and current behavior on the same input. Report both numbers, what the prototype leaves out and what would make you drop the idea.
+- Say what the change replaces, what migration costs and who carries the ongoing cost.
+- An earlier decision is context. Quote it and say which premise has changed or was never measured. An earlier decision alone does not end a proposal, and a proposal alone does not reopen the decision.
+
+Post one Issue titled `Proposal: …` with `Kind: proposal`. State in its first line that the owner decides before any planning or implementation. Post at most one proposal in any seven days and none while an earlier proposal still awaits the owner. A proposal counts toward the limit of three. If the prototype fails, record the result in the original task and post nothing.
+
 ## Check history twice
 
 **Search when an idea takes shape. Search again immediately before each Issue or comment.** Use the first search to build on earlier work and the second to catch concurrent work.
@@ -74,9 +92,15 @@ If history is incomplete, skip the submission and record the gap in the original
 
 ## Hand off the evidence and stop
 
-A verifiable observation and a plausible connection to the project's purpose are enough to raise an opportunity. Explain what you saw, where to verify it, whose outcome could change and what remains unknown. Distinguish observations from hypotheses. Leave the benefit, design and adoption open to independent judgment.
+A verifiable observation and a plausible connection to the project's purpose make a candidate. A reproduction alone does not qualify it for posting. For each candidate, say who meets the condition in ordinary use of a supported workflow and what they lose. If you can reach the condition only by constructing it and nothing shows a person arriving there, record it in the original task as valid but minor and do not post it.
+
+Rank the candidates that remain by consequence. Post at most three in one run, highest first, and record the rest with their evidence for a later run. A defect that lets work pass a review, approval or permission boundary unnoticed is outside this limit.
+
+Explain what you saw, where to verify it, whose outcome could change and what remains unknown. Distinguish observations from hypotheses. Leave the benefit, design and adoption open to independent judgment.
 
 **Post directly or skip.** For the repository the requester selected for discovery, file a qualifying Issue or add material evidence to the original discussion as soon as both history checks pass. If the account can perform that action, proceed without asking for separate approval. Respect explicit restrictions on posting. Skip anything you cannot share safely or lack permission to post. Never prepare or return drafts.
+
+End every new Issue with two lines: `Source: project-improve @<revision of this file>` and `Kind:` followed by one of `defect`, `friction`, `simplification`, `capability` or `proposal`. Later runs find and count earlier submissions by these lines.
 
 Keep one discussion per opportunity. Serialize writes per repository. Read back each result. If a write times out, look for the actual submission before doing anything else. Leave uncertain outcomes unconfirmed and do not retry blindly.
 
