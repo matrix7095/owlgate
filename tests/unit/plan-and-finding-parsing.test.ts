@@ -81,7 +81,7 @@ describe("finding paths", () => {
     }
   });
 
-  it("tells a new review about overruled findings whose file was written as ./path or an absolute path", async () => {
+  it.each(["pass", "error"] as const)("matches ./path and absolute paths only for rulings tied to a reviewed commit (%s)", async status => {
     const tpl = createGitRepoTemplate({ prefix: "owlgate-finding-path-", files: { "feature.ts": "export const v = 1;\n", "other.ts": "export const o = 1;\n" } });
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-finding-path-state-"));
     try {
@@ -94,8 +94,8 @@ describe("finding paths", () => {
       const now = new Date().toISOString(), store = new SqliteV1Store(v1DbPath);
       try {
         store.upsertCase({
-          caseId: "rev-old", role: "reviewer", kind: "review", repo: `local/${basename(cwd)}`, branch: "feature", worktreePath: cwd, status: "error", round: 1,
-          baseSha, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now,
+          caseId: "rev-old", role: "reviewer", kind: "review", repo: `local/${basename(cwd)}`, branch: "feature", worktreePath: cwd, status, round: 1,
+          baseSha, lastReviewedSha: status === "pass" ? git("rev-parse", "HEAD") : null, planPath: null, planHash: null, createdAt: now, updatedAt: now,
         });
         for (const [findingId, file] of [["F1", "./feature.ts"], ["F2", join(resolveRepoRoot(cwd), "feature.ts")], ["F3", "./other.ts"]] as const) {
           store.upsertFinding({
@@ -105,6 +105,8 @@ describe("finding paths", () => {
         }
         seedJudgedRound(store, cwd, "rev-old");
       } finally { store.close(); }
+      writeFileSync(join(cwd, "feature.ts"), "export const v = 3;\n");
+      git("commit", "-qam", "follow-up");
       const specs: string[] = [];
       const forge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), getPullRequest: async () => null };
       const orca: Partial<OrcaPort> = {
@@ -123,8 +125,12 @@ describe("finding paths", () => {
       const res = await runCli(["review", "--json"], { cwd, stateDir, v1DbPath, env: {}, forge, orca, pollIntervalMs: 5 });
       expect(res.exitCode, JSON.stringify(res.output.error)).toBe(0);
       expect(specs).toHaveLength(1);
-      expect(specs[0]).toContain("Claim F1");
-      expect(specs[0]).toContain("Claim F2");
+      if (status === "pass") {
+        expect(specs[0]).toContain("Claim F1");
+        expect(specs[0]).toContain("Claim F2");
+      } else {
+        expect(specs[0]).not.toMatch(/Claim F[12]/);
+      }
       expect(specs[0]).not.toContain("Claim F3");
     } finally {
       tpl.cleanup();

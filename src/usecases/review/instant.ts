@@ -37,15 +37,15 @@ export function recordInstantRound(desk: Desk, r: InstantRound, caseId = r.from?
 }
 export const newReviewId = (): string => `rev-${randomUUID().slice(0, 8)}`;
 
-/** The owner's skip always wins: if the case moved on in between, this skips what it is now. */
+/** The owner's skip wins even if the case in this checkout moved on in between. */
 export async function skipReview(desk: ReviewDesk, reason: string): Promise<Skipped | ReviewRefusal> {
   const start = readGate(desk);
   if (start.kind === "refused") return start;
   if (start.gate.kind === "required") return refuseReview("PLAN_REVIEW_REQUIRED", PLAN_RECOVERY);
-  const { headSha } = start, { repo, branch, orca } = desk, store = desk.ledger.openForWork(), description = `User skipped: ${reason}`, result = encodeRoundResult({ skipped: true, reason });
+  const { headSha } = start, { repo, branch, worktreePath, orca } = desk, store = desk.ledger.openForWork(), description = `User skipped: ${reason}`, result = encodeRoundResult({ skipped: true, reason });
   let from: CaseRecord | null, skipped: CaseRecord | null;
   do {
-    from = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+    from = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch, worktreePath });
     skipped = recordInstantRound(desk, { from, status: "skipped", headSha, reason: description, result });
   } while (!skipped);
   if (from) await closeCaseTerminals(store, orca, from.caseId);

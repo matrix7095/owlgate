@@ -27,7 +27,7 @@ function replayed(root: string, base: string, head: string, newBase: string, new
   return before !== "" && !before.includes("\ufffd") && before === raw(newBase, prefix.at(-1)!.split(" ")[0]!);
 }
 
-function follows({ repoRoot }: ReviewDesk, { baseSha, headSha }: ReviewBasis, base: string, head: string): boolean {
+export function followsChange(repoRoot: string, { baseSha, headSha }: ReviewBasis, base: string, head: string): boolean {
   if (!isObjectId(base) || !isObjectId(head) || !isCommitAncestor(repoRoot, base, baseSha)) return false;
   if (isCommitAncestor(repoRoot, head, baseSha)) return false;
   try { return isCommitAncestor(repoRoot, head, headSha) || replayed(repoRoot, base, head, baseSha, headSha); }
@@ -81,7 +81,7 @@ export function priorBlocks(desk: ReviewDesk, basis: ReviewBasis, request: Revie
   if (!latest || !matchesObserved(basis, latest) || !desk.branch || desk.branch === "HEAD" || (scope.status !== "present" && scope.status !== "missing")) return null;
   const previous = precedingBlock(desk, latest, basis);
   if (!previous || previous.planId !== (plan?.caseId ?? null) || previous.source.planHash !== (plan?.planHash ?? null)) return null;
-  if (!judgedUnderScope(desk, previous.judged, scope) || !follows(desk, basis, previous.base, previous.head)) return null;
+  if (!judgedUnderScope(desk, previous.judged, scope) || !followsChange(desk.repoRoot, basis, previous.base, previous.head)) return null;
   const { source, round } = previous, store = desk.ledger.open();
   if (!store.listFindings(source.caseId).some(f => f.severity === "blocker" && (f.status === "open" || f.status === "upheld"))) return null;
   return { source, blocks: earlierBlocks(store, source.caseId) + round, arbitrations: countDecidedArbitrations(store, desk.repo, source.caseId) };

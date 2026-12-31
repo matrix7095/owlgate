@@ -38,12 +38,15 @@ export async function reuseEarlierPass(desk: ReviewDesk, request: ReviewRequest,
   const isSameChange = latest?.status === "pass" && latest.lastReviewedSha === headSha && latest.baseSha === baseSha;
   if (latest && mayReuse && isSameChange && (gate.kind !== "required" || hasPlanReceipt(desk, desk.ledger.open(), gate, latest))) return publishAgain(desk, request, basis, latest);
   if (request.isSyncOnly) return syncMiss(whyNotPassed(basis));
-  if (basis.proof || request.isForced || basis.rework || !isCurrent) return null;
+  if (basis.proof || !mayReuse || latest?.status !== "pass") return null;
+  const store = desk.ledger.open();
   const match = findCleanSyncPassedCase({
-    repoRoot: desk.repoRoot, store: desk.ledger.open(), repo: desk.repo, branch: desk.branch, worktreePath: desk.worktreePath, baseSha, headSha, riskTier: basis.risk.tier, usedRollingParentFallback: basis.isRollingParent,
+    repoRoot: desk.repoRoot, store, repo: desk.repo, branch: desk.branch, worktreePath: desk.worktreePath, baseSha, headSha, riskTier: basis.risk.tier, usedRollingParentFallback: basis.isRollingParent,
     hasExplicitBase: basis.hasExplicitBase, policy: basis.policy, event: "manual", extraGeneratedPaths: basis.generated, glob: basis.glob,
   });
-  return match?.passedCase.lastReviewedSha ? carryForward(desk, basis, match, match.passedCase.lastReviewedSha) : null;
+  if (!match?.passedCase.lastReviewedSha) return null;
+  if (match.passedCase.caseId !== latest.caseId || !store.isCaseUnchanged(latest)) return reviewChanged(latest.caseId);
+  return carryForward(desk, basis, match, match.passedCase.lastReviewedSha);
 }
 
 function whyNotPassed({ latest, headSha, baseSha, isCurrent }: ReviewBasis): string {
