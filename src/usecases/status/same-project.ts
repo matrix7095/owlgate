@@ -10,6 +10,8 @@ export interface ReportProjectScope {
 }
 export interface ProjectLookup {
   readonly resolveEffectivePrimary?: (worktreePath: string) => string | null; readonly pathExists?: (worktreePath: string) => boolean;
+  /** A live checkout can contradict a registration that Git has not pruned yet. */
+  readonly isLiveSibling?: (worktreePath: string) => boolean;
   /** Called for a case that has the project's name, but whose worktree is gone and cannot prove that it belonged here. */
   readonly onUnprovenRemovedWorktree?: (worktreePath: string) => void;
 }
@@ -26,9 +28,11 @@ export function matchesReportProjectScope(target: Target, scope: ReportProjectSc
   return false;
 }
 
-function isInCheckouts({ worktreePath }: Target, scope: ReportProjectScope, { resolveEffectivePrimary }: ProjectLookup): boolean {
+function isInCheckouts({ worktreePath }: Target, scope: ReportProjectScope, { resolveEffectivePrimary, pathExists, isLiveSibling }: ProjectLookup): boolean {
   const primary = canonicalProjectPathKey(scope.primaryRoot), worktree = canonicalProjectPathKey(worktreePath);
   if (!primary || !worktree) return false;
-  if (worktree === primary || worktree === canonicalProjectPathKey(scope.repoRoot) || scope.registeredWorktreeKeys?.has(worktree)) return true;
+  if (worktree === canonicalProjectPathKey(scope.repoRoot)) return true;
+  if (isLiveSibling && pathExists?.(worktreePath)) return isLiveSibling(worktreePath);
+  if (worktree === primary || scope.registeredWorktreeKeys?.has(worktree)) return true;
   return canonicalProjectPathKey(resolveEffectivePrimary?.(worktreePath)) === primary;
 }
