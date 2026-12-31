@@ -37,29 +37,15 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      - name: Install & Verify (publish path)
-        run: |
-          pnpm install --frozen-lockfile
-          has_changesets="$(node -e '
-            const fs = require("node:fs");
-            const files = fs.existsSync(".changeset")
-              ? fs.readdirSync(".changeset").filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md")
-              : [];
-            process.stdout.write(files.length > 0 ? "1" : "0");
-          ')"
-          if [ "$has_changesets" = "0" ]; then
-            pnpm run verify
-            pnpm run check:install
-          else
-            echo "Pending changesets detected; deferring full verification to version-packages:ci."
-          fi
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Update Rolling Release PR or Publish Release
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
           version-script: pnpm run version-packages:ci
-          publish-script: pnpm run release:publish-github
+          publish-script: pnpm run release:publish-github --verify
           pr-title: "chore(release): Version Packages"
           commit-message: "chore(release): version packages"
           create-github-releases: false
