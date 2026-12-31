@@ -11,7 +11,12 @@ import {
   buildOfflineReleaseAssets,
   classifyGithubReleaseState,
   extractChangelogSection,
+  isPublicationComplete,
   isPrereleaseVersion,
+  npmEnabled,
+  releaseCheckEnv,
+  resolveRemoteTagCommit,
+  verifyCommittedBundle,
 } from "../../tools/publish-github-release.js";
 import {
   decideFailedReleaseCiAction,
@@ -25,7 +30,7 @@ import {
   type ReleaseCheckEntry,
   type ReleasePullRequestInfo,
 } from "../../tools/release-window.js";
-import { cloneGitRepoTemplate, copyDirectoryRecursiveSync, createGitRepoTemplate } from "../helpers/git-template.js";
+import { cloneGitRepoTemplate, commitAll, copyDirectoryRecursiveSync, createGitRepoTemplate } from "../helpers/git-template.js";
 
 const tempDirs: string[] = [];
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -194,12 +199,118 @@ describe("publish-github-release helpers", () => {
     expect(extractChangelogSection(changelog, "0.9.9")).toBe("Release v0.9.9");
   });
 
-  it("classifies prerelease versions and draft/published/missing release states", () => {
+  it("requires explicit publication of the requested GitHub tag", () => {
     expect(isPrereleaseVersion("0.4.0")).toBe(false);
     expect(isPrereleaseVersion("0.4.0-rc.1")).toBe(true);
-    expect(classifyGithubReleaseState(null)).toBe("missing");
-    expect(classifyGithubReleaseState({ tagName: "v0.4.0", isDraft: true })).toBe("draft");
-    expect(classifyGithubReleaseState({ tagName: "v0.4.0", isDraft: false })).toBe("published");
+    const tag = "v6.0.17";
+    const view = { tagName: tag, isDraft: false, publishedAt: "2020-03-11T12:28:36Z" };
+    expect(classifyGithubReleaseState(null, tag)).toBe("missing");
+    expect(classifyGithubReleaseState({ tagName: tag, isDraft: true }, tag)).toBe("draft");
+    expect(classifyGithubReleaseState(view, tag)).toBe("published");
+    for (const invalid of [
+      {}, { tagName: tag }, { tagName: tag, isDraft: false },
+      { ...view, tagName: "v6.0.16" }, { ...view, isDraft: null }, { ...view, isDraft: "false" },
+      { ...view, publishedAt: null }, { ...view, publishedAt: "invalid" },
+      { ...view, publishedAt: "2020-02-31T12:28:36Z" }, { ...view, publishedAt: "9999-12-31T23:59:59Z" },
+    ]) {
+      expect(() => classifyGithubReleaseState(invalid, tag)).toThrow(/GitHub release/);
+    }
+  });
+
+  it("requires the verified tag and every configured destination to skip", () => {
+    const version = "6.0.17";
+    const full = { tagCommit: "a".repeat(40), releaseState: "published", npmEnabled: true, npmVersion: version } as const;
+    expect(npmEnabled({})).toBe(false);
+    expect(npmEnabled({ NPM_TOKEN: "fixture" })).toBe(true);
+    expect(npmEnabled({ OWLGATE_NPM_TRUSTED: "true" })).toBe(true);
+    expect(isPublicationComplete(full, version)).toBe(true);
+    expect(isPublicationComplete(null, version)).toBe(false);
+    expect(isPublicationComplete({ ...full, tagCommit: "" }, version)).toBe(false);
+    for (const releaseState of ["missing", "draft"] as const) {
+      expect(isPublicationComplete({ ...full, releaseState }, version)).toBe(false);
+    }
+    for (const npmVersion of [null, "", "6.0.16", "6.0.17\n6.0.16"]) {
+      expect(isPublicationComplete({ ...full, npmVersion }, version)).toBe(false);
+    }
+    expect(isPublicationComplete({ ...full, npmEnabled: false, npmVersion: null }, version)).toBe(true);
+  });
+
+  it("verifies a matching ancestor and rejects a different bundle or unrelated commit before execution", () => {
+    const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version;
+    const cli = "bin/owlgate.bundle.mjs";
+    const worker = "bin/owlgate-worker.bundle.mjs";
+    const repo = createGitRepoTemplate({ files: {
+      [cli]: readFileSync(join(REPO_ROOT, cli), "utf8"),
+      [worker]: readFileSync(join(REPO_ROOT, worker), "utf8"),
+      "README.md": "initial",
+    } });
+    tempDirs.push(repo.dir);
+    writeFileSync(join(repo.dir, "README.md"), "later");
+    commitAll(repo.dir, "docs only");
+    const verify = () => verifyCommittedBundle(repo.headSha!, version, repo.dir);
+    expect(verify).not.toThrow();
+    expect(() => verifyCommittedBundle(repo.headSha!, "0.0.0", repo.dir)).toThrow(/reported/);
+    writeFileSync(join(repo.dir, worker), "changed");
+    commitAll(repo.dir, "different worker");
+    expect(verify).toThrow(/bundles differ/);
+    writeFileSync(join(repo.dir, cli), "throw Error('must not execute');");
+    const changed = commitAll(repo.dir, "different CLI");
+    copyFileSync(join(REPO_ROOT, cli), join(repo.dir, cli));
+    commitAll(repo.dir, "restore CLI");
+    expect(() => verifyCommittedBundle(changed, version, repo.dir)).toThrow(/bundles differ/);
+    const unrelated = execFileSync("git", ["commit-tree", `${changed}^{tree}`, "-m", "unrelated history"],
+      { cwd: repo.dir, encoding: "utf8" }).trim();
+    expect(() => verifyCommittedBundle(unrelated, version, repo.dir)).toThrow(/ancestor/);
+  });
+
+  it("resolves only the exact remote tag in isolated Git fixtures, including annotated tags", () => {
+    const repo = createGitRepoTemplate({ files: { "README.md": "fixture" } });
+    const checkout = cloneGitRepoTemplate(repo);
+    tempDirs.push(repo.dir, checkout);
+    execFileSync("git", ["remote", "add", "origin", repo.dir], { cwd: checkout });
+    expect(resolveRemoteTagCommit("v1.0.0", checkout)).toBeNull();
+    execFileSync("git", ["tag", "-a", "v1.0.0", "-m", "fixture"], { cwd: repo.dir });
+    execFileSync("git", ["tag", "v1.0.1"], { cwd: repo.dir });
+    expect(resolveRemoteTagCommit("v1.0", checkout)).toBeNull();
+    expect(resolveRemoteTagCommit("v1.0.0", checkout)).toBe(repo.headSha);
+    expect(resolveRemoteTagCommit("v1.0.1", checkout)).toBe(repo.headSha);
+    expect(() => resolveRemoteTagCommit("v1.0.*", checkout)).toThrow();
+  });
+
+  it("keeps release credentials and action inputs out of verification", () => {
+    expect(releaseCheckEnv({
+      PATH: "/bin", CI: "true", GH_TOKEN: "fixture", NPM_TOKEN: "fixture", NODE_AUTH_TOKEN: "fixture",
+      "INPUT_GITHUB-TOKEN": "fixture", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture", CHANGESETS_OUTPUT: "fixture",
+    })).toEqual({ PATH: "/bin", CI: "true" });
+  });
+
+  it("stops at either failed check and reads the remote again before any release write", () => {
+    const repo = createGitRepoTemplate({ files: { "README.md": "no tags" } });
+    const root = cloneGitRepoTemplate(repo);
+    tempDirs.push(repo.dir, root);
+    execFileSync("git", ["remote", "add", "origin", repo.dir], { cwd: root });
+    copyFileSync(join(REPO_ROOT, "tools/publish-github-release.ts"), join(root, "publish.ts"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({
+      name: "fixture", version: "1.0.0", private: true, type: "module",
+      scripts: {
+        release: "node publish.ts", verify: "node --check source.cjs",
+        "check:install": "node --check installed.cjs && git remote rename origin previous",
+      },
+    }));
+    const run = () => {
+      const result = spawnSync("pnpm", ["run", "release", "--verify"], {
+        cwd: root, env: { ...releaseCheckEnv(process.env), GIT_ALLOW_PROTOCOL: "file" },
+        encoding: "utf8", shell: process.platform === "win32",
+      });
+      expect(result.status).not.toBe(0);
+      expect(execFileSync("git", ["tag", "--list"], { cwd: root, encoding: "utf8" })).toBe("");
+      return result.stdout + result.stderr;
+    };
+    expect(run()).toMatch(/Command failed: pnpm run verify/);
+    writeFileSync(join(root, "source.cjs"), "module.exports = 1;");
+    expect(run()).toMatch(/Command failed: pnpm run check:install/);
+    copyFileSync(join(root, "source.cjs"), join(root, "installed.cjs"));
+    expect(run()).toMatch(/Command failed: git ls-remote/);
   });
 });
 
@@ -587,7 +698,14 @@ describe("release workflow wiring", () => {
     for (const yml of [releaseYml, autoMergeYml]) expect(yml).toContain("github.ref == 'refs/heads/main'");
 
     expect(releaseYml).toContain("version-script: pnpm run version-packages:ci");
-    expect(releaseYml).toContain("publish-script: pnpm run release:publish-github");
+    const releaseSteps = YAML.parse(releaseYml).jobs.release.steps as Array<{
+      uses?: string; with?: Record<string, string>; run?: string; if?: string;
+    }>;
+    const action = releaseSteps.find((step) => step.uses?.startsWith("changesets/action@"));
+    expect(action?.if).toBeUndefined();
+    expect(action?.with?.["publish-script"]).toBe("pnpm run release:publish-github --verify");
+    expect(releaseSteps.filter((step) => step.run).map((step) => step.run)).toEqual(["pnpm install --frozen-lockfile"]);
+    expect(autoMergeYml).toMatch(/pnpm run verify\s+pnpm run check:install[\s\S]*run: pnpm run release:publish-github/);
     expect(releaseYml).toContain("github-token:");
     expect(releaseYml).toContain("create-github-releases: false");
     expect(releaseYml).not.toMatch(/^\s+version:/m);
