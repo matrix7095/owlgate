@@ -8525,7 +8525,8 @@ function localBranchExists(repoRoot, branch) {
   let ref = `refs/heads/${branch}`, { state } = lookupRef(repoRoot, ref);
   return state === "unknown" ? tryRunGit(repoRoot, ["show-ref", "--verify", "--quiet", ref]) !== null : state === "found";
 }
-var hasCommit = (repoRoot, sha) => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null, isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null, tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]), LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/", MAIN_NAMES = ["main", "master"], branchRefNames = (branch) => [LOCAL + branch, ORIGIN + branch], DEFAULT_BRANCH_REFS = [`${ORIGIN}HEAD`, ...[LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.map((name) => root + name))];
+var hasCommit = (repoRoot, sha) => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null;
+var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null, tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]), LOCAL = "refs/heads/", ORIGIN = "refs/remotes/origin/", MAIN_NAMES = ["main", "master"], branchRefNames = (branch) => [LOCAL + branch, ORIGIN + branch], DEFAULT_BRANCH_REFS = [`${ORIGIN}HEAD`, ...[LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.map((name) => root + name))];
 function detectDefaultBranch(refs) {
   let head = refs.get(`${ORIGIN}HEAD`);
   return head?.startsWith(ORIGIN) && head.length > ORIGIN.length ? head.slice(ORIGIN.length) : [LOCAL, ORIGIN].flatMap((root) => MAIN_NAMES.filter((name) => refs.has(root + name)))[0] ?? null;
@@ -9014,7 +9015,7 @@ function decodeOwnerQuestion(p, result) {
 function decodeRoundOutcome(raw) {
   let p = parseStored(raw);
   if (!p) return null;
-  let { verdict, attention, project_source: source } = p, result = nonEmptyString(p.result), effective = nonEmptyString(p.effective_result), confirmPending = waitsForConfirmation(p, effective), effectiveResult = confirmPending ? "CONFIRM" : effective ?? result, maxRounds = p.plan_max_rounds, attempts = p.attempts;
+  let { verdict, attention, project_source: source } = p, result = nonEmptyString(p.result), effective = nonEmptyString(p.effective_result), confirmPending = waitsForConfirmation(p, effective), effectiveResult = confirmPending ? "CONFIRM" : effective ?? result, maxRounds = p.plan_max_rounds, attempts = p.attempts, requested = p.requested_effort;
   return {
     verdict: verdict === "PASS" || verdict === "BLOCK" ? verdict : null,
     verdictText: nonEmptyString(verdict),
@@ -9055,6 +9056,7 @@ function decodeRoundOutcome(raw) {
     rulings: (objects(p.rulings) ?? []).map(decodeRuling),
     reviewCaseId: nonEmptyString(p.review_case_id ?? p.reviewCaseId),
     reviewScope: object(p.review_scope),
+    ...requested === null || typeof requested == "string" && requested.trim() ? { requestedEffort: requested } : {},
     planEvidence: object(p.plan_evidence),
     timingMs: p.timing_ms,
     attempts: typeof attempts == "number" && Number.isSafeInteger(attempts) ? attempts : null,
@@ -9181,7 +9183,7 @@ function canInitiateGate(env, opts) {
   } : { allowed: !0 };
 }
 function isWithinSessionRotationBounds(inp) {
-  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel || inp.selectedEffort != null && inp.prevEffort !== inp.selectedEffort ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
 }
 
 // src/adapters/sqlite/tables.ts
@@ -9353,7 +9355,10 @@ var isCompleteOwner = (o) => Number.isSafeInteger(o?.pid) && o.pid > 0 && Number
       if (this.read(key) !== value) return null;
       let interrupted = this.sql.run("UPDATE cases SET status='error', updated_at=? WHERE case_id=? AND round=? AND status='running' AND updated_at=?", now, caseId, round, updatedAt) > 0;
       if (this.sql.run("DELETE FROM settings WHERE key = ?", key), !interrupted) return null;
-      isResumable(previous, owner) && writeCase(this.sql, { ...previous, updatedAt: now }), this.sql.run("UPDATE rounds SET ended_at=?, reason=reason || ? WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL", now, INTERRUPTED_SUFFIX, caseId, round);
+      isResumable(previous, owner) && writeCase(this.sql, { ...previous, updatedAt: now }), this.sql.run(`UPDATE rounds SET ended_at=?, reason=reason || ?
+        WHERE case_id=? AND round=? AND ended_at IS NULL AND (result IS NULL OR
+          (round > 1 AND CASE WHEN json_valid(result) THEN json_type(result,'$.requested_effort') IN ('text','null')
+            AND json_remove(result,'$.requested_effort')='{}' END))`, now, INTERRUPTED_SUFFIX, caseId, round);
       let row = this.sql.get("SELECT orca_dispatch_id, terminal_handle FROM rounds WHERE case_id=? AND round=?", caseId, round);
       return { caseId, round, orcaDispatchId: row?.orca_dispatch_id ?? null, terminalHandle: row?.terminal_handle ?? null };
     });
@@ -9388,6 +9393,23 @@ var isCompleteOwner = (o) => Number.isSafeInteger(o?.pid) && o.pid > 0 && Number
 };
 
 // src/adapters/sqlite/case-queries.ts
+function historyFilter(scope2) {
+  return !scope2 || typeof scope2 == "string" ? { where: scope2 ? "c.repo = ?" : "1", params: scope2 ? [scope2] : [], project: null } : {
+    where: "c.repo IN (?, ?) AND (c.repo = ? OR (c.role = 'reviewer' AND c.kind = 'review'))",
+    params: [scope2.repo, scope2.localRepo, scope2.repo],
+    project: scope2
+  };
+}
+function* historyRows(sql, project, ordered, ...params) {
+  let query2 = project ? `SELECT item.*, (SELECT result FROM rounds WHERE case_id = item.case_id AND round = item.source_round) AS result FROM (${ordered}) item` : ordered;
+  for (let row of sql.db.prepare(query2).iterate(...params)) {
+    if (project) {
+      let source = decodeRoundOutcome(row.result)?.projectSource ?? null;
+      if (!project.includes(String(row.repo), String(row.worktree_path), source)) continue;
+    }
+    yield row;
+  }
+}
 var listCases = (sql, f) => selectRecent(sql, "cases", CASES, [
   ["role = ?", f.role],
   ["kind = ?", f.kind],
@@ -9401,26 +9423,46 @@ function withHistory(sql, cases) {
   return cases.map((c) => ({ c, rounds: rounds.get(c.caseId) ?? [], findings: findings.get(c.caseId) ?? [] }));
 }
 var readStatusWindow = (sql, repo, limit, annotate) => sql.transaction(() => {
-  let rows = sql.db.prepare(`SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(...repo ? [repo] : [], limit === "all" ? -1 : limit + 1), shown = limit === "all" ? rows : rows.slice(0, limit);
-  return { entries: withHistory(sql, shown.map((row) => annotate(CASES.read(row)))), hasMore: shown.length < rows.length };
+  let { where, params, project } = historyFilter(repo), rows = historyRows(
+    sql,
+    project,
+    `SELECT c.*, c.round AS source_round FROM cases c WHERE ${where} ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?`,
+    ...params,
+    project || limit === "all" ? -1 : limit + 1
+  ), shown = [], hasMore = !1;
+  for (let row of rows) {
+    if (shown.length === limit) {
+      hasMore = !0;
+      break;
+    }
+    shown.push(annotate(CASES.read(row)));
+  }
+  return { entries: withHistory(sql, shown), hasMore };
 }, "BEGIN"), readReviewerCasesHistory = (sql, filter) => sql.transaction(() => withHistory(sql, selectRecent(sql, "cases", CASES, [["role = ?", "reviewer"], ["kind = ?", "review"], ["repo = ?", filter.repo]], { column: "updated_at", since: filter.sinceIso }, filter.limit)), "BEGIN");
 function findByCommit(sql, ref, repo) {
   if (!/^[a-f0-9]{4,64}$/i.test(ref)) return null;
-  let lo = ref.toLowerCase(), hi = `${lo}\uFFFF`, scope2 = repo ? " AND c.repo = ?" : "", params = repo ? [lo, hi, repo] : [lo, hi], matches = sql.all(`
-    WITH candidates AS (
-      SELECT c.case_id, c.role, r.round, r.head_sha AS sha, r.started_at AS ts
-      FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE lower(r.head_sha) >= ? AND lower(r.head_sha) < ?${scope2}
+  let lo = ref.toLowerCase(), hi = `${lo}\uFFFF`, { where, params, project } = historyFilter(repo), matches = historyRows(
+    sql,
+    project,
+    `
+    WITH candidates AS MATERIALIZED (
+      SELECT c.case_id, c.role, c.kind, c.repo, c.worktree_path, r.round, r.head_sha AS sha, r.started_at AS ts, r.round AS source_round
+      FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE lower(r.head_sha) >= ? AND lower(r.head_sha) < ?
       UNION ALL
-      SELECT c.case_id, c.role, NULL, c.last_reviewed_sha, c.updated_at
-      FROM cases c WHERE lower(c.last_reviewed_sha) >= ? AND lower(c.last_reviewed_sha) < ?${scope2}
-    ), ranked AS (
-      SELECT *, ROW_NUMBER() OVER (
-        PARTITION BY lower(sha) ORDER BY (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC
-      ) AS priority FROM candidates
-    ) SELECT case_id, round FROM ranked WHERE priority = 1 LIMIT 2`, ...params, ...params);
-  if (matches.length > 1) return "ambiguous";
-  let [row] = matches;
-  return row ? { caseId: String(row.case_id), round: row.round } : null;
+      SELECT c.case_id, c.role, c.kind, c.repo, c.worktree_path, NULL, c.last_reviewed_sha, c.updated_at, c.round
+      FROM cases c WHERE lower(c.last_reviewed_sha) >= ? AND lower(c.last_reviewed_sha) < ?
+    ) SELECT * FROM candidates c WHERE ${where}
+    ORDER BY lower(sha), (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC`,
+    lo,
+    hi,
+    lo,
+    hi,
+    ...params
+  ), best;
+  for (let row of matches)
+    if (!best) best = row;
+    else if (String(best.sha).toLowerCase() !== String(row.sha).toLowerCase()) return "ambiguous";
+  return best ? { caseId: String(best.case_id), round: best.round } : null;
 }
 function runningSlots(sql, freshCutoffIso, excludeCaseId, worktree) {
   let now = Date.now(), path = worktree && normalizeWorktreePath(worktree.worktreePath), rows = sql.all(`
@@ -13455,7 +13497,17 @@ function describeRule(rule, ruleIndex) {
 function shouldReuseSession(policy, reviewState, selected) {
   if (!reviewState) return !1;
   let cfg = resolveReviewConfig(policy);
-  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
+  return isWithinSessionRotationBounds({
+    ...reviewState,
+    prevAgent: reviewState.agent ?? null,
+    prevModel: reviewState.model ?? null,
+    prevEffort: reviewState.effort ?? null,
+    selectedAgent: selected?.agent ?? null,
+    selectedModel: selected?.model ?? null,
+    selectedEffort: selected?.effort ?? null,
+    rotateAfterRounds: cfg.rotate_after_rounds,
+    rotateAfterTokens: cfg.rotate_after_tokens
+  });
 }
 var humanWithRisk = (ruleIndex, baseReason, matches) => {
   let detail = matches.length > 0 ? formatRiskMatchesInline(matches) : "";
@@ -13876,7 +13928,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v6.0.17", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v6.0.18", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/updates/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13938,6 +13990,8 @@ var LATEST_RELEASE_TTL_MS = 360 * 6e4, isNewer = (version) => !!(version && comp
   latest = null;
   checkedAtMs = null;
   breakers = /* @__PURE__ */ new Map();
+  /** Managed installs whose target version the host has yet to confirm. */
+  unconfirmed = /* @__PURE__ */ new Set();
   deferred = /* @__PURE__ */ new Set();
   installing = /* @__PURE__ */ new Set();
   /** Whether the owner lets the plugin update the CLI of the hosts. */
@@ -13945,7 +13999,7 @@ var LATEST_RELEASE_TTL_MS = 360 * 6e4, isNewer = (version) => !!(version && comp
     return this.isOn && !this.isEnvDisabled;
   }
   async setEnabled(isOn) {
-    this.wasSet = !0, this.isOn = isOn, isOn ? this.breakers.clear() : this.deferred.clear(), await this.storage.set(STORAGE.cliAutoUpdate, isOn).catch(() => {
+    this.wasSet = !0, this.isOn = isOn, isOn ? (this.breakers.clear(), this.unconfirmed.clear()) : this.deferred.clear(), await this.storage.set(STORAGE.cliAutoUpdate, isOn).catch(() => {
     });
   }
   get latestVersion() {
@@ -13977,19 +14031,27 @@ var LATEST_RELEASE_TTL_MS = 360 * 6e4, isNewer = (version) => !!(version && comp
     this.breakers.set(hostId, recordCliAutoUpdateFailure(this.breakers.get(hostId), PLUGIN_VERSION, this.now(), detail, options));
   }
   succeed(hostId) {
-    this.breakers.delete(hostId);
+    this.breakers.delete(hostId), this.unconfirmed.delete(hostId);
+  }
+  installed(hostId, isPreserved) {
+    this.setInstalling(hostId, !1), this.succeed(hostId), isPreserved ? this.fail(hostId, "SHIM-PRESERVED", { unmanaged: !0 }) : this.unconfirmed.add(hostId);
+  }
+  /** A live reply can report the CLI version even when hostError describes an incompatible status format. */
+  observePairedStatus({ hostId, cliVersion, cliMissing, dataStale }) {
+    !this.unconfirmed.has(hostId) || dataStale || cliMissing || !cliVersion || (isCliOutdated(cliVersion) ? this.breakers.has(hostId) || this.fail(hostId, `unmanaged CLI shadowed (v${cliVersion})`, { unmanaged: !0 }) : this.succeed(hostId));
   }
   decide(hostId, { cliMissing, cliVersion, pipelines }, reachable) {
+    let breaker = this.breakers.get(hostId), awaitingVersion = !breaker && this.unconfirmed.has(hostId);
     return evaluateCliAutoUpdate({
       enabled: this.isOn,
       envDisabled: this.isEnvDisabled,
       reachable,
-      inFlight: this.isInstalling(hostId),
+      inFlight: this.isInstalling(hostId) || awaitingVersion,
       cliMissing,
       cliVersion,
       pluginVersion: PLUGIN_VERSION,
       hasRunningPipeline: pipelines.some(({ state }) => state === "running"),
-      breaker: this.breakers.get(hostId),
+      breaker,
       nowMs: this.now()
     });
   }
@@ -14025,6 +14087,10 @@ var OWNER_POLICY_MS = 15e3, SnapshotBoard = class {
   }
   notify(snap) {
     if (snap.hostId === this.parts.session.activeHost) for (let listener of this.listeners) listener(snap);
+  }
+  /** Only the reader knows which live response is still current. */
+  commitPairedStatus(raw) {
+    return this.parts.updates.observePairedStatus(raw), this.commit(raw);
   }
   /** Remembers a snapshot as the newest one of its host. */
   commit(raw) {
@@ -15378,11 +15444,11 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var isReviewEntry = ({ c }) => c.role === "reviewer" && c.kind === "review";
 function computeReviewerQualitySummary(entries, maxHotspotFiles = 5) {
-  let reviews = entries.filter(isReviewEntry).map((e) => ({ ...e, rounds: readRounds(e.rounds), findings: uniqueFindings(e.findings) })), judged = reviews.map(({ c, rounds }) => ({ c, verdicts: rounds.filter((r) => r.verdict) })).filter(({ verdicts }) => verdicts.length > 0), counted = reviews.flatMap((e) => e.findings.filter((f) => f.status !== "overruled")), medianMs = median(reviews.flatMap(({ rounds }) => rounds.flatMap((r) => r.durationMs ?? []))), isFirstPass = ({ c, verdicts: [first, second] }) => c.status === "pass" && !second && first?.round === 1 && first.verdict === "PASS";
+  let reviews = entries.filter(isReviewEntry).map(({ rounds, findings }) => ({ rounds: readRounds(rounds), findings: uniqueFindings(findings) })), judged = reviews.map(({ rounds }) => rounds.filter((r) => r.verdict)).filter((verdicts) => verdicts.length > 0), firstPassCount = judged.filter(([first, second]) => !second && first?.round === 1 && first.verdict === "PASS").length, counted = reviews.flatMap((e) => e.findings.filter((f) => f.status !== "overruled")), medianMs = median(reviews.flatMap(({ rounds }) => rounds.flatMap((r) => r.durationMs ?? [])));
   return {
     reviewedCases: judged.length,
-    firstPassCount: judged.filter(isFirstPass).length,
-    averageRounds: judged.length > 0 ? Math.round(judged.reduce((n, { verdicts }) => n + verdicts.length, 0) / judged.length * 10) / 10 : null,
+    firstPassCount,
+    averageRounds: judged.length > 0 ? Math.round(judged.reduce((n, verdicts) => n + verdicts.length, 0) / judged.length * 10) / 10 : null,
     medianRoundDurationMs: medianMs === null ? null : Math.round(medianMs),
     multiRoundBlockers: counted.filter((f) => f.severity === "blocker" && f.lastRound > f.firstRound).length,
     hotspotFiles: findHotspots(counted).slice(0, Math.max(1, maxHotspotFiles)),
@@ -16085,7 +16151,7 @@ function reportLayer(target, hash2, layer) {
   let merged = loadMerged(target);
   return merged.ok ? { ok: !0, path: target.path, hash: hash2, layer, policy: merged.policy, warnings: merged.warnings } : fail("POLICY_CONFIG_ERROR", merged.error);
 }
-function commitLayer(target, { overlay, yaml }) {
+function writeLayer(target, { yaml }) {
   let { path, repoRoot } = target, isRepo = target.input.scope === "repo", trial = isRepo ? loadMerged(target, yaml) : null;
   if (trial && !trial.ok) return fail(trial.issues.some((i) => i.keyword === "gate_relaxation") ? "GATE_RELAXATION_FORBIDDEN" : "POLICY_CONFIG_ERROR", trial.error);
   try {
@@ -16093,7 +16159,7 @@ function commitLayer(target, { overlay, yaml }) {
   } catch (err) {
     return fail("IO_ERROR", `Failed to write ${path}: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return reportLayer(target, sha256Of(yaml), overlay);
+  return { ok: !0, hash: sha256Of(yaml) };
 }
 function withLocks(targets, run2) {
   let repo = targets.find((t) => t.repoRoot), locked = withPolicyFileLocks(targets.map((t) => t.path), repo ? (path) => {
@@ -16109,7 +16175,9 @@ function editLayer(input, edit) {
     let fields = structuredClone(loaded.fields), early = edit(fields, target, loaded);
     if (early) return early;
     let prepared = prepareLayer(target, fields);
-    return prepared.ok ? commitLayer(target, prepared) : prepared;
+    if (!prepared.ok) return prepared;
+    let written = writeLayer(target, prepared);
+    return written.ok ? reportLayer(target, written.hash, prepared.overlay) : written;
   }) : target;
 }
 function applyPolicyPatch(input) {
@@ -16117,6 +16185,14 @@ function applyPolicyPatch(input) {
   return checked.ok ? editLayer(input, (fields) => (patchLayer(fields, input.patch), null)) : fail("INVALID_POLICY_VALUE", `Invalid policy patch: ${formatIssues(checked.issues)}`);
 }
 var unsetPolicyKeys = (input) => editLayer(input, (fields, target, loaded) => input.keys.filter((key) => deleteNested(fields, key)).length > 0 ? null : reportLayer(target, loaded.hash ?? "", loaded.fields));
+function promotionFailure(cause, paths, progress) {
+  let status = {
+    none: "Neither policy file was written.",
+    global: "Promotion partially completed. Only the global policy was written. Other repositories may already inherit the new defaults.",
+    both: "Both policy files were written, but the resulting policy could not be read."
+  }[progress.written], inspect = "After fixing the cause, run owlgate config show --json and owlgate config show --scope global --json in the original repository. Confirm both paths, values and sources.", retry = progress.written === "both" ? "" : " If still needed, retry with fresh --expect-global-hash, --expect-repo-hash and --expect-repo-path.";
+  return { ...cause, error: `${status} ${cause.error} ${inspect}${retry}`, details: { ...paths, ...progress } };
+}
 function promotePolicyKeys(input) {
   let { repoRoot, keys, expectRepoHash, expectGlobalHash, expectRepoPath, ...host } = input, repo = resolveTarget({ ...host, repoRoot, scope: "repo", ...expectRepoHash !== void 0 ? { expectHash: expectRepoHash } : {}, ...expectRepoPath !== void 0 ? { expectPath: expectRepoPath } : {} });
   if (!repo.ok) return repo;
@@ -16133,19 +16209,22 @@ function promotePolicyKeys(input) {
     if (!nextGlobal.ok) return nextGlobal;
     let nextRepo = prepareLayer(repo, next.repo);
     if (!nextRepo.ok) return nextRepo;
-    let inGlobal = commitLayer(global, nextGlobal);
-    if (!inGlobal.ok) return inGlobal;
-    let inRepo = commitLayer(repo, nextRepo);
+    let paths = { globalPath: global.path, repoPath: repo.path }, globalWrite = writeLayer(global, nextGlobal);
+    if (!globalWrite.ok) return promotionFailure(globalWrite, paths, { failedStage: "global_write", written: "none" });
+    let globalHash = globalWrite.hash, inGlobal = reportLayer(global, globalHash, nextGlobal.overlay);
+    if (!inGlobal.ok) return promotionFailure(inGlobal, paths, { failedStage: "global_readback", written: "global", globalHash });
+    let repoWrite = writeLayer(repo, nextRepo);
+    if (!repoWrite.ok) return promotionFailure(repoWrite, paths, { failedStage: "repo_write", written: "global", globalHash });
+    let repoHash = repoWrite.hash, inRepo = reportLayer(repo, repoHash, nextRepo.overlay);
     return inRepo.ok ? {
       ok: !0,
       promotedKeys: next.promoted,
-      globalPath: inGlobal.path,
-      repoPath: inRepo.path,
-      globalHash: inGlobal.hash,
-      repoHash: inRepo.hash,
+      ...paths,
+      globalHash,
+      repoHash,
       policy: inRepo.policy,
       warnings: [...inRepo.warnings, `Promoted ${next.promoted.join(", ")} to global policy ${inGlobal.path}: merged result for this repo is unchanged, and defaults for other repos on this host are updated.`]
-    } : inRepo;
+    } : promotionFailure(inRepo, paths, { failedStage: "repo_readback", written: "both", globalHash, repoHash });
   }) : global;
 }
 
@@ -17940,7 +18019,7 @@ var POLICY_TTL_MS = 6e5, isSameRepo = (a, b) => normRepoPathKey(a ?? "") === nor
         isPolicyWriting(hostId, repo) || policies.put(hostId, repo, policy);
       },
       ...request3.previewId !== void 0 && request3.repoRoot ? { onPreview: (preview) => this.preview(task, request3.previewId, preview) } : {}
-    }), isNow = isNewest() && !this.isOver(task), { shown, isFailed, isReachable } = this.judge(task, raw, isNow), snap = isNow ? board.commit(shown) : board.describe(shown);
+    }), isNow = isNewest() && !this.isOver(task), { shown, isFailed, isReachable } = this.judge(task, raw, isNow), snap = isNow ? board.commitPairedStatus(shown) : board.describe(shown);
     if (log.add({
       level: snap.hostError || snap.cliMissing ? "warn" : "info",
       event: "v1.snapshot",
@@ -18172,29 +18251,36 @@ var REPLY_MS = 85e3, MAX_HOSTS_AT_START = 8, CliUpdater = class {
   parts;
   running = /* @__PURE__ */ new Map();
   install(hostId, options = {}) {
-    return this.parts.updates.succeed(hostId), this.parts.updates.setDeferred(hostId, !1), this.runOnce(hostId, options, !1);
+    return this.runOnce(hostId, options, !1);
   }
   runOnce(hostId, options, isAuto) {
     let { updates, board } = this.parts, running2 = this.running.get(hostId);
     if (running2) return running2;
-    updates.setDeferred(hostId, !1), updates.setInstalling(hostId, !0), isAuto && board.repost(hostId);
+    isAuto || updates.succeed(hostId), updates.setDeferred(hostId, !1), updates.setInstalling(hostId, !0), isAuto && board.repost(hostId);
     let task = this.run(hostId, options, isAuto).finally(() => {
-      this.running.delete(hostId), updates.setInstalling(hostId, !1), isAuto && board.repost(hostId);
+      this.running.delete(hostId), updates.isInstalling(hostId) && (updates.setInstalling(hostId, !1), isAuto && board.repost(hostId));
     });
     return this.running.set(hostId, task), task;
   }
   async run(hostId, { repoRoot, locale }, isAuto) {
-    let { session, updates, clients, reader, board, log, now } = this.parts, startedAt = now(), res = await (await clients.for(hostId, locale)).installCli(), durationMs = now() - startedAt;
+    let { updates, clients, reader, board, log, now } = this.parts, startedAt = now(), res = await (await clients.for(hostId, locale)).installCli(), durationMs = now() - startedAt;
     if (log.add({ level: res.ok ? "info" : "error", event: isAuto ? "cli.autoUpdate" : "v1.installCli", hostId, durationMs, detail: `v${PLUGIN_VERSION}: ${res.ok ? res.message : res.error}` }), !res.ok)
       return isAuto && updates.fail(hostId, res.error), res;
     let { ok, message, isPreserved } = res, read = () => reader.read({ hostId, repoRoot, force: !0, skipUpdate: !0 });
-    if (!isAuto && durationMs >= REPLY_MS)
+    if (isAuto) {
+      updates.installed(hostId, isPreserved), await read().catch((err) => {
+        log.add({ level: "warn", event: "cli.autoUpdate", hostId, detail: err instanceof Error ? err.message : String(err) });
+      });
+      let snapshot2 = board.repost(hostId);
+      return snapshot2 ? { ok, message, snapshot: snapshot2 } : { ok, message };
+    }
+    if (durationMs >= REPLY_MS)
       return read().then((snap2) => board.post(snap2)).catch(() => {
       }), { ok, message };
     let snap = await read();
-    isAuto && (isPreserved || isCliOutdated(snap.cliVersion)) ? updates.fail(hostId, isPreserved ? "SHIM-PRESERVED" : `unmanaged CLI shadowed (v${snap.cliVersion})`, { unmanaged: !0 }) : updates.succeed(hostId), updates.setInstalling(hostId, !1);
+    updates.setInstalling(hostId, !1);
     let snapshot = snap.dataStale ? board.describe(snap) : board.commit(snap);
-    return (!isAuto || session.activeHost === hostId) && board.post(snapshot), { ok, message, snapshot };
+    return board.post(snapshot), { ok, message, snapshot };
   }
   /** Decides from a new state of a paired host whether its CLI has to be updated now. */
   consider(snap, isReachable) {
@@ -22485,10 +22571,13 @@ function isPureAdditiveDiff3Resolution(diff3Text, resolvedText) {
 // src/usecases/evidence/lineage.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var isRenamedWorktreeLineage = (repoRoot, c, headSha) => !!(headSha && c.branch && c.branch !== "HEAD" && c.lastReviewedSha && !localBranchExists(repoRoot, c.branch) && isCommitAncestor(repoRoot, c.lastReviewedSha, headSha)), saysSomething = (c) => c.status !== "error" || !!c.lastReviewedSha;
+function latestReviewAt(store, repo, where) {
+  return store.listCases({ role: "reviewer", kind: "review", repo, ...where, limit: 10 }).find(saysSomething) ?? null;
+}
 function findEffectiveLatestReviewCase(store, repoRoot, q) {
-  let latest = (where) => store.listCases({ role: "reviewer", kind: "review", repo: q.repo, ...where, limit: 10 }).find(saysSomething), own = latest({ branch: q.branch });
-  if (own || !q.worktreePath) return own ?? null;
-  let here = latest({ worktreePath: q.worktreePath });
+  let own = latestReviewAt(store, q.repo, { branch: q.branch });
+  if (own || !q.worktreePath) return own;
+  let here = latestReviewAt(store, q.repo, { worktreePath: q.worktreePath });
   return here && isRenamedWorktreeLineage(repoRoot, here, q.headSha) ? here : null;
 }
 
