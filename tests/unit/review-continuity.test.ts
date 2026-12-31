@@ -119,6 +119,35 @@ it.each(["BLOCK", "PASS", "INVALID_CONCLUSION", "WORKTREE_TAMPERED"])("resumes t
   }
 });
 
+it.each(["first review", "re-review"])("keeps a returning clone's BLOCK during the other clone's %s", async kind => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  const answer = { verdict: "BLOCK", findings: [finding("F2")] };
+  b.commit("second");
+  const prior = kind === "re-review" ? await b.review(answer) : null;
+  if (prior) {
+    expect(prior).toMatchObject({ result: "BLOCK", round: 1 });
+    b.commit("still broken in B");
+  }
+  a.commit("still broken in A");
+  let next: Awaited<ReturnType<typeof a.review>> | undefined, running: string | undefined;
+  p.state.during = async () => {
+    p.state.during = null;
+    next = await a.review({ verdict: "BLOCK", findings: [finding("F1")] });
+    running = p.store(s => s.findLatestCase({ kind: "review", worktreePath: b.cwd, status: "running" })?.caseId);
+  };
+  const other = await b.review(answer);
+  expect(running).toBe(other.caseId);
+  expect(other.caseId).not.toBe(caseId);
+  expect(other).toMatchObject(prior ? { result: "MAX_ROUNDS_REACHED", caseId: prior.caseId } : { result: "BLOCK", round: 1 });
+  expect(p.store(s => s.listFindings(other.caseId).map(f => f.findingId))).toEqual(["F2"]);
+  expect(next).toMatchObject({
+    result: "MAX_ROUNDS_REACHED", caseId, dispatched: 1,
+    error: { details: { round: 2, scope: { kind: "re_review", priorSha: sha } } },
+  });
+  expect(p.specs.at(-1)).toContain("Defect F1");
+  expect(p.specs.at(-1)).not.toContain("Defect F2");
+});
+
 it.each(["rebase", "interruption", "failed dispatch"])("keeps a returning clone's proven history after %s", async kind => {
   const { p, a, b } = await blockedClone();
   a.commit("follow-up");

@@ -105,7 +105,7 @@ export function isUnavailableBlock(repoRoot: string, c: CaseRecord): boolean {
 
 /** A review in an independent clone must not reset this worktree's outstanding BLOCK or interrupted re-review. */
 function availableReview({ repoRoot, repo, branch, worktreePath, ledger }: Desk, candidate: CaseRecord, observed: CaseRecord | null) {
-  if (candidate.status !== "pass" && !canCarryBlock(candidate)) return candidate;
+  if (candidate.status !== "pass" && candidate.status !== "running" && !canCarryBlock(candidate)) return candidate;
   const here = candidate.worktreePath === worktreePath ? null : observed;
   const local = here?.status === "error" && !here.lastReviewedSha ? latestReviewAt(ledger.open(), repo, { branch, worktreePath }) : here;
   const fallback = local && canCarryBlock(local) ? local : null;
@@ -113,9 +113,9 @@ function availableReview({ repoRoot, repo, branch, worktreePath, ledger }: Desk,
     if (!isUnavailableBlock(repoRoot, candidate)) return candidate;
   } else {
     if (!fallback) return candidate;
-    // A first round interrupted before its verdict has a head only on the round.
+    // An interrupted first round records its head on the round. A running first round has no verdict to supersede a local BLOCK.
     const sha = candidate.lastReviewedSha ?? ledger.open().getRound(candidate.caseId, candidate.round)?.headSha;
-    if (!sha || hasLocalCommit(repoRoot, sha)) return candidate;
+    if (sha ? hasLocalCommit(repoRoot, sha) : candidate.status !== "running") return candidate;
   }
   return fallback && !isUnavailableBlock(repoRoot, fallback) ? fallback : null;
 }
