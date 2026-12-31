@@ -90,34 +90,27 @@ function readEarlierReview(desk: Desk, { isSyncOnly }: ReviewRequest, headSha: s
   const store = desk.canDispatch && !isSyncOnly ? ledger.openForWork() : ledger.open();
   const observed = store.findLatestCase({ repo, branch, worktreePath, kind: "review" });
   const candidate = findEffectiveLatestReviewCase(store, repoRoot, { repo, branch, worktreePath, headSha });
-  const latest = isSyncOnly || !candidate ? candidate : availableReview(desk, candidate, observed);
+  const latest = isSyncOnly || !candidate ? candidate : availableReview(desk, candidate, observed, headSha);
   return { scope, observed, latest, isCurrent: latest !== null && judgedUnderScope(desk, store.getRound(latest.caseId, latest.round), scope) };
 }
 type EarlierReview = ReturnType<typeof readEarlierReview>;
 
-const canCarryBlock = ({ status }: CaseRecord) => status === "block" || status === "tampered" || status === "human";
-
 /** An interrupted re-review or a round limit can leave the blocked commit on a held case. */
-export function isUnavailableBlock(repoRoot: string, c: CaseRecord): boolean {
-  if (!c.lastReviewedSha) return c.status === "block";
-  return canCarryBlock(c) && !hasLocalCommit(repoRoot, c.lastReviewedSha);
+function localBlock(repoRoot: string, c: CaseRecord): CaseRecord | null {
+  if (!c.lastReviewedSha) return c.status === "block" ? null : c;
+  return hasLocalCommit(repoRoot, c.lastReviewedSha) ? c : null;
 }
 
-/** A review in an independent clone must not reset this worktree's outstanding BLOCK or interrupted re-review. */
-function availableReview({ repoRoot, repo, branch, worktreePath, ledger }: Desk, candidate: CaseRecord, observed: CaseRecord | null) {
-  if (candidate.status !== "pass" && candidate.status !== "running" && !canCarryBlock(candidate)) return candidate;
-  const here = candidate.worktreePath === worktreePath ? null : observed;
-  const local = here?.status === "error" && !here.lastReviewedSha ? latestReviewAt(ledger.open(), repo, { branch, worktreePath }) : here;
-  const fallback = local && canCarryBlock(local) ? local : null;
-  if (candidate.status === "block") {
-    if (!isUnavailableBlock(repoRoot, candidate)) return candidate;
-  } else {
-    if (!fallback) return candidate;
-    // An interrupted first round records its head on the round. A running first round has no verdict to supersede a local BLOCK.
-    const sha = candidate.lastReviewedSha ?? ledger.open().getRound(candidate.caseId, candidate.round)?.headSha;
-    if (sha ? hasLocalCommit(repoRoot, sha) : candidate.status !== "running") return candidate;
-  }
-  return fallback && !isUnavailableBlock(repoRoot, fallback) ? fallback : null;
+/** A fetch makes a commit readable. Only a commit in this history can bring a BLOCK from another checkout or replace one here. */
+function availableReview({ repoRoot, repo, branch, worktreePath, ledger }: Desk, candidate: CaseRecord, observed: CaseRecord | null, headSha: string) {
+  if (candidate.worktreePath === worktreePath) return candidate.status === "block" ? localBlock(repoRoot, candidate) : candidate;
+  const local = observed?.status === "error" && !observed.lastReviewedSha ? latestReviewAt(ledger.open(), repo, { branch, worktreePath }) : observed;
+  const pending = local?.status === "block" || local?.status === "tampered" || local?.status === "human" ? local : null;
+  if (candidate.status !== "block" && !pending) return candidate;
+  // An interrupted first round records its head on the round. A BLOCK must have a reviewed commit.
+  const sha = candidate.lastReviewedSha ?? (candidate.status === "block" ? null : ledger.open().getRound(candidate.caseId, candidate.round)?.headSha);
+  if (candidate.status !== "skipped" && sha && hasLocalCommit(repoRoot, sha) && isCommitAncestor(repoRoot, sha, headSha)) return candidate;
+  return pending && localBlock(repoRoot, pending);
 }
 
 /** The blocked case that this review continues. When the branch took in its base meanwhile, the comparison goes on from the new base. */

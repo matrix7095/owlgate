@@ -1,4 +1,4 @@
-import { isCommitAncestor } from "../../adapters/git/index.js";
+import { hasLocalCommit } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { resolveFindingPathForDiff, type OverruledFindingContext } from "../../kernel/review-convergence.js";
 import { normalizeRepoPath } from "../../kernel/utils.js";
@@ -7,7 +7,8 @@ import type { Desk } from "../desk.js";
 import { findNamedPlan, planStillHolds } from "../evidence/plan-approval.js";
 import { isRenamedWorktreeLineage } from "../evidence/lineage.js";
 import { judgedUnderScope } from "../evidence/project-scope.js";
-import { isUnavailableBlock, type ReviewBasis } from "./basis.js";
+import type { ReviewBasis } from "./basis.js";
+import { followsChange } from "./continuity.js";
 import type { ReviewClaim } from "./queue.js";
 
 /** What earlier rounds and plans tell the reviewer. */
@@ -54,7 +55,7 @@ function collectOverruled(desk: Desk, basis: ReviewBasis, own: readonly Overrule
   const isAboutChange = (f: FindingRecord) => { const path = findingPath(repoRoot, f.file); return path === null || changed.has(path); };
   const others = [...here, ...renamed].filter(c => c.caseId !== rework?.caseId).flatMap(c => {
     const findings = store.listFindings(c.caseId, "overruled").filter(isAboutChange);
-    return findings.length && isComparable(desk, basis, c) && !isUnavailableBlock(repoRoot, c) ? findings.map(toOverruled) : [];
+    return findings.length && isComparable(desk, basis, c) ? findings.map(toOverruled) : [];
   });
   for (const finding of [...own, ...others]) {
     const key = `${findingPath(repoRoot, finding.file) ?? ""}::${finding.claim.trim().toLowerCase()}`;
@@ -63,9 +64,11 @@ function collectOverruled(desk: Desk, basis: ReviewBasis, own: readonly Overrule
   return [...found.values()].slice(0, MAX_OVERRULED);
 }
 
-function isComparable(desk: Desk, { baseSha, hasExplicitBase, scope }: ReviewBasis, c: CaseRecord): boolean {
-  const isSameLine = c.baseSha === baseSha || (!hasExplicitBase && c.baseSha !== null && isCommitAncestor(desk.repoRoot, c.baseSha, baseSha)), updatedMs = Date.parse(c.updatedAt);
-  return isSameLine && judgedUnderScope(desk, desk.ledger.open().getRound(c.caseId, c.round), scope) && !(updatedMs < Date.now() - OVERRULED_LOOKBACK_MS);
+function isComparable(desk: Desk, basis: ReviewBasis, c: CaseRecord): boolean {
+  if (!c.baseSha || !c.lastReviewedSha || (basis.hasExplicitBase && c.baseSha !== basis.baseSha)) return false;
+  if (Date.parse(c.updatedAt) < Date.now() - OVERRULED_LOOKBACK_MS) return false;
+  return judgedUnderScope(desk, desk.ledger.open().getRound(c.caseId, c.round), basis.scope)
+    && hasLocalCommit(desk.repoRoot, c.lastReviewedSha) && followsChange(desk.repoRoot, basis, c.baseSha, c.lastReviewedSha);
 }
 
 /** Findings of a review that this full review replaces. They are shown as leads and bind nobody. */
