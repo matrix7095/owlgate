@@ -156,6 +156,29 @@ it.each(["same head", "descendant", "same tree", "unverified origin"])("keeps th
   expect([snapshot(p, caseId), snapshot(p, other.caseId)]).toEqual(before);
 });
 
+it.each([false, true])("refuses B's shallow merge that hides A behind its second parent (fetched: %s)", async fetched => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  p.git("fetch", "-q", a.cwd, "feature");
+  p.git("switch", "-qc", "child", "FETCH_HEAD");
+  p.commit({ "src/a.ts": "descendant\n" });
+  p.git("switch", "-q", "feature");
+  p.git("merge", "--no-ff", "-qm", "merge child", "child");
+  expect(p.git("merge-base", sha, "HEAD")).toBe(sha);
+  b.git("fetch", "-q", "--depth=2", "origin", "feature");
+  b.git("merge", "-q", "--ff-only", "FETCH_HEAD");
+  if (fetched) a.git("fetch", "-q", "--depth=2", "origin", "feature");
+  const head = b.git("rev-parse", "HEAD"), git = fetched ? a.git : b.git;
+  expect(git("merge-base", "origin/main", head)).toBe(git("rev-parse", "origin/main"));
+  expect(git("rev-list", head)).not.toContain(sha);
+  const other = await p.run(["review", "--skip", "--reason", "synthetic B only"], b.cwd);
+  expect(other.result).toBe("skipped");
+  const before = [snapshot(p, caseId), snapshot(p, other.caseId)];
+  expect(await p.run(["oracle", "arbitrate", caseId], a.cwd)).toMatchObject({
+    exit: 2, result: "ARBITRATION_ERROR", dispatched: 0, statuses: [], error: { message: expect.stringContaining("superseded") },
+  });
+  expect([snapshot(p, caseId), snapshot(p, other.caseId)]).toEqual(before);
+});
+
 it.each(["independent", "shared"])("checks the earlier %s head when B skips twice on divergent commits", async kind => {
   const { p, a, b, caseId } = await blockedClone();
   if (kind === "shared") b.git("pull", "--ff-only", a.cwd, "feature");

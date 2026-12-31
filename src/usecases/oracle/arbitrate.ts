@@ -51,8 +51,15 @@ const SCOPE_CHANGED = "The project scope changed after this review. Run `owlgate
 function changeTrees(root: string, base: string, head: string): string[] | null {
   if (base === head) return null;
   readGitStrictly(root, "merge-base", "--is-ancestor", base, head);
-  const trees = readGitStrictly(root, "rev-list", "--format=%T", "--no-commit-header", `${base}..${head}`, "--").trim().split(/\r?\n/);
-  return trees.every(isObjectId) ? trees : null;
+  const rows = readGitStrictly(root, "rev-list", "--format=%T %P", "--no-commit-header", `${base}..${head}`, "--");
+  const trees: string[] = [];
+  for (const row of rows.trim().split(/\r?\n/)) {
+    const [tree, ...parents] = row.split(" ");
+    // A merge can reach the base on one side while a shallow root hides shared history on the other.
+    if (!isObjectId(tree) || !parents.length || !parents.every(isObjectId)) return null;
+    trees.push(tree);
+  }
+  return trees;
 }
 
 function sameOrigin(root: string, other: string): boolean {
