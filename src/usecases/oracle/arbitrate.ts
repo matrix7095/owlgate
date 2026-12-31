@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { formatReviewStatusDescription } from "../../adapters/forge/status-port.js";
 import { runPinnedDiff } from "../../adapters/git/diff.js";
+import { hasLocalCommit, remoteIdentity, resolveHeadSha, resolveOriginUrl } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { isObjectId } from "../../kernel/git-output.js";
 import { buildOracleArbitrateSpec } from "../../kernel/oracle-specs.js";
 import { validateOracleConclusionSemantics } from "../../kernel/oracle-check.js";
 import { resolveReviewConfig } from "../../kernel/policy.js";
@@ -12,7 +14,7 @@ import type { CommitStatusState, ForgePort } from "../../ports/forge.js";
 import type { CaseRecord, FindingRecord, RoundTrigger } from "../../ports/store.js";
 import { envOption, type Desk, type Refusal } from "../desk.js";
 import { hasPlanReceipt } from "../evidence/plan-approval.js";
-import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "../evidence/plan-gate.js";
+import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE, readGitStrictly } from "../evidence/plan-gate.js";
 import { loadPolicyForRef } from "../evidence/policy-at-ref.js";
 import { judgedUnderScope, readProjectScope } from "../evidence/project-scope.js";
 import { hashPromptTemplate, loadOracleTemplate } from "../prompts.js";
@@ -45,12 +47,78 @@ const failed = (reviewCaseId: string, { exitCode, message }: Problem, oracleCase
 
 const SCOPE_CHANGED = "The project scope changed after this review. Run `owlgate review` again; a ruling on the old findings would not apply.";
 
+/** Comparing the trees also catches the same change committed under another ID. */
+function changeTrees(root: string, base: string, head: string): string[] | null {
+  if (base === head) return null;
+  readGitStrictly(root, "merge-base", "--is-ancestor", base, head);
+  const rows = readGitStrictly(root, "rev-list", "--format=%T %P", "--no-commit-header", `${base}..${head}`, "--");
+  const trees: string[] = [];
+  for (const row of rows.trim().split(/\r?\n/)) {
+    const [tree, ...parents] = row.split(" ");
+    // A merge can reach the base on one side while a shallow root hides shared history on the other.
+    if (!isObjectId(tree) || !parents.length || !parents.every(isObjectId)) return null;
+    trees.push(tree);
+  }
+  return trees;
+}
+
+function sameOrigin(root: string, other: string): boolean {
+  const url = resolveOriginUrl(root), otherUrl = resolveOriginUrl(other), origin = remoteIdentity(url);
+  return Boolean(url && url === otherUrl) || (origin !== null && origin === remoteIdentity(otherUrl));
+}
+
+function independentReview(desk: Desk, other: CaseRecord, base: string, trees: ReadonlySet<string>, since: number): boolean {
+  const { status, worktreePath, lastReviewedSha: head } = other;
+  if (!worktreePath || worktreePath === desk.worktreePath || !isObjectId(head) || !["block", "pass", "skipped"].includes(status)) return false;
+  if (other.baseSha !== base && !(status === "skipped" && other.baseSha === null)) return false;
+  // A skip can move an existing case to a different change. Its earlier rounds still count.
+  const rounds = desk.ledger.open().listRounds(other.caseId);
+  if (rounds.length !== other.round || rounds.at(-1)?.headSha !== head) return false;
+  const heads = new Set([head]);
+  for (const round of rounds) {
+    if (round.endedAt && Date.parse(round.endedAt) < since) continue;
+    if (!isObjectId(round.headSha)) return false;
+    heads.add(round.headSha);
+  }
+  return [...heads].every(sha => {
+    // A missing object here is not proof of divergence. Check the recorded commit in its original clone.
+    const root = hasLocalCommit(desk.repoRoot, sha) ? desk.repoRoot : worktreePath;
+    if (root !== desk.repoRoot && !sameOrigin(desk.repoRoot, root)) return false;
+    return changeTrees(root, base, sha)?.every(tree => !trees.has(tree)) ?? false;
+  });
+}
+
 /** The review under arbitration. That can take many minutes, and a newer round, pass or skip owns the case from then on. */
 class DisputedReview {
   #expected: CaseRecord;
-  constructor(readonly desk: Desk, readonly store: SqliteV1Store, readonly forge: ForgePort, readonly record: CaseRecord) { this.#expected = record; }
+  constructor(readonly desk: Desk, readonly store: SqliteV1Store, readonly forge: ForgePort, readonly record: CaseRecord, readonly manual: boolean) { this.#expected = record; }
+
+  supersededBy(): CaseRecord | null {
+    const { desk, store, record } = this, { repo, branch, worktreePath, lastReviewedSha: head, baseSha: base } = record;
+    if (!branch) return null;
+    const filter = { role: "reviewer", kind: "review", repo, branch } as const;
+    const latest = store.findLatestCase(filter);
+    if (!latest || latest.caseId === record.caseId) return null;
+    if (!this.manual || record.status !== "block" || branch === "HEAD" || desk.repo !== repo || desk.branch !== branch || desk.worktreePath !== worktreePath) return latest;
+    if (!isObjectId(head) || !isObjectId(base) || latest.worktreePath === worktreePath) return latest;
+    return attempt(() => {
+      if (resolveHeadSha(desk.repoRoot) !== head) return latest;
+      const own = changeTrees(desk.repoRoot, base, head);
+      if (!own) return latest;
+      const trees = new Set(own), since = Date.parse(record.updatedAt);
+      // An unrelated newest case can hide a genuine replacement between it and the requested review.
+      const recent = store.listCases({ ...filter, sinceIso: record.updatedAt });
+      if (recent[0]?.caseId !== latest.caseId) return latest;
+      for (const other of recent) {
+        if (other.caseId === record.caseId) return null;
+        if (!independentReview(desk, other, base, trees, since)) return other;
+      }
+      return latest;
+    }, latest);
+  }
 
   settle(status: CaseRecord["status"], findings: readonly FindingRecord[] = []): boolean {
+    if (this.manual && this.supersededBy()) return false;
     const next = { ...this.record, status, updatedAt: new Date().toISOString() };
     if (!this.store.commitCase({ expected: this.#expected, next, findings })) return false;
     this.#expected = next;
@@ -58,7 +126,7 @@ class DisputedReview {
   }
   async publish(state: CommitStatusState, text: string): Promise<Pick<ArbitrationResult, "forgeStatus">> {
     const { lastReviewedSha: sha, caseId } = this.record;
-    if (!sha || !this.store.isCaseUnchanged(this.#expected)) return {};
+    if (!sha || !this.store.isCaseUnchanged(this.#expected) || (this.manual && this.supersededBy())) return {};
     if (state === "success" && this.desk.ledger.isPaused()) return { forgeStatus: { written: false, kind: this.forge.kind, state, message: "OwlGate is paused." } };
     return { forgeStatus: await writeCommitStatusSafe(this.forge, sha, state, formatReviewStatusDescription(text, caseId)) };
   }
@@ -83,15 +151,15 @@ export async function arbitrate(desk: Desk, request: ArbitrationRequest): Promis
   if (desk.ledger.isPaused()) return failed(reviewCaseId, problem(2, PAUSED));
   const store = desk.ledger.openForWork(), record = store.getCase(reviewCaseId);
   if (!record || record.role !== "reviewer" || record.kind !== "review") return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" not found.`));
-  const latest = record.branch ? store.findLatestCase({ role: "reviewer", kind: "review", repo: record.repo, branch: record.branch }) : null;
-  if (latest && latest.caseId !== reviewCaseId) return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" has been superseded by "${latest.caseId}".`));
+  const review = new DisputedReview(desk, store, request.forge, record, request.trigger === "manual"), latest = review.supersededBy();
+  if (latest) return failed(reviewCaseId, problem(2, `Review case "${reviewCaseId}" has been superseded by "${latest.caseId}".`));
   if (record.status !== "block" && record.status !== "pass") {
     const next = record.status === "human"
       ? "The owner must resolve this case. If the reviewer asked a question, answer it in the original reviewer session."
       : "Check the review with `owlgate status` and rerun `owlgate review` if needed.";
     return failed(reviewCaseId, problem(2, `Cannot arbitrate review case "${reviewCaseId}" in state "${record.status}". ${next}`));
   }
-  const review = new DisputedReview(desk, store, request.forge, record), obstacle = review.findObstacle();
+  const obstacle = review.findObstacle();
   if (obstacle) return failed(reviewCaseId, obstacle);
   const blockers = review.openBlockers();
   if (blockers.length === 0) return passWithoutRuling(review);

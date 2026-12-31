@@ -110,6 +110,124 @@ it.each(branches)("keeps a synthetic owner skip in its own checkout ($kind, fetc
   }
 });
 
+it.each(["PASS", "BLOCK", "skipped"].flatMap(withFetch))("arbitrates A after B independently records $kind (fetched: $fetched)", async ({ kind, fetched }) => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  const otherSha = b.commit("second"), before = snapshot(p, caseId);
+  if (fetched) {
+    b.git("fetch", "-q", a.cwd, "feature");
+    a.git("fetch", "-q", b.cwd, "feature");
+    expect(a.git("merge-base", sha, otherSha)).toBe(a.git("rev-parse", "origin/main"));
+  } else expect(() => a.git("cat-file", "-e", otherSha)).toThrow();
+  const other = kind === "skipped" ? await p.run(["review", "--skip", "--reason", "synthetic B only"], b.cwd)
+    : await b.review(kind === "BLOCK" ? { verdict: "BLOCK", findings: [finding("F2")] } : {});
+  expect(other.result).toBe(kind);
+  expect(other.caseId).not.toBe(caseId);
+  expect(snapshot(p, caseId)).toEqual(before);
+  const untouched = snapshot(p, other.caseId);
+
+  expect(await p.run(["oracle", "arbitrate", caseId], a.cwd)).toMatchObject({
+    exit: 0, dispatched: 1, statuses: ["success"], data: { outcome: "pass_by_arbitration", reviewCaseId: caseId },
+  });
+  expect(p.specs.at(-1)).toContain("## Arbitration Task");
+  expect(p.writes.at(-1)?.sha).toBe(sha);
+  expect(p.store(s => s.getCase(caseId))).toMatchObject({ status: "pass", round: 1, lastReviewedSha: sha });
+  expect(p.store(s => s.getFinding(caseId, "F1")?.status)).toBe("overruled");
+  expect(snapshot(p, other.caseId)).toEqual(untouched);
+});
+
+it.each(["same head", "descendant", "same tree", "unverified origin"])("keeps the supersession guard for B's skip with %s", async kind => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  if (kind === "unverified origin") b.commit("second");
+  else if (kind === "same tree") {
+    b.commit("first");
+    b.git("commit", "--amend", "-qm", "same content");
+    expect(b.git("rev-parse", "HEAD")).not.toBe(sha);
+  } else {
+    b.git("pull", "--ff-only", a.cwd, "feature");
+    if (kind === "descendant") b.commit("follow-up");
+  }
+  const other = await p.run(["review", "--skip", "--reason", "synthetic B only"], b.cwd);
+  expect(other.result).toBe("skipped");
+  if (kind === "unverified origin") b.git("remote", "remove", "origin");
+  const before = [snapshot(p, caseId), snapshot(p, other.caseId)];
+  expect(await p.run(["oracle", "arbitrate", caseId], a.cwd)).toMatchObject({
+    exit: 2, result: "ARBITRATION_ERROR", dispatched: 0, statuses: [], error: { message: expect.stringContaining("superseded") },
+  });
+  expect([snapshot(p, caseId), snapshot(p, other.caseId)]).toEqual(before);
+});
+
+it.each([false, true])("refuses B's shallow merge that hides A behind its second parent (fetched: %s)", async fetched => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  p.git("fetch", "-q", a.cwd, "feature");
+  p.git("switch", "-qc", "child", "FETCH_HEAD");
+  p.commit({ "src/a.ts": "descendant\n" });
+  p.git("switch", "-q", "feature");
+  p.git("merge", "--no-ff", "-qm", "merge child", "child");
+  expect(p.git("merge-base", sha, "HEAD")).toBe(sha);
+  b.git("fetch", "-q", "--depth=2", "origin", "feature");
+  b.git("merge", "-q", "--ff-only", "FETCH_HEAD");
+  if (fetched) a.git("fetch", "-q", "--depth=2", "origin", "feature");
+  const head = b.git("rev-parse", "HEAD"), git = fetched ? a.git : b.git;
+  expect(git("merge-base", "origin/main", head)).toBe(git("rev-parse", "origin/main"));
+  expect(git("rev-list", head)).not.toContain(sha);
+  const other = await p.run(["review", "--skip", "--reason", "synthetic B only"], b.cwd);
+  expect(other.result).toBe("skipped");
+  const before = [snapshot(p, caseId), snapshot(p, other.caseId)];
+  expect(await p.run(["oracle", "arbitrate", caseId], a.cwd)).toMatchObject({
+    exit: 2, result: "ARBITRATION_ERROR", dispatched: 0, statuses: [], error: { message: expect.stringContaining("superseded") },
+  });
+  expect([snapshot(p, caseId), snapshot(p, other.caseId)]).toEqual(before);
+});
+
+it.each(["independent", "shared"])("checks the earlier %s head when B skips twice on divergent commits", async kind => {
+  const { p, a, b, caseId } = await blockedClone();
+  if (kind === "shared") b.git("pull", "--ff-only", a.cwd, "feature");
+  else b.commit("second");
+  const skip = () => p.run(["review", "--skip", "--reason", "synthetic B only"], b.cwd);
+  const other = await skip();
+  b.git("switch", "-q", "-C", "feature", "origin/main");
+  b.commit("unrelated");
+  expect(await skip()).toMatchObject({ result: "skipped", caseId: other.caseId });
+  const before = snapshot(p, caseId), untouched = snapshot(p, other.caseId);
+  const result = await p.run(["oracle", "arbitrate", caseId], a.cwd);
+  if (kind === "shared") {
+    expect(result).toMatchObject({ exit: 2, result: "ARBITRATION_ERROR", dispatched: 0, statuses: [] });
+    expect(snapshot(p, caseId)).toEqual(before);
+  } else expect(result).toMatchObject({ exit: 0, dispatched: 1, statuses: ["success"] });
+  expect(snapshot(p, other.caseId)).toEqual(untouched);
+});
+
+it.each(["before B", "during arbitration"])("keeps a same-head replacement created %s", async timing => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  const before = snapshot(p, caseId);
+  let replacement = "", saved: ReturnType<typeof snapshot> | undefined, writes = 0;
+  const replace = async () => {
+    p.state.during = null;
+    p.state.review = { head_sha: sha };
+    const next = await p.run(["review", "--base", sha], a.cwd);
+    expect(next.result).toBe("PASS");
+    expect(next.caseId).not.toBe(caseId);
+    replacement = next.caseId;
+    saved = snapshot(p, replacement);
+    writes = p.writes.length;
+  };
+  if (timing === "before B") await replace();
+  b.commit("second");
+  const other = await b.review({});
+  expect(other.result).toBe("PASS");
+  const untouched = snapshot(p, other.caseId), start = p.specs.length;
+  writes = p.writes.length;
+  if (timing === "during arbitration") p.state.during = replace;
+  const result = await p.run(["oracle", "arbitrate", caseId], a.cwd);
+  expect(result).toMatchObject({ exit: 2, result: "ARBITRATION_ERROR" });
+  expect(p.specs.slice(start).filter(spec => spec.includes("## Arbitration Task"))).toHaveLength(timing === "before B" ? 0 : 1);
+  if (timing === "before B") expect(result.error?.message).toContain(replacement);
+  expect(p.writes).toHaveLength(writes);
+  expect(snapshot(p, caseId)).toEqual(before);
+  expect(snapshot(p, replacement)).toEqual(saved);
+  expect(snapshot(p, other.caseId)).toEqual(untouched);
+});
+
 const rulings = [...independent, { kind: "descendant", fetched: true }].flatMap(r =>
   (r.kind === "same branch" || r.kind === "descendant" ? [false, true] : [false]).map(skip => ({ ...r, skip })));
 it.each(rulings)("only gives a fresh reviewer rulings for the same change ($kind, fetched: $fetched, skip: $skip)", async ({ kind, fetched, skip }) => {
