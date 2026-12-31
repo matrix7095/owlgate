@@ -1,5 +1,21 @@
 # Changelog
 
+## 6.0.18
+
+### Patch Changes
+
+- d25f333: Keep local reviews visible in `status` and `why HEAD` after adding the first Git origin. Separate checkouts with the same folder name keep their own local history.
+- 05d9829: A clone that lacks another clone's blocked commit can start a full review at round one. Returning to a clone with its own unresolved review preserves its blockers and round count.
+- c6222c4: You can arbitrate a blocked review after an independent review or skip in another clone on the same branch. OwlGate still refuses if a newer review covers the same change or it cannot verify that the histories are independent.
+- dca7bb0: The project-improve skill now reads how its earlier submissions ended before it explores, and posts at most three findings per run. Each finding must say who meets it in ordinary use, so a condition that can only be constructed is recorded and left unposted. A larger change, such as replacing a component, is raised as one proposal with a disposable prototype and measurements for the owner to decide.
+- d3f3cb3: A temporary status failure after a paired CLI auto-update no longer leaves a false unmanaged CLI warning. OwlGate waits for a fresh version check without installing again.
+- 369063f: When `owlgate config promote` fails, report which policy files were written and how to check both layers before retrying. An error writing the repository file can leave the new global defaults in effect.
+- d000c66: Show sibling reviews and their blockers in project reports for worktrees with a bare or separate Git directory. Reports exclude unrelated live checkouts and conflicting recorded sources. For local reviews without a recorded source, the current Git layout cannot identify a previous repository at the same path.
+- 7830990: Start a fresh reviewer when the retained session reaches `review.rotate_after_tokens`. If usage cannot be verified for that session, the other reuse rules still apply.
+- bd731b7: Independent clones on the same branch keep their own blockers and round counts after a fetch. A review skip affects only the current checkout, and reviewers receive arbitration guidance only for the same change.
+- b8862e2: Start a fresh reviewer session when a fix changes the selected reasoning effort. For re-reviews, `owlgate why` distinguishes the policy selection from the effort requested at launch and marks the effective effort as unconfirmed.
+- 6e94e73: Keep a first-round PASS in review quality reports after a later manual skip. The current case still shows as skipped, and the skip counts once in activity.
+
 ## 6.0.17
 
 ### Patch Changes
