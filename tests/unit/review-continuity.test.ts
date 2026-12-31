@@ -110,13 +110,19 @@ it.each(branches)("keeps a synthetic owner skip in its own checkout ($kind, fetc
   }
 });
 
-const rulings = [...independent, { kind: "descendant", fetched: true }];
-it.each(rulings)("only gives a fresh reviewer rulings for the same change ($kind, fetched: $fetched)", async ({ kind, fetched }) => {
+const rulings = [...independent, { kind: "descendant", fetched: true }].flatMap(r =>
+  (r.kind === "same branch" || r.kind === "descendant" ? [false, true] : [false]).map(skip => ({ ...r, skip })));
+it.each(rulings)("only gives a fresh reviewer rulings for the same change ($kind, fetched: $fetched, skip: $skip)", async ({ kind, fetched, skip }) => {
   const { p, a, b, caseId } = await blockedClone();
   expect(await p.run(["oracle", "arbitrate", caseId], a.cwd)).toMatchObject({ exit: 0 });
   expect(p.store(s => s.getCase(caseId)?.status)).toBe("pass");
-  if (kind === "descendant") b.git("pull", "--ff-only", a.cwd, "feature");
-  else if (fetched) b.git("fetch", "-q", a.cwd, "feature");
+  if (fetched) b.git("fetch", "-q", a.cwd, "feature");
+  if (skip) {
+    if (kind !== "descendant") a.git("reset", "--hard", "origin/main");
+    a.commit("unreviewed");
+    expect(await p.run(["review", "--skip", "--reason", "synthetic only"], a.cwd)).toMatchObject({ caseId, result: "skipped" });
+  }
+  if (skip || kind === "descendant") b.git("pull", "--ff-only", a.cwd, "feature");
   if (kind === "renamed branch") b.git("branch", "-m", "other");
   const file = kind === "disjoint paths" ? "guard/input.ts" : "src/a.ts";
   b.commit("second", file);

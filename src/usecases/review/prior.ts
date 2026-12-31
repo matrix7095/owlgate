@@ -1,6 +1,8 @@
 import { hasLocalCommit } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { isObjectId } from "../../kernel/git-output.js";
 import { resolveFindingPathForDiff, type OverruledFindingContext } from "../../kernel/review-convergence.js";
+import { decodeRoundOutcome } from "../../kernel/round-outcome.js";
 import { normalizeRepoPath } from "../../kernel/utils.js";
 import type { CaseRecord, FindingRecord } from "../../ports/store.js";
 import type { Desk } from "../desk.js";
@@ -64,11 +66,23 @@ function collectOverruled(desk: Desk, basis: ReviewBasis, own: readonly Overrule
   return [...found.values()].slice(0, MAX_OVERRULED);
 }
 
+/** A skip advances the case head and timestamp without judging the change that inherited the rulings. */
+function reviewedChange(store: SqliteV1Store, c: CaseRecord) {
+  if (c.status !== "skipped") return { round: store.getRound(c.caseId, c.round), base: c.baseSha, head: c.lastReviewedSha, at: c.updatedAt };
+  for (const round of store.listRounds(c.caseId).toReversed()) {
+    const outcome = decodeRoundOutcome(round.result);
+    if (round.round >= c.round || !outcome?.verdict || outcome.skipped || outcome.carriedForwardFrom) continue;
+    if (!round.endedAt || !round.agent || !isObjectId(round.headSha) || round.headSha !== outcome.reviewerConclusion.head_sha) return null;
+    return { round, base: outcome.baseSha, head: round.headSha, at: round.endedAt };
+  }
+  return null;
+}
+
 function isComparable(desk: Desk, basis: ReviewBasis, c: CaseRecord): boolean {
-  if (!c.baseSha || !c.lastReviewedSha || (basis.hasExplicitBase && c.baseSha !== basis.baseSha)) return false;
-  if (Date.parse(c.updatedAt) < Date.now() - OVERRULED_LOOKBACK_MS) return false;
-  return judgedUnderScope(desk, desk.ledger.open().getRound(c.caseId, c.round), basis.scope)
-    && hasLocalCommit(desk.repoRoot, c.lastReviewedSha) && followsChange(desk.repoRoot, basis, c.baseSha, c.lastReviewedSha);
+  const change = reviewedChange(desk.ledger.open(), c);
+  if (!change?.base || !change.head || (basis.hasExplicitBase && change.base !== basis.baseSha)) return false;
+  return Date.parse(change.at) >= Date.now() - OVERRULED_LOOKBACK_MS && judgedUnderScope(desk, change.round, basis.scope)
+    && hasLocalCommit(desk.repoRoot, change.head) && followsChange(desk.repoRoot, basis, change.base, change.head);
 }
 
 /** Findings of a review that this full review replaces. They are shown as leads and bind nobody. */
