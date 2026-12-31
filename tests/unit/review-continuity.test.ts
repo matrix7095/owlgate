@@ -1,5 +1,8 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
-import { planProject, planText, verdict } from "../helpers/plan-project.js";
+import { planProject, planText, scopeDoc, verdict } from "../helpers/plan-project.js";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
@@ -19,6 +22,176 @@ function advance(p: Project, n: number, method = "rebase") {
   p.main({ [`upstream-${n}.ts`]: "other\n" });
   p.git(method, ...(method === "merge" ? ["--no-edit"] : []), "origin/main");
 }
+
+function clone(p: Project, name: string) {
+  const cwd = join(p.box, name);
+  p.git("clone", "-q", "--template=", "--single-branch", "-b", "main", "-c", "user.name=Test",
+    "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", pathToFileURL(p.root).href, cwd);
+  const git = (...args: string[]) => p.git("-C", cwd, ...args);
+  git("switch", "-qc", "feature");
+  const commit = (text: string) => {
+    writeFileSync(join(cwd, "src/a.ts"), text + "\n");
+    git("commit", "-qam", text);
+    return git("rev-parse", "HEAD");
+  };
+  const review = (answer: object) => {
+    p.state.review = { head_sha: git("rev-parse", "HEAD"), ...answer };
+    return p.run(["review"], cwd);
+  };
+  return { cwd, git, commit, review };
+}
+
+async function blockedClone() {
+  const p = planProject(cleanup, { policy: "review:\n  max_rounds: 2\n  arbitrate_after: 2\n" });
+  const a = clone(p, "a"), b = clone(p, "b"), sha = a.commit("first");
+  const first = await a.review({ verdict: "BLOCK", findings: [finding("F1"), finding("F3")] });
+  expect(first).toMatchObject({ exit: 1, round: 1, result: "BLOCK", dispatched: 1 });
+  p.store(s => s.upsertFinding({ ...s.getFinding(first.caseId, "F3")!, status: "overruled", rulingReason: "Specific to A" }));
+  return { p, a, b, sha, caseId: first.caseId };
+}
+
+it.each(["same branch", "renamed branch", "changed scope"])("reviews an independent clone without the blocked commit (%s)", async kind => {
+  const { p, b, sha, caseId } = await blockedClone();
+  b.commit("second");
+  expect(() => b.git("cat-file", "-e", sha)).toThrow();
+  if (kind === "renamed branch") b.git("branch", "-m", "other");
+  if (kind === "changed scope") {
+    p.git("switch", "-q", "main");
+    p.commit({ "AGENTS.md": scopeDoc("Compare results.") });
+    b.git("fetch", "-q", "origin");
+  }
+  const original = () => p.store(s => [s.getCase(caseId), s.listFindings(caseId), s.listRounds(caseId)]);
+  const before = original();
+  await p.run(["pause"], b.cwd);
+  expect(await p.run(["review"], b.cwd)).toMatchObject({ exit: 2, result: "PAUSED", dispatched: 0, statuses: [] });
+  await p.run(["resume"], b.cwd);
+  expect(await p.run(["review", "--sync-only"], b.cwd)).toMatchObject({ exit: 2, result: "SYNC_UNAVAILABLE", dispatched: 0, statuses: [] });
+
+  const next = await b.review({ verdict: "BLOCK", findings: [finding("F2")] });
+  expect(next).toMatchObject({ exit: 1, round: 1, result: "BLOCK", dispatched: 1, data: { scope: { kind: "full", priorSha: null } } });
+  expect(next.caseId).not.toBe(caseId);
+  expect(next.statuses).not.toContain("success");
+  expect(p.specs.at(-1)).toContain("+second");
+  expect(p.specs.at(-1)).not.toMatch(/Defect F[13]/);
+  b.commit("repaired");
+  expect(await b.review({ resolved_prior_ids: ["F2"] })).toMatchObject({ exit: 0, result: "PASS", caseId: next.caseId, round: 2, dispatched: 1 });
+  expect(p.specs.at(-1)).toContain("Defect F2");
+  expect(p.specs.at(-1)).not.toMatch(/Defect F[13]/);
+  expect(original()).toEqual(before);
+});
+
+it.each(["BLOCK", "PASS", "INVALID_CONCLUSION", "WORKTREE_TAMPERED"])("resumes the returning clone's BLOCK after an independent %s", async result => {
+  const { p, a, b, sha, caseId } = await blockedClone();
+  const otherSha = b.commit("second");
+  if (result === "WORKTREE_TAMPERED") p.state.during = () => { b.git("commit", "--allow-empty", "-qm", "concurrent"); };
+  const answer = result === "BLOCK" ? { verdict: "BLOCK", findings: [finding("F2")] } : {};
+  const other = await b.review(result === "INVALID_CONCLUSION" ? { verdict: "oops" } : answer);
+  p.state.during = null;
+  expect(other).toMatchObject({ result, dispatched: result === "INVALID_CONCLUSION" ? 2 : 1 });
+  expect(p.store(s => s.getCase(other.caseId)?.round)).toBe(1);
+  expect(other.caseId).not.toBe(caseId);
+  const snapshot = (id: string) => p.store(s => [s.getCase(id), s.listRounds(id), s.listFindings(id)]);
+  const before = snapshot(other.caseId);
+  a.commit("still broken");
+  expect(() => a.git("cat-file", "-e", otherSha)).toThrow();
+  expect(await p.run(["review", "--sync-only"], a.cwd)).toMatchObject({ result: "SYNC_UNAVAILABLE", dispatched: 0, statuses: [] });
+  const next = await a.review({ verdict: "BLOCK", findings: [finding("F1")] });
+  expect(next).toMatchObject({
+    exit: 3, result: "MAX_ROUNDS_REACHED", caseId, dispatched: 1,
+    error: { details: { round: 2, scope: { kind: "re_review", priorSha: sha } } },
+  });
+  expect(next.statuses).not.toContain("success");
+  expect(p.specs.at(-1)).toContain("Defect F1");
+  expect(p.specs.at(-1)).not.toContain("Defect F2");
+  expect(p.store(s => s.getCase(caseId))).toMatchObject({ status: "human", round: 2 });
+  expect(snapshot(other.caseId)).toEqual(before);
+
+  if (result === "BLOCK") {
+    const held = snapshot(caseId);
+    b.commit("also still broken");
+    expect(await b.review(answer)).toMatchObject({
+      exit: 3, result: "MAX_ROUNDS_REACHED", caseId: other.caseId, dispatched: 1,
+      error: { details: { round: 2, scope: { kind: "re_review", priorSha: otherSha } } },
+    });
+    expect(p.specs.at(-1)).toContain("Defect F2");
+    expect(p.specs.at(-1)).not.toMatch(/Defect F[13]/);
+    expect(snapshot(caseId)).toEqual(held);
+  }
+});
+
+it.each(["first review", "re-review"])("keeps a returning clone's BLOCK during the other clone's %s", async kind => {
+  const { p, a, b, caseId, sha } = await blockedClone();
+  const answer = { verdict: "BLOCK", findings: [finding("F2")] };
+  b.commit("second");
+  const prior = kind === "re-review" ? await b.review(answer) : null;
+  if (prior) {
+    expect(prior).toMatchObject({ result: "BLOCK", round: 1 });
+    b.commit("still broken in B");
+  }
+  a.commit("still broken in A");
+  let next: Awaited<ReturnType<typeof a.review>> | undefined, running: string | undefined;
+  p.state.during = async () => {
+    p.state.during = null;
+    next = await a.review({ verdict: "BLOCK", findings: [finding("F1")] });
+    running = p.store(s => s.findLatestCase({ kind: "review", worktreePath: b.cwd, status: "running" })?.caseId);
+  };
+  const other = await b.review(answer);
+  expect(running).toBe(other.caseId);
+  expect(other.caseId).not.toBe(caseId);
+  expect(other).toMatchObject(prior ? { result: "MAX_ROUNDS_REACHED", caseId: prior.caseId } : { result: "BLOCK", round: 1 });
+  expect(p.store(s => s.listFindings(other.caseId).map(f => f.findingId))).toEqual(["F2"]);
+  expect(next).toMatchObject({
+    result: "MAX_ROUNDS_REACHED", caseId, dispatched: 1,
+    error: { details: { round: 2, scope: { kind: "re_review", priorSha: sha } } },
+  });
+  expect(p.specs.at(-1)).toContain("Defect F1");
+  expect(p.specs.at(-1)).not.toContain("Defect F2");
+});
+
+it.each(["rebase", "interruption", "failed dispatch"])("keeps a returning clone's proven history after %s", async kind => {
+  const { p, a, b } = await blockedClone();
+  a.commit("follow-up");
+  if (kind !== "interruption") {
+    p.git("switch", "-q", "main");
+    p.commit({ "upstream.ts": "extra\n" });
+    a.git("fetch", "-q", "origin");
+    a.git("rebase", "origin/main");
+  }
+  if (kind === "failed dispatch") {
+    p.state.worker = "failed";
+    expect(await a.review({})).toMatchObject({ exit: 10, result: "ORCA_WORKER_FAILED" });
+    p.state.worker = "succeeded";
+  } else if (kind === "interruption") {
+    p.state.during = () => { a.git("commit", "--allow-empty", "-qm", "concurrent"); };
+    expect(await a.review({})).toMatchObject({ exit: 5, result: "WORKTREE_TAMPERED" });
+    p.state.during = null;
+  }
+  b.commit("second");
+  expect(await b.review({})).toMatchObject({ result: "PASS", round: 1 });
+  const next = await a.review({ verdict: "BLOCK", findings: [finding("F1")] });
+  expect(next).toMatchObject({ exit: 3, result: "MAX_ROUNDS_REACHED", dispatched: 1, error: { details: { scope: { kind: "full" } } } });
+  expect(p.specs.at(-1)).toContain("Defect F1");
+});
+
+it("continues a BLOCK when the other clone has the reviewed commit in its history", async () => {
+  const { p, a, b, sha, caseId } = await blockedClone();
+  b.git("pull", "--ff-only", a.cwd, "feature");
+  b.commit("repaired");
+  expect(await b.review({ resolved_prior_ids: ["F1"] })).toMatchObject({
+    exit: 0, result: "PASS", caseId, round: 2, dispatched: 1, data: { scope: { kind: "re_review", priorSha: sha } },
+  });
+  expect(p.specs.at(-1)).toContain("Defect F1");
+});
+
+it("reports a corrupt reviewed object without starting an independent review", async () => {
+  const { p, b, sha, caseId } = await blockedClone();
+  b.commit("second");
+  const dir = join(b.cwd, ".git", "objects", sha.slice(0, 2));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, sha.slice(2)), "corrupt");
+  expect(await b.review({})).toMatchObject({ exit: 10, result: "COMMAND_ERROR", dispatched: 0, statuses: [] });
+  expect(p.store(s => s.getCase(caseId))).toMatchObject({ status: "block", round: 1, lastReviewedSha: sha });
+});
 
 it.each(["merge", "rebase"])("counts three valid BLOCKs across %s and sends only current blockers to arbitration", async (method) => {
   const p = project();

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isObjectId, type RefRow } from "../../kernel/git-output.js";
 import { findGitDirs, type GitDirs } from "./checkout.js";
-import { hasGitConfigEnv, readRefs, runGit, runGitWithStatus, tryRunGit } from "./run.js";
+import { hasGitConfigEnv, readRefs, runGit, runGitRaw, runGitWithStatus, tryRunGit } from "./run.js";
 
 /** What the files of a repository say about a ref. `unknown` means that Git has to answer: another storage format, a symbolic ref or a damaged file. */
 type RefLookup = { readonly state: "found"; readonly sha: string } | { readonly state: "absent" | "unknown" };
@@ -72,6 +72,20 @@ export function localBranchExists(repoRoot: string, branch: string): boolean {
 }
 
 export const hasCommit = (repoRoot: string, sha: string): boolean => tryRunGit(repoRoot, ["cat-file", "-e", `${sha}^{commit}`]) !== null;
+
+/** Only a quiet negative lookup means the commit is absent. A broken object or a failed Git command must still stop review. */
+export function hasLocalCommit(repoRoot: string, sha: string): boolean {
+  if (!isObjectId(sha)) throw new Error("Expected a full Git commit ID.");
+  try {
+    runGitRaw(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${sha}^{commit}`], undefined, undefined, true);
+    return true;
+  } catch (err) {
+    const failure = err as { status?: number; stderr?: string };
+    if (failure.status === 1 && failure.stderr === "") return false;
+    throw err;
+  }
+}
+
 export const isCommitAncestor = (repoRoot: string, ancestorRef: string, descendantRef: string): boolean =>
   tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
 export const tryGetCommitMergeBase = (repoRoot: string, commitA: string, commitB: string): string | null => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);

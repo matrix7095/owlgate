@@ -9,13 +9,17 @@ export const isRenamedWorktreeLineage = (repoRoot: string, c: Pick<CaseRecord, "
 /** A run that failed before it judged anything says nothing about the branch. */
 const saysSomething = (c: CaseRecord): boolean => c.status !== "error" || Boolean(c.lastReviewedSha);
 
+export function latestReviewAt(
+  store: SqliteV1Store, repo: string, where: { readonly branch: string; readonly worktreePath?: string } | { readonly worktreePath: string },
+): CaseRecord | null {
+  return store.listCases({ role: "reviewer", kind: "review", repo, ...where, limit: 10 }).find(saysSomething) ?? null;
+}
+
 export function findEffectiveLatestReviewCase(
   store: SqliteV1Store, repoRoot: string, q: { readonly repo: string; readonly branch: string; readonly worktreePath?: string; readonly headSha: string },
 ): CaseRecord | null {
-  const latest = (where: { readonly branch: string } | { readonly worktreePath: string }) =>
-    store.listCases({ role: "reviewer", kind: "review", repo: q.repo, ...where, limit: 10 }).find(saysSomething);
-  const own = latest({ branch: q.branch });
-  if (own || !q.worktreePath) return own ?? null;
-  const here = latest({ worktreePath: q.worktreePath });
+  const own = latestReviewAt(store, q.repo, { branch: q.branch });
+  if (own || !q.worktreePath) return own;
+  const here = latestReviewAt(store, q.repo, { worktreePath: q.worktreePath });
   return here && isRenamedWorktreeLineage(repoRoot, here, q.headSha) ? here : null;
 }

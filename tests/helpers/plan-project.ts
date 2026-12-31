@@ -32,7 +32,7 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   git("switch", "-qc", "feature");
   const specs: string[] = [], statuses: string[] = [], writes: CommitStatusInput[] = [], starts: OrcaWorkerStartRequest[] = [];
-  const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, pr: null as PullRequestInfo | null, pushed: true, worker: "succeeded", during: null as (() => void) | null };
+  const state = { oracle: verdict("APPROVE") as Answer, review: null as object | null, pr: null as PullRequestInfo | null, pushed: true, worker: "succeeded", during: null as (() => void | Promise<void>) | null };
   const forge: ForgePort = {
     kind: "github", getPullRequest: async number => state.pr?.number === number ? state.pr : null,
     setCommitStatus: async (s) => { statuses.push(s.state); writes.push(s); return { ok: state.pushed }; },
@@ -52,7 +52,8 @@ export function planProject(cleanup: (() => void)[], opts: { policy?: string; sc
         ? { verdict: "PASS", head_sha: git("rev-parse", "HEAD"), summary: "OK", findings: [], resolved_prior_ids: [], ...state.review }
         : spec.includes("## Arbitration Task") ? { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "Not a defect." }] } : typeof oracle === "object" && spec.includes("Re-Review Mode") && !("same_plan" in oracle) ? { ...oracle, same_plan: true } : oracle;
       writeFileSync(/conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!, typeof answer === "string" ? answer : JSON.stringify(answer));
-      state.during?.();
+      const pending = state.during?.();
+      if (pending) await pending;
       return { status: "ready", recoverableStartUnknown: false, runId: req.runId ?? "run_a", taskId: "task_a", dispatchId: "dispatch_a", terminal: "term_a", state: "ready", keptOpen: true, notes: [] };
     },
     workerRead: async (req) => state.worker === "succeeded"
