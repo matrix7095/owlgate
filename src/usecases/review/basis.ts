@@ -9,7 +9,7 @@ import type { ForgePort } from "../../ports/forge.js";
 import type { CaseRecord } from "../../ports/store.js";
 import { envOption, type Desk } from "../desk.js";
 import { resolveReviewBaseDetails, type ResolvedReviewBase } from "../evidence/base.js";
-import { findEffectiveLatestReviewCase } from "../evidence/lineage.js";
+import { findEffectiveLatestReviewCase, latestReviewAt } from "../evidence/lineage.js";
 import { hasPlanReceipt, verifyPlanCommits } from "../evidence/plan-approval.js";
 import { inspectPlanGate, ownerRequired, PLAN_RECOVERY, PLAN_UNAVAILABLE, type PlanGate } from "../evidence/plan-gate.js";
 import { loadPolicyForRef, resolvePolicyDiffForRange } from "../evidence/policy-at-ref.js";
@@ -90,14 +90,34 @@ function readEarlierReview(desk: Desk, { isSyncOnly }: ReviewRequest, headSha: s
   const store = desk.canDispatch && !isSyncOnly ? ledger.openForWork() : ledger.open();
   const observed = store.findLatestCase({ repo, branch, worktreePath, kind: "review" });
   const candidate = findEffectiveLatestReviewCase(store, repoRoot, { repo, branch, worktreePath, headSha });
-  const latest = !isSyncOnly && candidate && isUnavailableBlock(repoRoot, candidate) ? null : candidate;
+  const latest = isSyncOnly || !candidate ? candidate : availableReview(desk, candidate, observed);
   return { scope, observed, latest, isCurrent: latest !== null && judgedUnderScope(desk, store.getRound(latest.caseId, latest.round), scope) };
 }
 type EarlierReview = ReturnType<typeof readEarlierReview>;
 
-/** Two clones can share the branch and its base without sharing the blocked commit. */
+const canCarryBlock = ({ status }: CaseRecord) => status === "block" || status === "tampered" || status === "human";
+
+/** An interrupted re-review or a round limit can leave the blocked commit on a held case. */
 export function isUnavailableBlock(repoRoot: string, c: CaseRecord): boolean {
-  return c.status === "block" && (!c.lastReviewedSha || !hasLocalCommit(repoRoot, c.lastReviewedSha));
+  if (!c.lastReviewedSha) return c.status === "block";
+  return canCarryBlock(c) && !hasLocalCommit(repoRoot, c.lastReviewedSha);
+}
+
+/** A review in an independent clone must not reset this worktree's outstanding BLOCK or interrupted re-review. */
+function availableReview({ repoRoot, repo, branch, worktreePath, ledger }: Desk, candidate: CaseRecord, observed: CaseRecord | null) {
+  if (candidate.status !== "pass" && !canCarryBlock(candidate)) return candidate;
+  const here = candidate.worktreePath === worktreePath ? null : observed;
+  const local = here?.status === "error" && !here.lastReviewedSha ? latestReviewAt(ledger.open(), repo, { branch, worktreePath }) : here;
+  const fallback = local && canCarryBlock(local) ? local : null;
+  if (candidate.status === "block") {
+    if (!isUnavailableBlock(repoRoot, candidate)) return candidate;
+  } else {
+    if (!fallback) return candidate;
+    // A first round interrupted before its verdict has a head only on the round.
+    const sha = candidate.lastReviewedSha ?? ledger.open().getRound(candidate.caseId, candidate.round)?.headSha;
+    if (!sha || hasLocalCommit(repoRoot, sha)) return candidate;
+  }
+  return fallback && !isUnavailableBlock(repoRoot, fallback) ? fallback : null;
 }
 
 /** The blocked case that this review continues. When the branch took in its base meanwhile, the comparison goes on from the new base. */
